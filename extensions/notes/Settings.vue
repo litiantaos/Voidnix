@@ -32,7 +32,7 @@ const handleClear = async () => {
 const items = computed<SettingItem[]>(() => [
   {
     id: 'notes-shortcut',
-    title: t('notes.settings.shortcut'),
+    title: t('settings.shortcut'),
     type: 'shortcut',
     group: t('notes.settings.groupGeneral'),
     value: shortcutValue.value,

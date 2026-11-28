@@ -51,7 +51,7 @@ const handleClearHistory = async () => {
 const items = computed<SettingItem[]>(() => [
   {
     id: 'clipboard-shortcut',
-    title: t('clipboard.settings.shortcut'),
+    title: t('settings.shortcut'),
     type: 'shortcut',
     group: t('clipboard.settings.groupGeneral'),
     value: clipboardShortcutValue.value,

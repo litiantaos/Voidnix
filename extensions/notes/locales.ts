@@ -9,7 +9,6 @@ registerMessages({
   'notes.previewEmpty': { 'zh-CN': '还没有内容', en: 'Nothing here yet' },
 
   // ─── Settings ──────────────────────────────
-  'notes.settings.shortcut': { 'zh-CN': '呼出快捷键', en: 'Keyboard shortcut' },
   'notes.settings.groupGeneral': { 'zh-CN': '通用', en: 'General' },
   'notes.settings.groupData': { 'zh-CN': '数据', en: 'Data' },
   'notes.settings.clear': { 'zh-CN': '清空内容', en: 'Clear Content' },

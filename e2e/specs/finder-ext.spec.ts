@@ -318,7 +318,7 @@ test.describe('finder-ext 应用界面进入（浏览模式）', () => {
       '在终端中打开',
       '新建文件',
       '切换隐藏文件',
-      expect.stringContaining('呼出快捷键'),
+      expect.stringContaining('快捷键'),
     ])
     // 无候选组（不探测选区）：无组头、无候选应用行
     await expect(page.locator('.group-header').filter({ hasText: '用 App 打开' })).toHaveCount(0)

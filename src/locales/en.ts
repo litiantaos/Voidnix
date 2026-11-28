@@ -85,7 +85,7 @@ export const enMessages: Msgs = {
   'settings.language': { en: 'Language' },
   'settings.language.zh-CN': { en: '中文' },
   'settings.language.en': { en: 'English' },
-  'settings.shortcut': { en: 'Keyboard shortcut' },
+  'settings.shortcut': { en: 'Shortcut' },
   'settings.shortcutConflictHint': { en: 'Registration failed — may be taken by another app' },
   'settings.showWelcome': { en: 'Welcome guide' },
   'settings.autostart': { en: 'Launch at Login' },

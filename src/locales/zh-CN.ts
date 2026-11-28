@@ -87,7 +87,7 @@ export const zhCNMessages: Msgs = {
   'settings.language': { 'zh-CN': '语言' },
   'settings.language.zh-CN': { 'zh-CN': '中文' },
   'settings.language.en': { 'zh-CN': 'English' },
-  'settings.shortcut': { 'zh-CN': '呼出快捷键' },
+  'settings.shortcut': { 'zh-CN': '快捷键' },
   'settings.shortcutConflictHint': { 'zh-CN': '注册失败，可能已被其他应用占用' },
   'settings.showWelcome': { 'zh-CN': '新手引导' },
   'settings.autostart': { 'zh-CN': '开机自启' },

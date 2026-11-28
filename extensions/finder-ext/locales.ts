@@ -13,7 +13,6 @@ registerMessages({
   'finderExt.extract': { 'zh-CN': '解压', en: 'Extract' },
   'finderExt.imageCount': { 'zh-CN': '{n} 张图片', en: '{n} Images' },
   'finderExt.operations': { 'zh-CN': '操作', en: 'Actions' },
-  'finderExt.shortcut': { 'zh-CN': '呼出快捷键', en: 'Keyboard shortcut' },
   'finderExt.general': { 'zh-CN': '通用', en: 'General' },
   'finderExt.selectionCount': { 'zh-CN': '{n} 个项目', en: '{n} Items' },
 

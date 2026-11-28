@@ -452,7 +452,7 @@ const allItems = computed<SettingItem[]>(() => {
   }
   list.push({
     id: FINDER_SHORTCUT.id,
-    title: t('finderExt.shortcut'),
+    title: t('settings.shortcut'),
     type: 'shortcut',
     value: shortcutValue.value,
     update: (v) => updateShortcut(String(v)),
