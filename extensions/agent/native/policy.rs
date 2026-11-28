@@ -5,7 +5,7 @@
 //! （`rm -rf /` 等灾难性操作）兜底。TS 端 `BOUNDS` 仅 CI 镜像（无 Settings UI）。
 
 // ── 数值上限 floor/cap（用户值 clamp 到此区间）──
-pub const MAX_TURNS: (usize, usize) = (1, 50);
+pub const MAX_TURNS: (usize, usize) = (1, 100);
 pub const MAX_CPU_SECS: (u64, u64) = (1, 300);
 pub const MAX_MEMORY_MB: (u64, u64) = (64, 4096);
 pub const MAX_OPEN_FILES: (u64, u64) = (8, 1024);
@@ -13,7 +13,7 @@ pub const EXECUTION_TIMEOUT_SECS: (u64, u64) = (1, 300);
 pub const MAX_OUTPUT_BYTES: (usize, usize) = (1024, 10_485_760);
 
 // ── 用户默认值（config.ts 默认对齐；None 时 fallback）──
-pub const DEFAULT_MAX_TURNS: usize = 10;
+pub const DEFAULT_MAX_TURNS: usize = 50;
 pub const DEFAULT_MAX_CPU_SECS: u64 = 30;
 pub const DEFAULT_MAX_MEMORY_MB: u64 = 512;
 pub const DEFAULT_MAX_OPEN_FILES: u64 = 64;

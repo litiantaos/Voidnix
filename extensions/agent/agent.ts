@@ -37,6 +37,7 @@ const CONTENT_EVENTS = new Set<AgentEvent['type']>([
   'toolCallArgs',
   'approvalRequest',
   'toolResult',
+  'toolTurnsExhausted',
 ])
 
 /// 单例式状态（一个 agent session 一次只跑一个）。
@@ -329,6 +330,16 @@ export function useAgentChat() {
           part.parsed =
             part.name === 'web_search' && event.ok ? tryParseSearchAnswer(event.output) : undefined
         }
+        break
+      }
+      case 'toolTurnsExhausted': {
+        // 预算耗尽状态行：Rust 已丢弃新的工具调用，随后做无工具收尾作答；
+        // 该 part 也把收尾回答与之前流出的前言文本隔成两段
+        msg.parts.push({
+          type: 'notice',
+          kind: 'limit',
+          text: t('agent.toolTurnsExhausted', { rounds: event.rounds }),
+        })
         break
       }
       case 'completed': {

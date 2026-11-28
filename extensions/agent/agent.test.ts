@@ -376,6 +376,25 @@ describe('useAgentChat session 守卫', () => {
     expect(notice && notice.type === 'notice' && notice.text).toBe('boom')
   })
 
+  it('轮次预算耗尽：状态行 + 正常 completed（非错误）', async () => {
+    const agent = useAgentChat()
+    await agent.sendMessage('hi')
+    const ch = mocks.channels[0]!
+
+    ch.onmessage?.({ type: 'toolTurnsExhausted', rounds: 50 })
+    ch.onmessage?.({ type: 'textDelta', text: '基于已有结果作答' })
+    ch.onmessage?.({ type: 'completed' })
+
+    expect(agent.status.value).toBe('ready')
+    expect(agent.isGenerating.value).toBe(false)
+    const assistant = agent.messages.value.find((m) => m.role === 'assistant')
+    // 状态行在收尾回答之前：两段文本不会拼进同一个 text part
+    expect(assistant?.parts[0]).toMatchObject({ type: 'notice', kind: 'limit' })
+    expect(assistant?.parts[1]).toEqual({ type: 'text', text: '基于已有结果作答' })
+    const notice = assistant?.parts.find((p) => p.type === 'notice')
+    expect(notice?.type === 'notice' ? notice.text : '').toContain('50')
+  })
+
   it('abort 后晚到 textDelta / tool 不写入气泡', async () => {
     const agent = useAgentChat()
     await agent.sendMessage('hi')

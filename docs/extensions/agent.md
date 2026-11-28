@@ -34,6 +34,7 @@ loop 结束（含 error）时 `SessionRegistry::unregister` 清会话；用户 a
 - `ToolCallArgs { id, args }`：完整参数（JSON）
 - `ApprovalRequest { id }`：工具执行前等待用户审批（仅审批开启且工具声明需审批时发，如 run_command；前端放行/拒绝经 `agent_approve` 命令回填）
 - `ToolResult { id, ok, output }`：工具结果（已净化；`run_command` 非 0 退出 `ok=false`，output 仍为完整命令输出）
+- `ToolTurnsExhausted { rounds }`：工具轮次预算耗尽（收尾轮开始前发；前端渲染为中性状态行，随后是无工具收尾回答与 `Completed`）
 - `Completed`：本轮结束
 - `Error { message }`：错误终止（前端写入当前 assistant 气泡，保留已流出的 partial 文本；含服务端错误负载上抛——GLM 内容审查 1301 等中断会显示真实原因；以及 SSE 无信号断流——无 `[DONE]` 无 `finish_reason` 时截断输出以错误收尾而非静默完成）
 
@@ -91,6 +92,16 @@ defineConfig(AGENT_CONFIG_PATH, {
   sessionId: '', // 进行中 run 的 sessionId（重载恢复 abort 孤儿用）
 })
 ```
+
+### 工具调用轮次上限
+
+`maxTurns` 约束一次 run 的工具调用轮数：一轮 = 一次返回 `tool_calls` 的 LLM 响应（同一轮可并行多个调用；收尾的回答轮不计）。默认 50，floor 1 / cap 100（权威在 `policy.rs`，`agent_run` 入口强制 clamp）。
+
+**预算耗尽不按错误终止**：这一批新的 `tool_calls` 直接丢弃（不执行、不落历史），先发 `ToolTurnsExhausted`（前端渲染为中性状态行，同时隔开已流出的前言文本），再追加一条仅本次请求可见的收尾指令、`tools = None` 请求一轮，让模型基于已有结果直接作答，随后正常 `Completed`。历史保留，回复「继续」即开新 run、预算重置。
+
+上下文裁剪上限 100 条消息（`trim.rs`）≈ 50 轮工具调用，故 50 已贴着有效上下文地平线——继续加轮数只是延长花费，不是扩大能力。无 Settings UI：改 `extensions/agent/config.json` 的 `maxTurns` 后重启生效（dev/prod 数据目录各自独立）；改默认值须同步 `config.ts` 与 `policy.rs`（`check:agent-bounds` 校验）。
+
+回归测试：`loop_runner.rs` 内联集成测试（本地 SSE 脚本服务端 + 假工具 + `tauri::test` mock runtime）覆盖预算边界——工具执行次数=预算、超预算调用既不执行也不进事件/历史、收尾请求不带 `tools` 且末条为收尾指令、状态行先于收尾回答、收尾无文本回 `Error`、未耗尽时无状态行正常 `Completed`。
 
 ### 凭证选用
 

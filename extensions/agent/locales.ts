@@ -15,6 +15,10 @@ registerMessages({
   'agent.stopShortcut': { 'zh-CN': '停止（Ctrl+C）', en: 'Stop (Ctrl+C)' },
   'agent.stop': { 'zh-CN': '停止生成', en: 'Stop generating' },
   'agent.placeholder': { 'zh-CN': '聊点什么…', en: 'Chat about anything…' },
+  'agent.toolTurnsExhausted': {
+    'zh-CN': '已达到 {rounds} 轮工具调用上限，以下回答仅基于现有结果（回复「继续」可接着执行）',
+    en: 'Reached the {rounds}-round tool-call limit — the answer below uses the results so far (reply “continue” to keep going)',
+  },
 
   // ─── 流式 step ──────────────────────────────
   'agent.thinking': { 'zh-CN': '思考', en: 'Thinking' },

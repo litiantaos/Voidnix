@@ -65,7 +65,7 @@ export const config = defineConfig(AGENT_CONFIG_PATH, {
   maxOpenFiles: 64,
   executionTimeout: 30,
   maxOutputBytes: 1048576,
-  maxTurns: 10,
+  maxTurns: 50,
   /**
    * run_command 执行前需人工审批（防 prompt 注入引导执行恶意命令）；
    * 关闭即「免审批」直接执行（断路器与资源 clamp 恒生效）。默认开审批。
@@ -90,7 +90,7 @@ export const config = defineConfig(AGENT_CONFIG_PATH, {
 /// 资源上限 floor/cap 镜像（权威在 native/policy.rs，须手动同步）。
 /// 无 Settings UI：仅供 check:agent-bounds CI 文本校验；运行时由 Rust clamp，不信任前端/config 传值。
 export const BOUNDS = {
-  maxTurns: { floor: 1, cap: 50 },
+  maxTurns: { floor: 1, cap: 100 },
   maxCpuSeconds: { floor: 1, cap: 300 },
   maxMemoryMb: { floor: 64, cap: 4096 },
   maxOpenFiles: { floor: 8, cap: 1024 },

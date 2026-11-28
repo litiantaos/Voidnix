@@ -25,7 +25,7 @@ pub struct AgentRunConfig {
     /// system prompt（扩展自管，前端 config 直传，空串则不注入 system 消息）。
     #[serde(default)]
     pub system_prompt: String,
-    /// 单次对话最大轮次（None = 用默认值；Rust 端 clamp [1,50]）。
+    /// 单次 run 的最大工具调用轮数（收尾回答轮不计；None = 默认值；Rust 端 clamp [1,100]）。
     #[serde(default)]
     pub max_turns: Option<usize>,
     /// 资源上限（None = 用默认值；Rust 端 clamp 到 policy floor/cap）。

@@ -11,6 +11,7 @@ export type AgentEvent =
   | { type: 'toolCallArgs'; id: string; args: unknown }
   | { type: 'approvalRequest'; id: string }
   | { type: 'toolResult'; id: string; ok: boolean; output: string }
+  | { type: 'toolTurnsExhausted'; rounds: number }
   | { type: 'completed' }
   | { type: 'error'; message: string }
 
@@ -38,8 +39,8 @@ export type AgentPart =
       /** 工具执行状态（awaitApproval = 审批开启时执行前等用户放行） */
       state: 'streaming' | 'running' | 'awaitApproval' | 'done' | 'failed'
     }
-  /** UI 专属状态行（不进 LLM 上下文）：错误 / 用户中止 */
-  | { type: 'notice'; kind: 'error' | 'aborted'; text: string }
+  /** UI 专属状态行（不进 LLM 上下文）：错误 / 用户中止 / 轮次预算耗尽 */
+  | { type: 'notice'; kind: 'error' | 'aborted' | 'limit'; text: string }
 
 // ─── LLM 协议层消息（Rust `LlmMessage` 的前端映射）────────────
 export interface LlmMessage {

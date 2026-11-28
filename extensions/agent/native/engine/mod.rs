@@ -21,6 +21,7 @@ use serde::Serialize;
 /// - `ToolCallStart` / `ToolCallArgs` → 新建 tool_call part
 /// - `ToolResult` → 更新对应 tool_call part
 /// - `Completed` / `Error` → 结束当前 agent run
+/// - `ToolTurnsExhausted` → 预算耗尽状态行（不结束 run，随后仍有收尾回答 + `Completed`）
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum AgentEvent {
@@ -42,6 +43,8 @@ pub enum AgentEvent {
     },
     /// 本轮 agent run 完成（无更多工具调用）
     Completed,
+    /// 工具调用轮次预算耗尽：随后改为不带工具收尾（前端渲染为状态行，run 继续到 Completed）
+    ToolTurnsExhausted { rounds: usize },
     /// 错误终止（附人类可读消息）
     Error { message: String },
 }

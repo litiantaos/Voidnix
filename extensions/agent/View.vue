@@ -69,14 +69,20 @@
               <div
                 v-else-if="part.type === 'notice'"
                 class="agent-notice"
-                :class="part.kind === 'error' ? 'agent-notice--error' : 'agent-notice--aborted'"
+                :class="{
+                  'agent-notice--error': part.kind === 'error',
+                  'agent-notice--aborted': part.kind === 'aborted',
+                  'agent-notice--limit': part.kind === 'limit',
+                }"
                 text="xs"
               >
                 <i
                   shrink="0"
-                  :class="
-                    part.kind === 'error' ? 'i-ri-error-warning-line' : 'i-ri-stop-circle-line'
-                  "
+                  :class="{
+                    'i-ri-error-warning-line': part.kind === 'error',
+                    'i-ri-stop-circle-line': part.kind === 'aborted',
+                    'i-ri-information-line': part.kind === 'limit',
+                  }"
                 />
                 <span>{{ part.text }}</span>
               </div>
@@ -523,6 +529,12 @@ onUnmounted(() => {
 }
 
 .agent-notice--aborted {
+  color: var(--color-text-muted);
+  background: var(--color-mist);
+}
+
+/* 轮次预算耗尽状态行（正常收尾，非错误） */
+.agent-notice--limit {
   color: var(--color-text-muted);
   background: var(--color-mist);
 }
