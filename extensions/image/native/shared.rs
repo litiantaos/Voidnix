@@ -1,11 +1,10 @@
 //! remove_bg 与 stitch 共用的图片加载、PNG 编码、结果构建、临时文件管理。
 
-use base64::Engine;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send, AnyThread};
-use objc2_app_kit::{NSBitmapImageFileType, NSImage};
-use objc2_foundation::{NSDictionary, NSString};
+use objc2_app_kit::{NSBitmapImageFileType, NSImage, NSImageRep};
+use objc2_foundation::{NSArray, NSDictionary, NSString};
 use serde::Serialize;
 use std::ffi::c_void;
 use std::path::Path;
@@ -13,12 +12,13 @@ use std::path::Path;
 use crate::platform::path_guard;
 
 /// 处理结果（remove_bg 与 stitch 共用，IPC 边界类型）。
+///
+/// 结果只认临时文件：预览经 `image_read_preview` 按需读取（批量处理时不为每张图
+/// 在 IPC 里搬运 base64），保存 / 复制同样复用该文件，不重复处理。
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageResult {
-    /// data:image/png;base64,... 供前端直接 <img :src>
-    pub preview_data_url: String,
-    /// 临时文件路径（供 save_result / copy_to_clipboard 复用，不重复处理）
+    /// 临时文件路径（voidnix_image_ 前缀，启动期自动清理）
     pub temp_path: String,
     pub width: u32,
     pub height: u32,
@@ -116,6 +116,79 @@ pub unsafe fn load_image(path: &str) -> Result<Loaded, String> {
         width,
         height,
     })
+}
+
+/// 图片元数据（已选清单面板的行列：尺寸 / 大小 / 格式）。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageMeta {
+    pub width: u32,
+    pub height: u32,
+    pub size_bytes: u64,
+    pub format: String,
+}
+
+/// 读取图片元数据（不绘制、不取 CGImage，不触发整图解码）。
+///
+/// 像素尺寸取 NSImage representation 的元数据（ImageIO 头解析，全格式一致），
+/// 文件大小走 fs metadata；rep 未带像素尺寸时回退 `load_image` 取 CGImage 尺寸。
+pub fn probe(path: &str) -> Result<ImageMeta, String> {
+    let p = Path::new(path);
+    if !path_guard::validate(p) {
+        return Err(format!("路径不安全或不存在：{path}"));
+    }
+    let size_bytes = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+
+    let (mut width, mut height) = unsafe {
+        objc2::rc::autoreleasepool(|_| {
+            let ns_path = NSString::from_str(path);
+            let ns_image: Option<Retained<NSImage>> =
+                msg_send![NSImage::alloc(), initWithContentsOfFile: &*ns_path];
+            let Some(ns_image) = ns_image else {
+                return (0u32, 0u32);
+            };
+            let reps: Retained<NSArray<NSImageRep>> = msg_send![&*ns_image, representations];
+            let mut best = (0u32, 0u32);
+            for rep in reps.iter() {
+                let w = rep.pixelsWide().max(0) as u32;
+                let h = rep.pixelsHigh().max(0) as u32;
+                if u64::from(w) * u64::from(h) > u64::from(best.0) * u64::from(best.1) {
+                    best = (w, h);
+                }
+            }
+            best
+        })
+    };
+    if width == 0 || height == 0 {
+        let loaded = unsafe { load_image(path)? };
+        width = loaded.width;
+        height = loaded.height;
+    }
+    if width == 0 || height == 0 {
+        return Err(format!("无法读取图片尺寸：{path}"));
+    }
+
+    Ok(ImageMeta {
+        width,
+        height,
+        size_bytes,
+        format: format_from_ext(p),
+    })
+}
+
+/// 展示用格式名（扩展名大写；JPEG/TIFF 归一，未知返回 `—`）。
+fn format_from_ext(path: &Path) -> String {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_uppercase())
+        .as_deref()
+    {
+        Some("JPG") | Some("JPEG") => "JPEG".into(),
+        Some("TIF") | Some("TIFF") => "TIFF".into(),
+        Some(other) => other.to_string(),
+        None => "—".into(),
+    }
 }
 
 /// CGImage → PNG 字节（经 NSBitmapImageRep 编码）。
@@ -237,12 +310,10 @@ pub fn png_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
     Ok((width, height))
 }
 
-/// 构建处理结果：PNG 字节 → 写临时文件 + base64 data URL。
+/// 构建处理结果：PNG 字节 → 写临时文件（预览按需读取，不在 IPC 里带 base64）。
 pub fn build_result(png_bytes: Vec<u8>, width: u32, height: u32) -> Result<ImageResult, String> {
     let temp_path = write_temp_png(&png_bytes)?;
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
     Ok(ImageResult {
-        preview_data_url: format!("data:image/png;base64,{b64}"),
         temp_path,
         width,
         height,
@@ -341,6 +412,80 @@ mod tests {
                 assert!(jpeg.len() > 4);
                 assert_eq!(&jpeg[..2], &[0xFF, 0xD8]);
                 assert_eq!(&jpeg[jpeg.len() - 2..], &[0xFF, 0xD9]);
+            });
+        }
+    }
+
+    /// 已选清单元数据：真实写一张 PNG 再 probe（验证 NSImageRep 像素尺寸 / 格式 / 文件大小）。
+    #[test]
+    fn probe_reads_png_metadata() {
+        unsafe {
+            objc2::rc::autoreleasepool(|_| {
+                let color_space = CGColorSpaceCreateDeviceRGB();
+                let ctx = CGBitmapContextCreate(
+                    std::ptr::null_mut(),
+                    8,
+                    6,
+                    8,
+                    0,
+                    color_space,
+                    ALPHA_PREMULTIPLIED_LAST,
+                );
+                release_cf(color_space);
+                assert!(!ctx.is_null());
+
+                let cg_image = CGBitmapContextCreateImage(ctx);
+                release_cf(ctx);
+                assert!(!cg_image.is_null());
+
+                let png = encode_png(cg_image).expect("PNG encode");
+                CFRelease(cg_image);
+                let path = write_temp_png(&png).expect("temp png");
+
+                let meta = probe(&path).expect("probe");
+                assert_eq!((meta.width, meta.height), (8, 6));
+                assert_eq!(meta.format, "PNG");
+                assert_eq!(meta.size_bytes, png.len() as u64);
+
+                let _ = std::fs::remove_file(&path);
+            });
+        }
+    }
+
+    /// 元数据探测覆盖 JPEG（非 PNG 的 NSImageRep 解码路径）。
+    #[test]
+    fn probe_reads_jpeg_metadata() {
+        unsafe {
+            objc2::rc::autoreleasepool(|_| {
+                let color_space = CGColorSpaceCreateDeviceRGB();
+                let ctx = CGBitmapContextCreate(
+                    std::ptr::null_mut(),
+                    8,
+                    6,
+                    8,
+                    0,
+                    color_space,
+                    ALPHA_PREMULTIPLIED_LAST,
+                );
+                release_cf(color_space);
+                assert!(!ctx.is_null());
+
+                let cg_image = CGBitmapContextCreateImage(ctx);
+                release_cf(ctx);
+                assert!(!cg_image.is_null());
+
+                let jpeg = encode_jpeg(cg_image, 0.9).expect("JPEG encode");
+                CFRelease(cg_image);
+                let path =
+                    std::env::temp_dir().join(format!("voidnix_image_probe_{}.jpg", temp_id()));
+                std::fs::write(&path, &jpeg).expect("write jpg");
+
+                let meta = probe(path.to_str().unwrap()).expect("probe");
+                assert_eq!((meta.width, meta.height), (8, 6));
+                assert_eq!(meta.format, "JPEG");
+                assert_eq!(meta.size_bytes, jpeg.len() as u64);
+
+                let _ = std::fs::remove_file(&path);
             });
         }
     }

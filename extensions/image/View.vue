@@ -1,7 +1,7 @@
 <template>
   <div class="flex-col-view">
-    <!-- ── 移除背景：预览区（高度屏高比例，直接渲染无布局动画）── -->
-    <div v-if="tool === 'removeBg' && previewUrl" p="x-3 b-3" shrink="0">
+    <!-- ── 移除背景：当前张预览（棋盘格直观展示透明区域；结果优先，切换交叉淡入不闪空）── -->
+    <div v-if="tool === 'removeBg' && currentPath" p="x-3 b-3" shrink="0">
       <div
         class="checkerboard border border-divider radius-panel border-solid"
         relative
@@ -9,145 +9,184 @@
         overflow="hidden"
         :style="previewStyle"
       >
-        <img
-          v-if="originalPreview"
-          :src="originalPreview"
-          class="img-fade h-full w-full inset-0 absolute object-contain"
-          :class="[{ 'img-loaded': imgLoaded }, { 'img-fade-out': result }]"
-          :alt="t('image.original')"
-          @load="imgLoaded = true"
-        />
-        <Transition name="result-fade">
+        <Transition name="preview-fade">
           <img
-            v-if="result"
-            :src="result.previewDataUrl"
-            class="h-full w-full inset-0 absolute object-contain"
-            :alt="t('image.result')"
+            v-if="displaySrc"
+            :key="displaySrc"
+            :src="displaySrc"
+            class="preview-layer"
+            :alt="currentResult ? t('image.result') : t('image.original')"
           />
         </Transition>
+        <div v-if="!displaySrc" class="flex-center inset-0 absolute">
+          <span v-if="previewFailed" text="xs muted">{{ t('image.previewFailed') }}</span>
+          <i v-else class="i-ri-loader-4-line text-sm text-muted animate-spin"></i>
+        </div>
       </div>
     </div>
 
-    <!-- ── 拼接：实时预览 = 列表合二为一（高度屏高比例，直接渲染）── -->
-    <div v-if="tool === 'stitch' && imageFiles.length" p="x-3 b-3" shrink="0">
-      <div relative shrink="0">
-        <!-- z-0 收纳缩略图内联 z-index（首张 = 图片总数）：防拼接 11 张以上首张盖过悬浮操作条 z-10 -->
+    <!-- ── 拼接：实时预览 = 列表合二为一（媒体画布只读；排序 / 移除入口归已选面板）── -->
+    <div v-if="tool === 'stitch' && images.length" p="x-3 b-3" shrink="0">
+      <div
+        class="hide-scrollbar border border-divider radius-panel border-solid fill-ctrl relative z-0"
+        shrink="0"
+        :style="[previewStyle, overflowStyle]"
+      >
         <div
-          class="hide-scrollbar border border-divider radius-panel border-solid fill-ctrl relative z-0"
-          shrink="0"
-          :style="[previewStyle, overflowStyle]"
-          @click="selectedFile = -1"
+          class="h-full"
+          :class="stitchDirection === 'vertical' ? 'flex flex-col' : 'flex flex-row items-center'"
         >
           <div
-            class="h-full"
-            :class="stitchDirection === 'vertical' ? 'flex flex-col' : 'flex flex-row items-center'"
+            v-for="(file, i) in images"
+            :key="file"
+            shrink="0"
+            class="cursor-pointer relative"
+            :class="[
+              stitchDirection === 'vertical' ? 'w-1/2 self-center' : 'h-full',
+              file === currentPath ? 'stitch-selected' : '',
+            ]"
+            :style="itemStyle(i)"
+            @click="setCurrent(file)"
           >
-            <div
-              v-for="(file, i) in imageFiles"
-              :key="file"
-              shrink="0"
-              class="cursor-pointer relative"
-              :class="[
-                stitchDirection === 'vertical' ? 'w-1/2 self-center' : 'h-full',
-                selectedFile === i ? 'stitch-selected' : '',
-              ]"
-              :style="itemStyle(i)"
-              @click.stop="selectedFile = selectedFile === i ? -1 : i"
-            >
-              <img
-                v-if="thumbCache.get(file)"
-                :src="thumbCache.get(file)"
-                class="block"
-                :class="
-                  stitchDirection === 'vertical' ? 'w-full h-auto' : 'h-full w-auto max-w-none'
-                "
-                draggable="false"
-                alt=""
-              />
-              <div v-else class="flex-center h-12 w-full">
-                <i class="i-ri-loader-4-line text-sm text-muted animate-spin"></i>
-              </div>
-              <span class="text-xs text-white px-0.5 bg-black/40 bottom-0 right-0 absolute z-1">{{
-                i + 1
-              }}</span>
+            <img
+              v-if="thumbCache.get(file)"
+              :src="thumbCache.get(file)"
+              class="block"
+              :class="stitchDirection === 'vertical' ? 'w-full h-auto' : 'h-full w-auto max-w-none'"
+              draggable="false"
+              alt=""
+            />
+            <div v-else class="flex-center h-12 w-full">
+              <i class="i-ri-loader-4-line text-sm text-muted animate-spin"></i>
             </div>
+            <span class="text-xs text-white px-0.5 bg-black/40 bottom-0 right-0 absolute z-1">{{
+              i + 1
+            }}</span>
           </div>
         </div>
-        <!-- 选中图悬浮操作条：预览区底部中心（挂 wrapper 不随内容滚动；ui-popup 浮层过渡非布局动画） -->
-        <Transition name="ui-popup">
-          <div
-            v-if="selectedFile >= 0"
-            class="p-1 acrylic-bar radius-panel flex gap-1 bottom-2 left-1/2 absolute z-10 -translate-x-1/2"
-            @click.stop
-          >
-            <BaseButton
-              :icon="stitchDirection === 'vertical' ? 'i-ri-arrow-up-line' : 'i-ri-arrow-left-line'"
-              :title="stitchDirection === 'vertical' ? t('image.moveUp') : t('image.moveLeft')"
-              @click.stop="moveUp"
-            />
-            <BaseButton
-              :icon="
-                stitchDirection === 'vertical' ? 'i-ri-arrow-down-line' : 'i-ri-arrow-right-line'
-              "
-              :title="stitchDirection === 'vertical' ? t('image.moveDown') : t('image.moveRight')"
-              @click.stop="moveDown"
-            />
-            <BaseButton
-              icon="i-ri-close-line"
-              :title="t('image.remove')"
-              @click.stop="removeSelected"
-            />
-          </div>
-        </Transition>
       </div>
     </div>
 
+    <!-- 已选图片面板（清单为主信息；主操作与进度归「图片文件」行尾）：
+         空闲 = 标题 + 数量 + 行清单 + 添加；处理中 = 任务名 + 批量计数 / 阶段后缀，行操作锁定 -->
+    <section v-if="images.length > 0" m="x-3" mb="3" p="3" class="soft-card">
+      <!-- min-h-7：处理中「添加」隐藏后头部保持按钮行高，不塌 12px -->
+      <div flex items="center" justify="between" gap="3" min-h="7">
+        <div flex items="center" gap="2" min-w="0">
+          <span text="xs secondary" font="medium" shrink="0">{{ headerTitle }}</span>
+          <span v-if="processing && taskSuffix" text="xs muted" truncate>{{ taskSuffix }}</span>
+          <span v-else-if="!processing && !doneFlash" text="xs muted" shrink="0">{{
+            t('image.fileCount', { n: images.length })
+          }}</span>
+        </div>
+        <BaseButton v-if="!processing" icon="i-ri-add-line" @click.stop="pickInput">{{
+          t('image.add')
+        }}</BaseButton>
+      </div>
+      <!-- 行区限高：超过 5 张时只滚清单，头部固定，面板不把表单顶出首屏 -->
+      <div ref="fileListRef" mt="2" class="hide-scrollbar max-h-48 overflow-y-auto">
+        <div
+          v-for="(path, i) in images"
+          :key="path"
+          flex
+          items="center"
+          gap="2"
+          class="py-1"
+          :class="[{ 'border-t border-divider': i > 0 }, processing ? '' : 'cursor-pointer']"
+          :title="processing ? undefined : t('image.setCurrent')"
+          @click="setCurrent(path)"
+        >
+          <!-- 当前张：标题 accent 着色（同 proxy 节点选中语义） -->
+          <span
+            class="flex-1 min-w-0 truncate"
+            text="sm"
+            font="medium"
+            :class="path === currentPath ? 'text-accent' : 'text-primary'"
+            >{{ fileNameFromPath(path) }}</span
+          >
+          <!-- 三个固定宽列：尺寸 / 大小 / 格式，统一左对齐（列起点跨行对齐） -->
+          <div class="file-meta tabular-nums" shrink="0">
+            <span v-for="key in META_COLUMNS" :key="key" text="xs muted">{{
+              metaColumns(path)[key]
+            }}</span>
+          </div>
+          <!-- 移除背景结果状态：批量处理时逐行点亮；未处理留空占位，列宽不跳 -->
+          <div v-if="tool === 'removeBg'" class="flex-center w-4" shrink="0">
+            <i
+              v-if="bgResults.has(path)"
+              class="i-ri-check-line text-sm text-success"
+              :title="t('image.processed')"
+            ></i>
+          </div>
+          <template v-if="!processing">
+            <template v-if="tool === 'stitch'">
+              <BaseButton
+                icon="i-ri-arrow-up-line"
+                :disabled="i === 0"
+                :title="t('image.moveUp')"
+                @click.stop="moveUp(i)"
+              />
+              <BaseButton
+                icon="i-ri-arrow-down-line"
+                :disabled="i === images.length - 1"
+                :title="t('image.moveDown')"
+                @click.stop="moveDown(i)"
+              />
+            </template>
+            <BaseButton
+              icon="i-ri-close-line"
+              :title="t('image.removeImage')"
+              @click.stop="removeAt(i)"
+            />
+          </template>
+          <!-- 处理中隐藏行操作，但保留同宽占位，清单列与行高不因此跳动 -->
+          <div v-else flex gap="2" shrink="0">
+            <div v-if="tool === 'stitch'" class="h-7 w-7" aria-hidden="true" />
+            <div v-if="tool === 'stitch'" class="h-7 w-7" aria-hidden="true" />
+            <div class="h-7 w-7" aria-hidden="true" />
+          </div>
+        </div>
+      </div>
+    </section>
+
     <BaseSettingsList :items="items" @execute="onExecute">
-      <!-- 任务行 = 处理态任务行（「任务」分组，常驻表单第一组）：左侧与选项行同构（无图标，
-           标题对齐），右侧不定进度条（图片链路无分母）；空闲标题 = 任务名，未就绪时主按钮禁用；
-           完成闪 600ms 后换结果操作按钮（复制 / 保存） -->
-      <template #title-operations>
-        <BaseMeta>
-          <span shrink="0">{{ taskTitle }}</span>
-          <span v-if="taskSuffix" text="muted" truncate>{{ taskSuffix }}</span>
-        </BaseMeta>
-      </template>
-      <template #trailing-operations>
+      <!-- 图片文件行：副标题 = 移除背景引擎（仅移除背景模式展示）；
+           行尾默认「选择」，有待处理图追加「开始」（批量处理所有未出结果的图），
+           有结果 = 复制（当前张）+ 保存（全部），处理中 = 不定进度 -->
+      <template #trailing-source>
         <div v-if="processing || doneFlash" class="w-40" shrink="0">
           <BaseProgress :value="taskProgress" />
         </div>
         <div v-else flex gap="2">
-          <BaseButton
-            v-if="tool === 'removeBg' && !result"
-            variant="primary"
-            :disabled="!hasImage"
-            @click.stop="removeBg"
-            >{{ t('common.start') }}</BaseButton
-          >
-          <template v-else>
-            <BaseButton :disabled="!canCopySave" @click.stop="copyToClipboard">{{
+          <BaseButton @click.stop="pickInput">{{ t('image.select') }}</BaseButton>
+          <template v-if="tool === 'removeBg'">
+            <BaseButton v-if="pendingCount > 0" variant="primary" @click.stop="removeBg">{{
+              t('common.start')
+            }}</BaseButton>
+            <template v-if="hasBgResults">
+              <BaseButton :disabled="!currentResult" @click.stop="copyToClipboard">{{
+                t('image.copy')
+              }}</BaseButton>
+              <!-- 全部处理完 = 主操作（保存全部）；仍有待处理时降为默认色，避免双主钮 -->
+              <BaseButton
+                :variant="pendingCount > 0 ? 'default' : 'primary'"
+                :disabled="exporting"
+                @click.stop="saveToFile"
+                >{{ t('image.save') }}</BaseButton
+              >
+            </template>
+          </template>
+          <template v-else-if="images.length > 0">
+            <BaseButton :disabled="!canStitch" @click.stop="copyToClipboard">{{
               t('image.copy')
             }}</BaseButton>
-            <BaseButton variant="primary" :disabled="!canCopySave" @click.stop="saveToFile">{{
-              t('image.save')
-            }}</BaseButton>
+            <BaseButton
+              variant="primary"
+              :disabled="!canStitch || exporting"
+              @click.stop="saveToFile"
+              >{{ t('image.save') }}</BaseButton
+            >
           </template>
-        </div>
-      </template>
-
-      <!-- 移除背景：source 行 -->
-      <template v-if="tool === 'removeBg'" #trailing-source>
-        <BaseButton :disabled="processing" @click.stop="pickInput">{{
-          t('image.select')
-        }}</BaseButton>
-      </template>
-
-      <!-- 拼接：source 行 -->
-      <template v-else #trailing-source>
-        <div flex gap="2">
-          <BaseButton :disabled="processing" @click.stop="pickStitchFiles">{{
-            t('image.add')
-          }}</BaseButton>
         </div>
       </template>
 
@@ -184,7 +223,6 @@ import { isTauri } from '@/utils/tauri'
 import { joinMeta } from '@/utils/format'
 import BaseSettingsList from '@/components/ui/BaseSettingsList.vue'
 import BaseProgress from '@/components/ui/BaseProgress.vue'
-import BaseMeta from '@/components/ui/BaseMeta.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import { t } from '@/runtime/i18n'
@@ -194,13 +232,13 @@ import { pendingInputPaths } from './index'
 import {
   IMAGE_EXTENSIONS,
   RESIZE_PRESETS,
-  bytesFromDataUrl,
+  buildOutputPath,
   displayPath,
   fileNameFromPath,
-  formatBytes,
-  imageSizeOf,
-  buildOutputPath,
+  formatMetaColumns,
+  type ImageMeta,
   type ImageResult,
+  type MetaColumns,
   type Resize,
   type StitchDirection,
   type Tool,
@@ -208,7 +246,29 @@ import {
 
 const appStore = useAppStore()
 
-/** 处理任务（单一在飞）：任务行标题/进度随它切换；null = 空闲 */
+// ── 工具与共享输入集合 ──
+// 两工具单一图片源（images，顺序即拼接序）：移除背景消费全列表（批量队列），拼接消费全列表。
+const tool = ref<Tool>(config.defaultTool)
+const images = ref<string[]>([])
+/** 已选清单的探测结果（路径 → 元数据；未探测成功不在 Map 中，行内显示 —） */
+const metas = ref<Map<string, ImageMeta>>(new Map())
+/** 当前张：预览对象（面板行点选切换，accent 着色） */
+const currentPath = ref('')
+
+/// 最近使用行副标题：当前工作区的输入文件（去背景当前张 / 拼接多图折叠 +N）。
+const summaryProvider = () => {
+  if (tool.value === 'removeBg') {
+    return currentPath.value ? fileNameFromPath(currentPath.value) : ''
+  }
+  const names = images.value.map(fileNameFromPath)
+  if (!names.length) return ''
+  return names.slice(0, 2).join(' / ') + (names.length > 2 ? ` +${names.length - 2}` : '')
+}
+useScreenSummary(summaryProvider)
+
+// ── 处理态（任务名 / 批量计数 / 阶段归面板标题，进度归「图片文件」行尾）──
+// 图片两个工具都没有原生分母（Vision 同步推理 / 拼接 CoreGraphics / Bria 三段阶段），
+// 一律不定进度条 + 阶段文案——不伪造百分比。
 type TaskKind = 'removeBg' | 'stitch'
 const task = ref<TaskKind | null>(null)
 const processing = computed(() => task.value !== null)
@@ -226,7 +286,13 @@ function endTask(id: number) {
   if (id === taskSeq) task.value = null
 }
 
-/** 完成态闪现：任务行满进度 + 完成文案停留 600ms 再换结果操作按钮（统一处理态收尾） */
+/** 移除背景批量队列（逐张串行复用 image_remove_bg；Rust BUSY 单任务） */
+const batchTotal = ref(0)
+const batchIndex = ref(0)
+const batchDone = ref(0)
+const batchFailed = ref(0)
+
+/** 完成态闪现：面板标题「处理完成」+ 满进度停留 600ms，再换结果操作按钮（统一处理态收尾） */
 const doneFlash = ref(false)
 let doneTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -247,7 +313,15 @@ function flashDone() {
   }, 600)
 }
 
-const result = ref<ImageResult | null>(null)
+const runningTitle = computed(() =>
+  task.value === 'stitch' ? t('image.taskStitch') : t('image.taskRemoveBg'),
+)
+
+/** 面板标题：处理中 = 任务名；完成闪现 = 处理完成；空闲 = 已选图片 */
+const headerTitle = computed(() => {
+  if (doneFlash.value) return t('image.taskDone')
+  return processing.value ? runningTitle.value : t('image.selectedImages')
+})
 
 /** 云端移除背景阶段（本地 Vision 无阶段，沿用「正在抠图…」）。 */
 type BgStage = 'preparing' | 'uploading' | 'downloading'
@@ -257,70 +331,138 @@ const BG_STAGE_KEYS: Record<BgStage, string> = {
   downloading: 'image.downloading',
 }
 const bgStage = ref<BgStage | null>(null)
-/** 请求令牌：换图 / 退出扩展 / 移除当前张后，旧请求结果不回灌。 */
-let removeBgToken = 0
 
-/** 当前工具：初始读持久化默认，用户主动切换时写回 config（投递直达只改本地不落盘）。 */
-const tool = ref<Tool>(config.defaultTool)
-
-// ── 处理态任务行（docs/design.md「处理态」）──
-// 图片两个工具都没有原生分母（Vision 同步推理 / 拼接 CoreGraphics / Bria 三段阶段），
-// 一律不定进度条 + 阶段文案——不伪造百分比。
-const taskTitle = computed(() => {
-  if (doneFlash.value) return t('image.taskDone')
-  if (task.value === 'stitch') return t('image.taskStitch')
-  if (task.value === 'removeBg') return t('image.taskRemoveBg')
-  if (result.value) return t('image.taskResult')
-  return tool.value === 'stitch' ? t('image.taskStitchIdle') : t('image.taskRemoveBgIdle')
+/** muted 后缀：移除背景 = 批量 `i/n` + 当前阶段；拼接 = 拼接中 */
+const taskSuffix = computed(() => {
+  if (!processing.value) return ''
+  if (task.value === 'stitch') return t('image.stitching')
+  const parts: string[] = []
+  if (batchTotal.value > 1) {
+    parts.push(t('image.taskCounter', { i: batchIndex.value + 1, n: batchTotal.value }))
+  }
+  parts.push(bgStage.value ? t(BG_STAGE_KEYS[bgStage.value]) : t('image.segmentingForeground'))
+  return joinMeta(parts)
 })
 
+/** 0 = 尚未收到首个进度事件：按不定进度呈现，不假装 0% */
 const taskProgress = computed<number | null | undefined>(() => {
   if (doneFlash.value) return 100
   if (!task.value) return undefined
   return null
 })
 
-/** muted 后缀：处理阶段（Bria 三段 / 本地抠图 / 拼接）——进度条本身无分母 */
-const taskSuffix = computed(() => {
-  if (doneFlash.value || !task.value) return ''
-  if (task.value === 'stitch') return t('image.stitching')
-  return bgStage.value ? t(BG_STAGE_KEYS[bgStage.value]) : t('image.segmentingForeground')
-})
+// ── 结果 ──
+/** 移除背景结果（路径 → 结果）：批量逐张写入，后端临时文件即结果载体 */
+const bgResults = ref<Map<string, ImageResult>>(new Map())
+/** 拼接结果（惰性生成，指纹未变时复用） */
+const stitchResult = ref<ImageResult | null>(null)
+let lastStitchFingerprint = ''
 
-// ── 移除背景 ──
-const inputPath = ref('')
+const currentResult = computed(() => bgResults.value.get(currentPath.value))
+const hasBgResults = computed(() => bgResults.value.size > 0)
+/** 尚未出结果的图数（决定「开始」是否出现：批量只处理缺失项，失败项可重试） */
+const pendingCount = computed(() => images.value.filter((p) => !bgResults.value.has(p)).length)
+/** 拼接可复制/保存：凑够两张（点击时惰性生成） */
+const canStitch = computed(() => images.value.length >= 2)
+/** 导出中（批量保存逐张写盘）：防重复点击叠跑 */
+const exporting = ref(false)
 
-const originalPreview = ref('')
-
-// ── 拼接 ──
-/** 共享图片集合：两工具单一输入源——removeBg 处理其中「当前张」，拼接消费全列表。 */
-const imageFiles = ref<string[]>([])
-
-/// 最近使用行副标题：当前工作区的输入文件（去背景单图 / 拼接多图）。
-const summaryProvider = () => {
-  if (tool.value === 'removeBg') {
-    return inputPath.value ? fileNameFromPath(inputPath.value) : ''
-  }
-  const names = imageFiles.value.map(fileNameFromPath)
-  if (!names.length) return ''
-  return names.slice(0, 2).join(' / ') + (names.length > 2 ? ` +${names.length - 2}` : '')
+/** 引擎参数快照键：批次发起时的引擎 + 云端最长边（处理期间改设置不影响本轮，结束后整批作废）。 */
+function engineKey(): string {
+  return `${config.removeBgEngine}\0${config.briaMaxEdge}`
 }
-useScreenSummary(summaryProvider)
-/** 当前工具可操作输入：removeBg 需当前张；拼接需两张起 */
-const hasImage = computed(() =>
-  tool.value === 'removeBg' ? !!inputPath.value : imageFiles.value.length >= 2,
+
+// ── 移除背景：当前张预览 ──
+// 画面 = 结果优先、否则原图；切换经 <Transition> 交叉淡入——旧画面保留到新画面就绪，
+// 画布随 currentPath 常驻（加载间隙不卸载），全程零布局跳变。
+const displaySrc = ref('')
+/** 预览读取失败（结果临时文件缺失 / 图片损坏）：画布占位文案，不残留上一张画面 */
+const previewFailed = ref(false)
+let displaySeq = 0
+/// 当前张原图缓存（只缓存一张：原图 data URL 可达数 MB，不随列表累积）
+let originalUrl = ''
+let originalFor = ''
+
+async function loadOriginal(path: string): Promise<string> {
+  if (originalFor === path && originalUrl) return originalUrl
+  try {
+    const url = await invoke<string>(CMD.imageReadPreview, { inputPath: path })
+    originalFor = path
+    originalUrl = url
+    return url
+  } catch {
+    return ''
+  }
+}
+
+/** 刷新当前张画面：结果优先（读临时文件），否则读原图；读取期间换图直接作废。
+ *  读取失败保留旧画面，不闪空。 */
+async function refreshDisplay() {
+  const path = currentPath.value
+  const seq = ++displaySeq
+  previewFailed.value = false
+  if (!path) {
+    displaySrc.value = ''
+    originalFor = ''
+    originalUrl = ''
+    return
+  }
+  const result = bgResults.value.get(path)
+  let src = ''
+  try {
+    // 有结果只读结果：回退原图会把「未处理的画面 + 已处理勾」错配给用户
+    src = result
+      ? await invoke<string>(CMD.imageReadPreview, { inputPath: result.tempPath })
+      : await loadOriginal(path)
+  } catch {
+    /* ignore */
+  }
+  if (seq !== displaySeq || currentPath.value !== path) return
+  if (!src) {
+    // 读取失败：清掉旧画面（不把上一张误当本张），画布留占位文案
+    displaySrc.value = ''
+    previewFailed.value = true
+    return
+  }
+  displaySrc.value = src
+}
+
+// ── 拼接缩略图（媒体画布用；元数据独立走 image_probe，不依赖缩略图）──
+/// 缩略图 LRU 缓存：base64 data URL 单张可达数十 KB，无上限时拼接大量图片致内存膨胀
+const THUMB_CACHE_MAX = 20
+const thumbCache = ref<Map<string, string>>(new Map())
+
+async function loadThumbs() {
+  // 缩略图只服务拼接画布；移除背景只看当前张，不为全列表读图（省内存）
+  if (tool.value !== 'stitch') return
+  for (const file of images.value) {
+    if (thumbCache.value.has(file)) continue
+    try {
+      const url = await invoke<string>(CMD.imageReadPreview, { inputPath: file })
+      if (thumbCache.value.size >= THUMB_CACHE_MAX) {
+        const first = thumbCache.value.keys().next().value
+        if (first) thumbCache.value.delete(first)
+      }
+      thumbCache.value.set(file, url)
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+// 清单或工具变化都重算：排序 / 追加 / 移除后补齐缺失缩略图，切到拼接即加载
+watch(
+  () => `${tool.value}\0${images.value.join('\0')}`,
+  () => {
+    void loadThumbs()
+  },
+  { immediate: true },
 )
-/** 复制/保存可用：已有结果，或拼接已凑够两张（点击时惰性生成） */
-const canCopySave = computed(() => !!result.value || hasImage.value)
+
+// ── 拼接参数 ──
 const stitchDirection = ref<StitchDirection>('vertical')
 const stitchGap = ref(0)
 const stitchResize = ref<number>(RESIZE_PRESETS[0])
-const selectedFile = ref(-1)
-/// 拼接缩略图 LRU 缓存：base64 data URL 单张可达数十 KB，无上限时拼接大量图片致内存膨胀
-const THUMB_CACHE_MAX = 20
-const thumbCache = ref<Map<string, string>>(new Map())
-/// 各图字节数（从缩略图 data URL 推算）：数字 Map 不随 LRU 驱逐，总大小汇总不因缓存上限失真
-const stitchSizes = ref<Map<string, number>>(new Map())
 
 // ── 屏幕高度：预览区按屏高比例（统一 30%）──
 // 进入扩展（onActivated）+ 窗口获焦时刷新：窗口每次 show 定位光标屏，
@@ -352,15 +494,112 @@ const overflowStyle = computed(() =>
     : ({ overflowX: 'auto', overflowY: 'hidden' } as const),
 )
 
-const previewUrl = computed(() => (originalPreview.value || result.value?.previewDataUrl) ?? '')
+// ── 面板清单 ──
 
-/** 原图就绪淡入：src 变化重置、@load（解码完成）置位——预览框先出后图片平滑淡入，
- * 消除「框突现、图后跳」两步感（元素插入即带终态 class 不会触发 transition，须经状态翻转驱动）。 */
-const imgLoaded = ref(false)
-watch(originalPreview, () => {
-  imgLoaded.value = false
-})
+/** 面板清单滚动容器：追加选择后滚到新增行，替换选择后回顶 */
+const fileListRef = ref<HTMLElement | null>(null)
 
+/** 元数据三列（固定顺序 + 固定列宽，跨行纵向对齐）；未探测 / 缺失显示 —。 */
+const EMPTY_META: MetaColumns = { size: '—', bytes: '—', format: '—' }
+const META_COLUMNS: (keyof MetaColumns)[] = ['size', 'bytes', 'format']
+
+function metaColumns(path: string): MetaColumns {
+  const meta = metas.value.get(path)
+  return meta ? formatMetaColumns(meta) : EMPTY_META
+}
+
+/** 逐个探测元数据并写回路径槽位（中途移除 / 替换时按路径自愈）。 */
+async function probeInputs(paths: string[]) {
+  for (const path of paths) {
+    if (metas.value.has(path)) continue
+    try {
+      const meta = await invoke<ImageMeta>(CMD.imageProbe, { inputPath: path })
+      metas.value.set(path, meta)
+    } catch (e) {
+      console.error(`[image] probe 失败: ${path}`, e)
+      if (images.value.length === 1 && images.value[0] === path) {
+        appStore.showStatus(`${t('image.cannotReadImage')}：${e ?? t('common.unknownError')}`, {
+          duration: 4000,
+          kind: 'error',
+        })
+      }
+    }
+  }
+}
+
+/** 追加选择（行内「选择」/ 面板「添加」）：去重后只探测新增文件，保留已有元数据与结果。 */
+function addInputs(paths: string[]) {
+  const known = new Set(images.value)
+  const added = paths.filter((p, i) => p && !known.has(p) && paths.indexOf(p) === i)
+  if (!added.length) return
+  const wasEmpty = images.value.length === 0
+  images.value = [...images.value, ...added]
+  void probeInputs(added)
+  // 限高后新行可能在滚动区外：追加滚到底，首次选择回顶（清单顺序即拼接顺序，不重排）
+  void nextTick(() => {
+    const el = fileListRef.value
+    if (el) el.scrollTop = wasEmpty ? 0 : el.scrollHeight
+  })
+}
+
+/** 替换选择（跨扩展多张投递）：整体替换并回顶，旧结果一并作废。 */
+function setInputs(paths: string[]) {
+  const unique = paths.filter((p, i) => p && paths.indexOf(p) === i)
+  if (!unique.length) return
+  bgResults.value.clear()
+  stitchResult.value = null
+  lastStitchFingerprint = ''
+  images.value = unique
+  metas.value.clear()
+  thumbCache.value.clear()
+  currentPath.value = ''
+  displaySeq++
+  displaySrc.value = ''
+  originalFor = ''
+  originalUrl = ''
+  void probeInputs(unique)
+  const first = unique[0] ?? ''
+  setCurrent(first)
+  void nextTick(() => {
+    if (fileListRef.value) fileListRef.value.scrollTop = 0
+  })
+}
+
+/** 切换当前张（面板行 / 拼接画布点选 / 投递）：切换预览画面（交叉淡入），不改动已有结果。 */
+function setCurrent(path: string) {
+  if (processing.value) return
+  if (!path || path === currentPath.value) return
+  currentPath.value = path
+  if (tool.value === 'removeBg') void refreshDisplay()
+}
+
+/** 面板逐项移除；处理中清单是任务输入基准，禁止变动。 */
+function removeAt(index: number) {
+  if (processing.value) return
+  const removed = images.value[index]
+  if (!removed) return
+  images.value.splice(index, 1)
+  metas.value.delete(removed)
+  thumbCache.value.delete(removed)
+  bgResults.value.delete(removed)
+  if (removed !== currentPath.value) return
+  currentPath.value = images.value[index] ?? images.value[index - 1] ?? ''
+  if (tool.value === 'removeBg') void refreshDisplay()
+}
+
+function moveUp(index: number) {
+  if (index <= 0) return
+  const list = images.value
+  ;[list[index - 1], list[index]] = [list[index], list[index - 1]]
+}
+
+function moveDown(index: number) {
+  const list = images.value
+  if (index >= list.length - 1) return
+  ;[list[index + 1], list[index]] = [list[index], list[index + 1]]
+}
+
+// ── 拼接预览 ──
 /**
  * 每张图的间距/重叠样式 + z-index。
  * gap > 0：正值 margin（间距）；gap < 0：负值 margin（重叠）。
@@ -370,9 +609,9 @@ watch(originalPreview, () => {
 function itemStyle(index: number): Record<string, string> {
   const g = stitchGap.value
   const isVertical = stitchDirection.value === 'vertical'
-  const last = index === imageFiles.value.length - 1
+  const last = index === images.value.length - 1
   const style: Record<string, string> = {
-    zIndex: String(imageFiles.value.length - index),
+    zIndex: String(images.value.length - index),
   }
   if (g === 0 || last) return style
   const key = isVertical ? 'marginBottom' : 'marginRight'
@@ -383,43 +622,42 @@ function itemStyle(index: number): Record<string, string> {
 // ── 重置 ──
 
 function reset() {
-  removeBgToken++
   taskSeq++
   clearDoneFlash()
   task.value = null
   bgStage.value = null
-  result.value = null
-  originalPreview.value = ''
-  inputPath.value = ''
-  inputMeta.value = ''
-  selectedFile.value = -1
-  imageFiles.value = []
+  batchTotal.value = 0
+  batchIndex.value = 0
+  batchDone.value = 0
+  batchFailed.value = 0
+  bgResults.value.clear()
+  stitchResult.value = null
+  lastStitchFingerprint = ''
+  displaySeq++
+  displaySrc.value = ''
+  previewFailed.value = false
+  originalFor = ''
+  originalUrl = ''
+  currentPath.value = ''
+  images.value = []
+  metas.value.clear()
   thumbCache.value.clear()
-  stitchSizes.value.clear()
 }
 
-// 工具切换：清操作结果（结果属于特定工具），共享集合与 removeBg 当前张保留
+// 工具切换：保留已有结果（按路径缓存，与工具无冲突），仅刷新预览画面
 watch(tool, () => {
-  removeBgToken++
   clearDoneFlash()
-  bgStage.value = null
-  result.value = null
-  if (tool.value === 'removeBg') {
-    // 当前张解析：仍在集合则保持；否则取拼接选中项、首张兜底（selectedFile 清除前取值）
-    const files = imageFiles.value
-    const target =
-      inputPath.value && files.includes(inputPath.value)
-        ? inputPath.value
-        : files[selectedFile.value >= 0 ? selectedFile.value : 0]
-    selectedFile.value = -1
-    if (target && target !== inputPath.value) {
-      void setInput(target)
-    } else if (!target) {
-      inputPath.value = ''
-      originalPreview.value = ''
-      inputMeta.value = ''
-    }
-  }
+  if (!images.value.includes(currentPath.value)) currentPath.value = images.value[0] ?? ''
+  if (tool.value === 'removeBg' && currentPath.value) void refreshDisplay()
+})
+
+// 引擎 / 云端最长边变更 → 已有结果失效（避免用旧引擎结果复制 / 保存）。
+// 移除背景批次进行中不清理：本轮沿用发起时的参数快照，结束时由 removeBg 统一比对作废整批。
+watch(engineKey, () => {
+  if (task.value === 'removeBg') return
+  if (!bgResults.value.size) return
+  bgResults.value.clear()
+  if (tool.value === 'removeBg') void refreshDisplay()
 })
 
 // 新会话（搜索 / 工具列表进入）清空现场（工具选择保留，同 video 模式语义）；
@@ -439,36 +677,12 @@ onActivated(() => {
 })
 onMounted(() => window.addEventListener('window-focused', refreshScreenHeightIfActive))
 onUnmounted(() => {
+  // 卸载（LRU 驱逐 / 重载）：作废在飞任务，队列只跑完当前这一张——
+  // 组件现场已销毁，继续处理只会白跑（结果与列表都不再可见）
+  taskSeq++
   clearDoneFlash()
   window.removeEventListener('window-focused', refreshScreenHeightIfActive)
 })
-
-// 跨扩展进入的投递消费见下方 setInput 之后的 watch（依赖 inputMeta / previewToken 等声明，
-// immediate 回调会在注册点同步执行，须置于全部依赖声明之后）。
-
-// ── 缩略图加载 ──
-
-watch(
-  imageFiles,
-  async (files) => {
-    for (const file of files) {
-      if (thumbCache.value.has(file)) continue
-      try {
-        const url = await invoke<string>(CMD.imageReadPreview, { inputPath: file })
-        if (thumbCache.value.size >= THUMB_CACHE_MAX) {
-          const first = thumbCache.value.keys().next().value
-          if (first) thumbCache.value.delete(first)
-        }
-        thumbCache.value.set(file, url)
-        const bytes = bytesFromDataUrl(url)
-        if (bytes !== null) stitchSizes.value.set(file, bytes)
-      } catch {
-        /* ignore */
-      }
-    }
-  },
-  { immediate: true, deep: true },
-)
 
 // ── 设置列表 ──
 
@@ -478,43 +692,31 @@ const resizeTitle = computed(() =>
 
 const resizeOptions = computed(() => RESIZE_PRESETS.map((v) => ({ label: String(v), value: v })))
 
-const removeBgSourceSubtitle = computed(() => {
-  if (!inputPath.value) return t('image.formatsHint')
-  if (result.value) {
-    return joinMeta([
-      `${result.value.width}×${result.value.height}`,
-      formatBytes(result.value.sizeBytes),
-      'PNG',
-    ])
+/** 「图片文件」行副标题 = 移除背景引擎（仅移除背景模式展示——拼接无核心依赖，不占副标题）。
+ *  Bria 未配 Token 时提示前置依赖。 */
+const sourceSubtitle = computed(() => {
+  if (tool.value !== 'removeBg') return undefined
+  if (config.removeBgEngine === 'bria' && !config.briaToken.trim()) {
+    return t('image.briaTokenMissing')
   }
-  return inputMeta.value || displayPath(inputPath.value)
-})
-
-/** 拼接总大小副标题：按当前列表已推算项累计（随缩略图加载渐进），全未推算返回 undefined。 */
-const stitchTotalSubtitle = computed(() => {
-  let total = 0
-  let known = false
-  for (const file of imageFiles.value) {
-    const bytes = stitchSizes.value.get(file)
-    if (bytes === undefined) continue
-    total += bytes
-    known = true
-  }
-  return known ? t('image.totalSize', { size: formatBytes(total) }) : undefined
+  const engine =
+    config.removeBgEngine === 'bria' ? t('image.engine.bria') : t('image.engine.vision')
+  return t('image.engineStatus', { engine })
 })
 
 const items = computed<SettingItem[]>(() => {
   const list: SettingItem[] = []
 
-  // 任务行常驻表单第一组：主操作始终首项，未就绪时按钮禁用（无图 / 拼接不足两张）
+  // 「通用」组两项：图片文件 → 模式（文件行承载选择 / 开始 / 进度，已选清单在列表面板）
   list.push({
-    id: 'operations',
-    title: taskTitle.value,
+    id: 'source',
+    title: t('image.imageFile'),
+    subtitle: sourceSubtitle.value,
     type: 'custom',
-    group: t('common.group.task'),
+    group: t('image.group.common'),
   })
 
-  // 模式选择：任务行之后（通用组——两工具共享的全局设置，区别于模式特有参数）
+  // 模式选择：决定参数组形态与任务名（任务名在处理态面板标题展示）
   list.push({
     id: 'tool',
     title: t('image.mode'),
@@ -531,30 +733,7 @@ const items = computed<SettingItem[]>(() => {
     group: t('image.group.common'),
   })
 
-  if (tool.value === 'removeBg') {
-    list.push({
-      id: 'source',
-      title: inputPath.value ? fileNameFromPath(inputPath.value) : t('image.inputImage'),
-      subtitle: removeBgSourceSubtitle.value,
-      type: 'custom',
-      group: t('image.group.file'),
-    })
-  } else {
-    list.push({
-      id: 'source',
-      title:
-        imageFiles.value.length === 0
-          ? t('image.inputImage')
-          : imageFiles.value.length === 1
-            ? fileNameFromPath(imageFiles.value[0])
-            : t('image.imageCount', { count: imageFiles.value.length }),
-      subtitle:
-        imageFiles.value.length === 0 ? t('image.formatsHintMulti') : stitchTotalSubtitle.value,
-      type: 'custom',
-      group: t('image.group.file'),
-    })
-  }
-
+  // ── 按模式参数 ──
   if (tool.value === 'stitch') {
     list.push(
       {
@@ -603,24 +782,24 @@ const items = computed<SettingItem[]>(() => {
 })
 
 function onExecute(item: SettingItem) {
-  if (item.id === 'operations') {
-    // 回车 = 主按钮动作：处理中/完成闪现期不响应；未就绪（无图/不足两张）不响应
+  if (item.id === 'source') {
+    // 行回车 = 行尾主操作（同按钮守卫）：无图 → 选择；有待处理图 → 开始；全部有结果 → 保存
     if (processing.value || doneFlash.value) return
-    if (tool.value === 'removeBg' && !result.value) {
-      if (hasImage.value) void removeBg()
+    if (!images.value.length) {
+      void pickInput()
       return
     }
-    if (canCopySave.value) void saveToFile()
+    if (tool.value === 'removeBg') {
+      if (pendingCount.value > 0) void removeBg()
+      else if (hasBgResults.value) void saveToFile()
+      return
+    }
+    if (canStitch.value) void saveToFile()
     return
   }
   if (item.id === 'outputDir') {
     void pickOutputDir()
     return
-  }
-  if (item.id === 'source') {
-    if (processing.value) return
-    if (tool.value === 'removeBg') void pickInput()
-    else void pickStitchFiles()
   }
 }
 
@@ -629,75 +808,39 @@ function onGapInput(val: string) {
   stitchGap.value = Number.isFinite(n) ? n : 0
 }
 
-// ── 文件排序 ──
+// ── 选择 / 投递 ──
 
+/** 首次选择按文件名升序（拼接顺序的确定性默认；后续添加按选择顺序追加）。 */
 function sortByFileName(files: string[]): string[] {
   return [...files].sort((a, b) => fileNameFromPath(a).localeCompare(fileNameFromPath(b)))
 }
 
-// ── 移除背景 ──
-
-/** 输入图元数据（`宽×高 · 大小`）：从预览 data URL 前端推算，零 probe 命令。 */
-const inputMeta = ref('')
-
-/// 预览请求令牌：快速换图时旧请求后到（大图解码慢）直接丢弃，防旧图元数据错配覆盖到新文件
-let previewToken = 0
-
-async function loadPreview(path: string) {
-  inputMeta.value = ''
-  const token = ++previewToken
-  try {
-    const url = await invoke<string>(CMD.imageReadPreview, { inputPath: path })
-    if (token !== previewToken) return
-    originalPreview.value = url
-    const bytes = bytesFromDataUrl(url)
-    const dim = await imageSizeOf(url)
-    if (token !== previewToken) return
-    inputMeta.value = joinMeta([dim, bytes !== null ? formatBytes(bytes) : ''])
-  } catch {
-    if (token !== previewToken) return
-    originalPreview.value = ''
-    inputMeta.value = ''
-  }
-}
-
+/** 选择图片 = 追加（去重）；已选清单是拼接顺序 / 当前张的唯一入口。 */
 async function pickInput() {
+  if (processing.value) return
   await withSuppressBlur(async () => {
     const paths = await invoke<string[]>(CMD.pickFiles, {
-      allowsMultiple: false,
+      allowsMultiple: true,
+      canChooseDirectories: false,
       allowedExtensions: [...IMAGE_EXTENSIONS],
     })
-    if (paths[0]) {
-      addImage(paths[0])
-      await setInput(paths[0])
-    }
+    if (!paths.length) return
+    const batch = images.value.length === 0 ? sortByFileName(paths) : paths
+    addInputs(batch)
+    // 移除背景：本次选择的首张成为当前张（列表有它即直达；重复路径也允许改选）
+    if (tool.value === 'removeBg') setCurrent(batch[0])
+    // 焦点还给列表：下一次回车走行级主操作，不再落到仍聚焦的「选择 / 添加」按钮上重开面板
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
   })
 }
 
-/** 图片进共享集合（去重，追加末尾）：removeBg 单选 / 跨扩展投递与拼接添加同源。 */
-function addImage(path: string) {
-  if (!imageFiles.value.includes(path)) imageFiles.value.push(path)
-}
-
-async function setInput(path: string) {
-  removeBgToken++
-  bgStage.value = null
-  inputPath.value = path
-  result.value = null
-  await loadPreview(path)
-}
-
-// 跨扩展进入：finder-ext 等经同页 CustomEvent 投递的待处理图片路径，写入即加载。
-// 投递与 setActiveExtension 同步发生：缓存态（KeepAlive 存活）watch 在同一 flush 内
-// 先于渲染执行、inputPath 同步置位——跳转首帧 source 即带图（任务行常驻第一组，形状不随投递变）；
+// 跨扩展进入：finder-ext 等经同页 CustomEvent 投递的待处理图片路径。
+// 投递与 setActiveExtension 同步发生：缓存态（KeepAlive 存活）watch 在同一 flush 内先于渲染执行；
 // LRU 驱逐重挂载场景经 immediate 在 mount 时消费（watch 注册晚于投递写入，immediate 补齐）。
-// 单张投递按抠图意图直达 removeBg（只改本地不落盘默认）；多张 = 拼接意图，自动切拼接，
-// 选区序即拼接序（预览区序号可调），投递集合整体替换共享集合（不依赖「投递时本视图必已
-// deactivate 清空」的隐含前提）。不设 video 同款 busy 守卫：拼接无队列索引基准，处理中
-// 投递的真正风险是旧 result 无令牌回灌（removeBg 既有竞态，与投递无关），守卫只会静默
-// 丢弃用户显式动作。
-// 位置约束：immediate 回调在注册点同步执行，须置于全部依赖（inputMeta / previewToken /
-// addImage / setInput）声明之后。
+// 单张 = 移除背景意图（只改本地不落盘默认：追加并设为当前张）；多张 = 拼接意图，
+// 自动切拼接，选区序即拼接序，投递集合整体替换共享集合。
+// 设 busy 守卫：处理中清单是任务输入基准，不接受替换（面板互斥，防御）。
+// 位置约束：immediate 回调在注册点同步执行，须置于全部 let 依赖（displaySeq 等）声明之后。
 watch(
   pendingInputPaths,
   (paths) => {
@@ -708,129 +851,123 @@ watch(
     void nextTick(() => {
       holdInput = false
     })
+    if (processing.value) return
     if (paths.length === 1) {
       tool.value = 'removeBg'
-      addImage(paths[0])
-      void setInput(paths[0])
+      addInputs(paths)
+      setCurrent(paths[0])
       return
     }
     tool.value = 'stitch'
-    result.value = null
-    imageFiles.value = []
-    selectedFile.value = -1
-    for (const p of paths) addImage(p)
+    setInputs(paths)
   },
   { immediate: true },
 )
 
+// ── 移除背景（批量）──
+
+/** 批量移除背景：逐张串行（Rust BUSY 单任务），只处理尚无结果的图（失败项重试、追加项补齐）。
+ *  队列顺序 = 清单顺序；进度归行尾不定进度 + 面板后缀 `i/n`。 */
 async function removeBg() {
-  if (!inputPath.value || processing.value) return
+  if (processing.value) return
+  const pending = images.value.filter((p) => !bgResults.value.has(p))
+  if (!pending.length) return
   const engine = config.removeBgEngine
+  const maxEdge = config.briaMaxEdge
   const token = config.briaToken.trim()
   if (engine === 'bria' && !token) {
     appStore.showStatus(t('image.briaTokenRequired'), { duration: 4000, kind: 'error' })
     appStore.openSubview('config')
     return
   }
-  const req = ++removeBgToken
-  const progress = new Channel<string>()
-  progress.onmessage = (stage) => {
-    if (req !== removeBgToken) return
-    if (stage === 'preparing' || stage === 'uploading' || stage === 'downloading') {
-      bgStage.value = stage
-    }
-  }
+  const keyAtStart = engineKey()
   const taskId = beginTask('removeBg')
+  batchTotal.value = pending.length
+  batchIndex.value = 0
+  batchDone.value = 0
+  batchFailed.value = 0
   bgStage.value = null
-  result.value = null
-  try {
-    const r = await invoke<ImageResult>(CMD.imageRemoveBg, {
-      inputPath: inputPath.value,
-      engine,
-      token: engine === 'bria' ? token : '',
-      maxEdge: config.briaMaxEdge,
-      onProgress: progress,
-    })
-    // 请求期间换图 / 退出扩展 / 移除当前张：旧结果不回灌
-    if (req !== removeBgToken) return
-    result.value = r
-    flashDone()
-  } catch (e) {
-    if (req !== removeBgToken) return
-    appStore.showStatus(`${t('image.processFailed')}：${e ?? t('common.unknownError')}`, {
-      duration: 4000,
-      kind: 'error',
-    })
-  } finally {
-    endTask(taskId)
+  let lastError = ''
+  for (let i = 0; i < pending.length; i++) {
+    // reset（退出扩展重进新会话）作废整批：不再写状态、不再弹 toast
+    if (taskSeq !== taskId) return
+    const path = pending[i]
+    batchIndex.value = i
     bgStage.value = null
-  }
-}
-
-// ── 拼接 ──
-
-async function pickStitchFiles() {
-  await withSuppressBlur(async () => {
-    const paths = await invoke<string[]>(CMD.pickFiles, {
-      allowsMultiple: true,
-      allowedExtensions: [...IMAGE_EXTENSIONS],
-    })
-    if (paths.length) {
-      result.value = null
-      const seen = new Set(imageFiles.value)
-      const fresh = paths.filter((p) => !seen.has(p))
-      if (imageFiles.value.length === 0) {
-        // 首次添加：按文件名升序
-        imageFiles.value = sortByFileName(fresh)
-      } else {
-        // 后续添加：追加到末尾
-        imageFiles.value = [...imageFiles.value, ...fresh]
+    const progress = new Channel<string>()
+    progress.onmessage = (stage) => {
+      if (taskSeq !== taskId) return
+      if (stage === 'preparing' || stage === 'uploading' || stage === 'downloading') {
+        bgStage.value = stage
       }
     }
+    try {
+      const r = await invoke<ImageResult>(CMD.imageRemoveBg, {
+        inputPath: path,
+        engine,
+        token: engine === 'bria' ? token : '',
+        maxEdge,
+        onProgress: progress,
+      })
+      if (taskSeq !== taskId) return
+      bgResults.value.set(path, r)
+      batchDone.value++
+      // 当前张已出结果：交叉淡入结果画面；非当前张不改预览（避免批量时画面乱跳）
+      if (currentPath.value === path && tool.value === 'removeBg') void refreshDisplay()
+    } catch (e) {
+      if (taskSeq !== taskId) return
+      batchFailed.value++
+      lastError = String(e)
+      console.error(`[image] 移除背景失败：${path}`, e)
+    }
+  }
+  bgStage.value = null
+  // 处理期间改了引擎 / 云端最长边：本轮结果与当前设置不一致（混源），整批作废
+  if (keyAtStart !== engineKey()) {
+    bgResults.value.clear()
+    if (tool.value === 'removeBg') void refreshDisplay()
+    endTask(taskId)
+    appStore.showStatus(t('image.engineChanged'), { duration: 4000 })
+    return
+  }
+  // 只有整批全部成功才闪「处理完成」；有失败由 toast 说明，面板直接复位空闲态
+  if (batchDone.value > 0 && batchFailed.value === 0) flashDone()
+  endTask(taskId)
+  reportBatch(lastError)
+}
+
+/** 批量收尾 toast：单张失败原文案；多张成功 / 部分失败汇总（全成功不打断单张）。 */
+function reportBatch(lastError: string) {
+  const total = batchTotal.value
+  const done = batchDone.value
+  const failed = batchFailed.value
+  if (failed === 0) {
+    if (total > 1) appStore.showStatus(t('image.batchDone', { n: done }))
+    return
+  }
+  if (total === 1) {
+    appStore.showStatus(`${t('image.processFailed')}：${lastError || t('common.unknownError')}`, {
+      duration: 5000,
+      kind: 'error',
+    })
+    return
+  }
+  appStore.showStatus(t('image.batchDonePartial', { done, n: total, failed }), {
+    duration: 5000,
+    kind: 'error',
   })
 }
 
-function moveUp() {
-  const i = selectedFile.value
-  if (i <= 0) return
-  const list = imageFiles.value
-  ;[list[i - 1], list[i]] = [list[i], list[i - 1]]
-  selectedFile.value = i - 1
-}
-
-function moveDown() {
-  const i = selectedFile.value
-  const list = imageFiles.value
-  if (i >= list.length - 1) return
-  ;[list[i + 1], list[i]] = [list[i], list[i + 1]]
-  selectedFile.value = i + 1
-}
-
-function removeSelected() {
-  const i = selectedFile.value
-  if (i < 0) return
-  const removed = imageFiles.value[i]
-  imageFiles.value.splice(i, 1)
-  selectedFile.value = -1
-  if (removed === inputPath.value) {
-    // removeBg 当前张被移除：清其侧状态（切回时经 watch(tool) 兜底取集合剩余首张）
-    removeBgToken++
-    bgStage.value = null
-    inputPath.value = ''
-    originalPreview.value = ''
-    inputMeta.value = ''
-    result.value = null
-  }
-}
+// ── 拼接 ──
 
 /** 生成拼接结果（复制/保存时惰性调用，文件或参数变更后自动重新生成）。 */
 async function ensureStitched(): Promise<ImageResult | null> {
   // processing 守卫：回车路径可绕过按钮 disabled，重复触发会打到 Rust BUSY 锁
   if (processing.value) return null
-  if (imageFiles.value.length < 2) return null
+  if (images.value.length < 2) return null
   // 已有结果且指纹未变：复用
   const fp = stitchFingerprint()
-  if (result.value && resultFingerprint === fp) return result.value
+  if (stitchResult.value && lastStitchFingerprint === fp) return stitchResult.value
   const taskId = beginTask('stitch')
   try {
     const resize: Resize =
@@ -838,13 +975,13 @@ async function ensureStitched(): Promise<ImageResult | null> {
         ? { mode: 'width', value: stitchResize.value }
         : { mode: 'height', value: stitchResize.value }
     const r = await invoke<ImageResult>(CMD.imageStitch, {
-      inputPaths: imageFiles.value,
+      inputPaths: images.value,
       direction: stitchDirection.value,
       gap: stitchGap.value,
       resize,
     })
-    result.value = r
-    resultFingerprint = fp
+    stitchResult.value = r
+    lastStitchFingerprint = fp
     flashDone()
     return r
   } catch (e) {
@@ -860,15 +997,10 @@ async function ensureStitched(): Promise<ImageResult | null> {
 
 /** 拼接参数指纹（变更时触发重新生成）。 */
 function stitchFingerprint(): string {
-  return [
-    imageFiles.value.join('\0'),
-    stitchDirection.value,
-    stitchGap.value,
-    stitchResize.value,
-  ].join('|')
+  return [images.value.join('\0'), stitchDirection.value, stitchGap.value, stitchResize.value].join(
+    '|',
+  )
 }
-
-let resultFingerprint = ''
 
 // ── 输出目录 ──
 
@@ -883,11 +1015,20 @@ function resetOutputDir() {
 
 // ── 结果操作 ──
 
+/** 复制当前张结果（移除背景）/ 拼接结果到剪贴板。 */
 async function copyToClipboard() {
-  const r = tool.value === 'stitch' ? await ensureStitched() : result.value
-  if (!r) return
+  let tempPath = ''
+  if (tool.value === 'removeBg') {
+    const r = currentResult.value
+    if (!r) return
+    tempPath = r.tempPath
+  } else {
+    const r = await ensureStitched()
+    if (!r) return
+    tempPath = r.tempPath
+  }
   try {
-    await invoke(CMD.imageCopyToClipboard, { tempPath: r.tempPath })
+    await invoke(CMD.imageCopyToClipboard, { tempPath })
     appStore.showStatus(t('image.copiedToClipboard'))
   } catch (e) {
     appStore.showStatus(`${t('image.copyFailed')}：${e ?? t('common.unknownError')}`, {
@@ -897,19 +1038,70 @@ async function copyToClipboard() {
   }
 }
 
+/** 保存：移除背景 = 保存全部已出结果（一次操作导出整批）；拼接 = 保存拼接结果。 */
 async function saveToFile() {
-  const r = tool.value === 'stitch' ? await ensureStitched() : result.value
-  if (!r) return
-  const sourcePath = tool.value === 'removeBg' ? inputPath.value : imageFiles.value[0]
-  if (!sourcePath) return
-  const suffix = tool.value === 'removeBg' ? 'nobg' : 'stitch'
-  const outputPath = buildOutputPath(sourcePath, config.outputDir || undefined, suffix)
+  if (exporting.value) return
+  if (tool.value === 'removeBg') {
+    await saveAllResults()
+    return
+  }
+  exporting.value = true
   try {
-    await invoke(CMD.imageSaveResult, { tempPath: r.tempPath, outputPath })
+    const r = await ensureStitched()
+    if (!r) return
+    const sourcePath = images.value[0]
+    if (!sourcePath) return
+    await invoke(CMD.imageSaveResult, {
+      tempPath: r.tempPath,
+      outputPath: buildOutputPath(sourcePath, config.outputDir || undefined, 'stitch'),
+    })
     appStore.showStatus(t('image.saved'))
   } catch (e) {
     appStore.showStatus(`${t('image.saveFailed')}：${e ?? t('common.unknownError')}`, {
       duration: 4000,
+      kind: 'error',
+    })
+  } finally {
+    exporting.value = false
+  }
+}
+
+/** 保存全部移除背景结果（逐项复用临时文件；单项失败跳过，结束汇总）。 */
+async function saveAllResults() {
+  const entries = images.value.filter((p) => bgResults.value.has(p))
+  if (!entries.length || exporting.value) return
+  exporting.value = true
+  let saved = 0
+  let lastError = ''
+  try {
+    for (const path of entries) {
+      const r = bgResults.value.get(path)
+      if (!r) continue
+      try {
+        await invoke(CMD.imageSaveResult, {
+          tempPath: r.tempPath,
+          outputPath: buildOutputPath(path, config.outputDir || undefined, 'nobg'),
+        })
+        saved++
+      } catch (e) {
+        lastError = String(e)
+        console.error(`[image] 保存失败：${path}`, e)
+      }
+    }
+  } finally {
+    exporting.value = false
+  }
+  const failed = entries.length - saved
+  if (failed === 0) {
+    appStore.showStatus(entries.length === 1 ? t('image.saved') : t('image.savedAll', { n: saved }))
+  } else if (entries.length === 1) {
+    appStore.showStatus(`${t('image.saveFailed')}：${lastError || t('common.unknownError')}`, {
+      duration: 5000,
+      kind: 'error',
+    })
+  } else {
+    appStore.showStatus(t('image.savedPartial', { saved, failed }), {
+      duration: 5000,
       kind: 'error',
     })
   }
@@ -932,29 +1124,41 @@ async function saveToFile() {
     -8px 0;
 }
 
-/* 选中态：outline 不占布局空间，不被图片遮挡 */
+/* 当前张（拼接画布）：outline 不占布局空间，不被图片遮挡 */
 .stitch-selected {
   outline: 2px solid var(--color-accent);
   outline-offset: -2px;
 }
 
-/* 原图/结果图交叉淡入：两侧必须同值成对（600ms 为定制交叉时长，无基元档）。
- * 原图起步 opacity 0，@load 解码完成经 img-loaded 翻转淡入（首次/换图不突现）；
- * img-fade-out 为结果淡出语义，须胜过 img-loaded（!important）。 */
-.result-fade-enter-active,
-.img-fade {
+/* 已选清单元数据列：三列固定宽 + 统一左对齐，跨行纵向对齐；列宽贴合内容上限 */
+.file-meta {
+  display: grid;
+  grid-template-columns: 5rem 4rem 3rem;
+  gap: 1rem;
+  flex: none;
+}
+
+.file-meta > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 移除背景预览层：两张图叠放，切换时旧画面淡出、新画面淡入（同时进行 = 交叉淡入）；
+ * 元素绝对定位脱流，高度由画布固定的屏高比例承载，切换全程零布局跳变。 */
+.preview-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.preview-fade-enter-active,
+.preview-fade-leave-active {
   transition: opacity 600ms ease-in-out;
 }
-.result-fade-enter-from {
+.preview-fade-enter-from,
+.preview-fade-leave-to {
   opacity: 0;
-}
-.img-fade {
-  opacity: 0;
-}
-.img-loaded {
-  opacity: 1;
-}
-.img-fade-out {
-  opacity: 0 !important;
 }
 </style>

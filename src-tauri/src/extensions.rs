@@ -88,6 +88,7 @@ macro_rules! configure_app {
             crate::extensions::homebrew::brew_services,
             crate::extensions::homebrew::brew_status,
             crate::extensions::image::image_copy_to_clipboard,
+            crate::extensions::image::image_probe,
             crate::extensions::image::image_read_preview,
             crate::extensions::image::image_remove_bg,
             crate::extensions::image::image_save_result,

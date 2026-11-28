@@ -5,7 +5,7 @@ import {
   displayPath,
   formatBytes,
   buildOutputPath,
-  bytesFromDataUrl,
+  formatMetaColumns,
 } from './logic'
 
 describe('image/logic', () => {
@@ -36,15 +36,18 @@ describe('image/logic', () => {
     })
   })
 
-  describe('bytesFromDataUrl', () => {
-    it('按 base64 长度推算字节数（无 padding 精确）', () => {
-      expect(bytesFromDataUrl('data:image/png;base64,QUJD')).toBe(3) // 'ABC'
-      expect(bytesFromDataUrl('data:image/png;base64,QUJDRA==')).toBe(4) // 'ABCD'
-      expect(bytesFromDataUrl('data:image/png;base64,QUJDREU=')).toBe(5) // 'ABCDE'
+  describe('formatMetaColumns', () => {
+    it('尺寸 / 大小 / 格式三列', () => {
+      expect(
+        formatMetaColumns({ width: 1920, height: 1080, sizeBytes: 1048576, format: 'PNG' }),
+      ).toEqual({ size: '1920×1080', bytes: '1 MB', format: 'PNG' })
     })
-    it('非 base64 data URL 或普通字符串返回 null', () => {
-      expect(bytesFromDataUrl('data:text/plain,hello')).toBeNull()
-      expect(bytesFromDataUrl('/Users/a.png')).toBeNull()
+    it('尺寸缺失回退 —，格式缺失回退 —', () => {
+      expect(formatMetaColumns({ width: 0, height: 0, sizeBytes: 0, format: '' })).toEqual({
+        size: '—',
+        bytes: '—',
+        format: '—',
+      })
     })
   })
 

@@ -13,33 +13,33 @@ registerMessages({
   'image.select': { 'zh-CN': '选择', en: 'Select' },
   'image.add': { 'zh-CN': '添加', en: 'Add' },
   'image.sameDir': { 'zh-CN': '同目录', en: 'Same Folder' },
+  'image.copy': { 'zh-CN': '复制', en: 'Copy' },
+  'image.save': { 'zh-CN': '保存', en: 'Save' },
+
+  // 输入 / 已选图片面板
+  'image.imageFile': { 'zh-CN': '图片文件', en: 'Image File' },
+  'image.selectedImages': { 'zh-CN': '已选图片', en: 'Selected Images' },
+  'image.fileCount': { 'zh-CN': '{n}', en: '{n}' },
+  'image.removeImage': { 'zh-CN': '移除图片', en: 'Remove image' },
+  'image.setCurrent': { 'zh-CN': '设为当前图片', en: 'Set as current image' },
+  'image.moveUp': { 'zh-CN': '上移', en: 'Move Up' },
+  'image.moveDown': { 'zh-CN': '下移', en: 'Move Down' },
+  'image.engineStatus': {
+    'zh-CN': '移除背景引擎：{engine}',
+    en: 'Background engine: {engine}',
+  },
+  'image.briaTokenMissing': {
+    'zh-CN': '使用前需配置 Bria API Token',
+    en: 'Configure a Bria API token first',
+  },
 
   // 拼接参数
   'image.width': { 'zh-CN': '宽度', en: 'Width' },
   'image.height': { 'zh-CN': '高度', en: 'Height' },
   'image.segmentingForeground': { 'zh-CN': '正在抠图…', en: 'Removing background…' },
   'image.stitching': { 'zh-CN': '正在拼接…', en: 'Stitching…' },
-  'image.formatsHint': {
-    'zh-CN': '支持 PNG / JPEG / HEIC / WebP 等格式',
-    en: 'Supports PNG / JPEG / HEIC / WebP, etc.',
-  },
-  'image.formatsHintMulti': {
-    'zh-CN': '支持 PNG / JPEG / HEIC / WebP 等格式，选择多张',
-    en: 'Supports PNG / JPEG / HEIC / WebP, etc. Select multiple images.',
-  },
-  'image.moveUp': { 'zh-CN': '上移', en: 'Move Up' },
-  'image.moveLeft': { 'zh-CN': '左移', en: 'Move Left' },
-  'image.moveDown': { 'zh-CN': '下移', en: 'Move Down' },
-  'image.moveRight': { 'zh-CN': '右移', en: 'Move Right' },
-  'image.remove': { 'zh-CN': '移除', en: 'Remove' },
-
-  // 列表项
-  'image.inputImage': { 'zh-CN': '输入图片', en: 'Input Image' },
   'image.mode': { 'zh-CN': '模式', en: 'Mode' },
-  'image.totalSize': { 'zh-CN': '共 {size}', en: '{size} total' },
   'image.group.common': { 'zh-CN': '通用', en: 'General' },
-  'image.group.file': { 'zh-CN': '文件', en: 'File' },
-  'image.imageCount': { 'zh-CN': '{count} 张图片', en: '{count} images' },
   'image.direction': { 'zh-CN': '方向', en: 'Direction' },
   'image.direction.vertical': { 'zh-CN': '纵向', en: 'Vertical' },
   'image.direction.horizontal': { 'zh-CN': '横向', en: 'Horizontal' },
@@ -50,23 +50,37 @@ registerMessages({
   'image.outputDir': { 'zh-CN': '输出目录', en: 'Output Folder' },
   'image.sameAsSource': { 'zh-CN': '与源文件相同', en: 'Same as source' },
   'image.group.output': { 'zh-CN': '输出', en: 'Output' },
-  'image.copy': { 'zh-CN': '复制', en: 'Copy' },
-  'image.save': { 'zh-CN': '保存', en: 'Save' },
-  // 处理态任务行标题（进度条由 BaseProgress 承载，见 docs/design.md「处理态」）
-  'image.taskRemoveBgIdle': { 'zh-CN': '图片去背景', en: 'Remove Background' },
-  'image.taskStitchIdle': { 'zh-CN': '长图拼接', en: 'Stitch Long Image' },
-  'image.taskResult': { 'zh-CN': '处理结果', en: 'Result' },
+
+  // 处理态（面板标题 + 图片文件行尾进度，见 docs/design.md「处理态」）
   'image.taskRemoveBg': { 'zh-CN': '正在移除背景', en: 'Removing background' },
   'image.taskStitch': { 'zh-CN': '正在拼接长图', en: 'Stitching images' },
   'image.taskDone': { 'zh-CN': '处理完成', en: 'Completed' },
+  'image.taskCounter': { 'zh-CN': '{i}/{n}', en: '{i}/{n}' },
+  'image.processed': { 'zh-CN': '已处理', en: 'Processed' },
+  'image.previewFailed': { 'zh-CN': '无法预览', en: 'Preview unavailable' },
+  'image.engineChanged': {
+    'zh-CN': '处理期间引擎已变更，结果已作废',
+    en: 'Engine changed during processing; results discarded',
+  },
 
   // 状态
+  'image.cannotReadImage': { 'zh-CN': '无法读取图片', en: 'Cannot read image' },
   'image.processFailed': { 'zh-CN': '处理失败', en: 'Processing failed' },
   'image.stitchFailed': { 'zh-CN': '拼接失败', en: 'Stitching failed' },
   'image.copyFailed': { 'zh-CN': '复制失败', en: 'Copy failed' },
   'image.saveFailed': { 'zh-CN': '保存失败', en: 'Save failed' },
   'image.copiedToClipboard': { 'zh-CN': '已复制到剪贴板', en: 'Copied to clipboard' },
   'image.saved': { 'zh-CN': '已保存', en: 'Saved' },
+  'image.savedAll': { 'zh-CN': '已保存 {n} 张', en: 'Saved {n} images' },
+  'image.savedPartial': {
+    'zh-CN': '已保存 {saved} 张，{failed} 张失败',
+    en: '{saved} saved, {failed} failed',
+  },
+  'image.batchDone': { 'zh-CN': '已完成 {n} 张', en: 'Processed {n} images' },
+  'image.batchDonePartial': {
+    'zh-CN': '完成 {done}/{n}，{failed} 张失败',
+    en: '{done}/{n} done, {failed} failed',
+  },
 
   // 设置：移除背景引擎
   'image.settings': { 'zh-CN': '设置', en: 'Settings' },

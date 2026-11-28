@@ -4,8 +4,8 @@ import { KeepAlive, defineComponent, h, nextTick, ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 
 // 跨扩展投递同步达回归：finder-ext 跳转（投递 + setActiveExtension 同一同步任务）后，
-// image 视图首帧即消费输入；任务行常驻第一项，列表形状与投递时序无关——不会出现
-// 「首帧只有 source 行、用户 ↓+Enter 误开系统文件选择器」的未定型窗口。
+// image 视图首帧即消费输入；「图片文件」行常驻第一项、已选清单在面板，列表形状与
+// 投递时序无关——不会出现「首帧无输入、用户 ↓+Enter 误开系统文件选择器」的未定型窗口。
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }))
 
@@ -44,6 +44,13 @@ function rowIds(wrapper: ReturnType<typeof mount>): string[] {
   return wrapper.findAll('[id^="si-"]').map((row) => row.attributes('id') ?? '')
 }
 
+/** 已选清单面板行（非列表行）：取文件名标题 */
+function panelTitles(wrapper: ReturnType<typeof mount>): string[] {
+  return wrapper
+    .findAll('section.soft-card .py-1')
+    .map((row) => row.findAll('span')[0]?.text() ?? '')
+}
+
 async function flush(times = 10) {
   for (let i = 0; i < times; i++) await nextTick()
 }
@@ -53,6 +60,8 @@ beforeEach(() => {
   mocks.invoke.mockReset()
   mocks.invoke.mockImplementation((cmd: string) => {
     if (cmd === 'image_read_preview') return Promise.resolve('data:image/png;base64,iVBORw0KGgo=')
+    if (cmd === 'image_probe')
+      return Promise.resolve({ width: 100, height: 100, sizeBytes: 1024, format: 'PNG' })
     if (cmd === 'pick_files') return Promise.resolve([])
     return Promise.resolve(null)
   })
@@ -77,21 +86,23 @@ describe('finder-ext → image 跨扩展同页投递', () => {
     alive.value = true
     await flush()
 
-    // 任务行常驻第一项；投递后 source 行直接带图
-    expect(rowIds(wrapper)).toEqual(['si-operations', 'si-tool', 'si-source', 'si-outputDir'])
+    // 「图片文件」行常驻第一项；投递后清单面板直接带图
+    expect(rowIds(wrapper)).toEqual(['si-source', 'si-tool', 'si-outputDir'])
+    expect(panelTitles(wrapper)).toEqual(['照片.png'])
     expect(pendingInputPaths.value).toEqual([])
     wrapper.unmount()
   })
 
-  it('投递经 macrotask 到达：任务行常驻，首帧形状已定型，仅 source 内容更新', async () => {
+  it('投递经 macrotask 到达：图片文件行常驻，首帧形状已定型，仅面板内容更新', async () => {
     await ensureSetup()
     const appStore = useAppStore()
     const { wrapper, alive } = mountHost()
     alive.value = true
     await flush()
 
-    // 投递未达的首帧：任务行已在，形状不再依赖 operations 行插入
-    expect(rowIds(wrapper)).toEqual(['si-operations', 'si-tool', 'si-source', 'si-outputDir'])
+    // 投递未达的首帧：图片文件行已在，形状不再依赖面板是否出现
+    expect(rowIds(wrapper)).toEqual(['si-source', 'si-tool', 'si-outputDir'])
+    expect(wrapper.find('section.soft-card').exists()).toBe(false)
 
     // 模拟旧 emit + listen：投递经 macrotask 到达（setActiveExtension 同步先行）
     setTimeout(() => {
@@ -99,13 +110,13 @@ describe('finder-ext → image 跨扩展同页投递', () => {
     }, 0)
     appStore.setActiveExtension('image')
     await nextTick()
-    // 首帧形状稳定（无 operations 行插入空窗）
-    expect(rowIds(wrapper)).toEqual(['si-operations', 'si-tool', 'si-source', 'si-outputDir'])
+    // 首帧形状稳定（无未定型窗口）
+    expect(rowIds(wrapper)).toEqual(['si-source', 'si-tool', 'si-outputDir'])
     await new Promise((r) => setTimeout(r, 0))
     await flush()
-    // 投递到达后仍是同一形状，只更新 source 内容
-    expect(rowIds(wrapper)).toEqual(['si-operations', 'si-tool', 'si-source', 'si-outputDir'])
-    expect(wrapper.find('[id="si-source"]').text()).toContain('a.jpg')
+    // 投递到达后仍是同一形状，只更新面板内容
+    expect(rowIds(wrapper)).toEqual(['si-source', 'si-tool', 'si-outputDir'])
+    expect(panelTitles(wrapper)).toEqual(['a.jpg'])
     expect(pendingInputPaths.value).toEqual([])
     appStore.setActiveExtension(null)
     wrapper.unmount()
@@ -121,10 +132,11 @@ describe('finder-ext → image 跨扩展同页投递', () => {
     // 跳转动作完整顺序：投递（同步）→ setActiveExtension（同步）→ 一次 flush
     deliver(['/Users/x/a.jpg'])
     appStore.setActiveExtension('image')
-    // 仅一次 nextTick（对应跳转首帧）：operations 行必须已在——
-    // 旧实现此刻列表仍为 [tool, source, outputDir]（IPC 未达），↓+Enter 会误中 source
+    // 仅一次 nextTick（对应跳转首帧）：清单面板必须已在——
+    // 旧实现在此刻列表仍可能为空态，↓+Enter 会误中 source 打开系统选择器
     await nextTick()
-    expect(rowIds(wrapper)).toEqual(['si-operations', 'si-tool', 'si-source', 'si-outputDir'])
+    expect(rowIds(wrapper)).toEqual(['si-source', 'si-tool', 'si-outputDir'])
+    expect(panelTitles(wrapper)).toEqual(['a.jpg'])
     expect(pendingInputPaths.value).toEqual([])
     appStore.setActiveExtension(null)
     await flush()
@@ -143,14 +155,14 @@ describe('finder-ext → image 跨扩展同页投递', () => {
     appStore.setActiveExtension('image')
     await nextTick()
     expect(rowIds(wrapper)).toEqual([
-      'si-operations',
-      'si-tool',
       'si-source',
+      'si-tool',
       'si-direction',
       'si-resize',
       'si-gap',
       'si-outputDir',
     ])
+    expect(panelTitles(wrapper)).toEqual(['b.jpg', 'a.png', 'c.heic'])
     expect(pendingInputPaths.value).toEqual([])
     appStore.setActiveExtension(null)
     await flush()
@@ -171,8 +183,7 @@ describe('finder-ext → image 跨扩展同页投递', () => {
     deliver(['/Users/x/fresh1.png', '/Users/x/fresh2.png'])
     await flush()
 
-    // source 行标题 = 替换后的「2 张图片」（追加则成 4 张）
-    expect(wrapper.find('[id="si-source"]').text()).toContain('2 张图片')
+    expect(panelTitles(wrapper)).toEqual(['fresh1.png', 'fresh2.png'])
     appStore.setActiveExtension(null)
     await flush()
     wrapper.unmount()

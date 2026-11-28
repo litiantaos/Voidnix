@@ -30,23 +30,28 @@ export function formatBytes(n: number): string {
   return formatBytesShared(n, { empty: '—' })
 }
 
-/** 从完整文件 data URL（image_read_preview 原样 base64）推算字节数；非 data URL 返回 null。 */
-export function bytesFromDataUrl(dataUrl: string): number | null {
-  const comma = dataUrl.indexOf(',')
-  if (comma < 0 || !dataUrl.slice(0, comma).includes('base64')) return null
-  const b64 = dataUrl.slice(comma + 1)
-  const padding = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0
-  return Math.floor((b64.length * 3) / 4) - padding
+/** 图片元数据（`image_probe` 返回；已选清单面板的列数据源）。 */
+export interface ImageMeta {
+  width: number
+  height: number
+  sizeBytes: number
+  format: string
 }
 
-/** 解码 data URL 取 `宽×高`；解码失败（格式不受当前引擎支持）返回空串。 */
-export function imageSizeOf(dataUrl: string): Promise<string> {
-  return new Promise((resolve) => {
-    const img = new Image()
-    img.onload = () => resolve(img.naturalWidth ? `${img.naturalWidth}×${img.naturalHeight}` : '')
-    img.onerror = () => resolve('')
-    img.src = dataUrl
-  })
+/** 清单元数据列（固定顺序，跨行纵向对齐）。 */
+export interface MetaColumns {
+  size: string
+  bytes: string
+  format: string
+}
+
+/** 元数据 → 展示列（尺寸 / 大小 / 格式）；缺失回退 `—`。 */
+export function formatMetaColumns(meta: ImageMeta): MetaColumns {
+  return {
+    size: meta.width && meta.height ? `${meta.width}×${meta.height}` : '—',
+    bytes: formatBytes(meta.sizeBytes),
+    format: meta.format || '—',
+  }
 }
 
 /** 净化文件名片段（去控制字符与路径分隔）。 */
@@ -79,9 +84,8 @@ export function buildOutputPath(inputPath: string, outputDir?: string, suffix = 
 
 // ─── IPC 边界类型（与 Rust 端 serde 序列化对应）──
 
-/** image_remove_bg / image_stitch 命令返回。 */
+/** image_remove_bg / image_stitch 命令返回（结果只认临时文件，预览经 image_read_preview 按需读取）。 */
 export interface ImageResult {
-  previewDataUrl: string
   tempPath: string
   width: number
   height: number

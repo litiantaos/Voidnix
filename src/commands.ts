@@ -221,6 +221,7 @@ export const CMD = {
   imageRemoveBg: 'image_remove_bg',
   imageStitch: 'image_stitch',
   imageReadPreview: 'image_read_preview',
+  imageProbe: 'image_probe',
   imageSaveResult: 'image_save_result',
   imageCopyToClipboard: 'image_copy_to_clipboard',
 } as const

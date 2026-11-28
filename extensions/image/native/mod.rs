@@ -118,6 +118,17 @@ pub async fn image_read_preview(input_path: String) -> Result<String, String> {
     Ok(format!("data:{mime};base64,{b64}"))
 }
 
+/// 读取图片元数据（尺寸 / 大小 / 格式）：已选清单面板的行列。
+///
+/// 走 NSImage representation 的像素元数据，不绘制、不取 CGImage（不触发整图解码）；
+/// spawn_blocking 中执行（AppKit 对象创建同步）。
+#[tauri::command]
+pub async fn image_probe(input_path: String) -> Result<shared::ImageMeta, String> {
+    tokio::task::spawn_blocking(move || shared::probe(&input_path))
+        .await
+        .map_err(|e| format!("读取图片失败: {e}"))?
+}
+
 /// 从文件扩展名推断 MIME 类型。
 fn mime_from_ext(path: &std::path::Path) -> &'static str {
     match path
