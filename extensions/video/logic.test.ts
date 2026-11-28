@@ -4,8 +4,7 @@ import {
   fileNameFromPath,
   formatBytes,
   formatDuration,
-  formatMetaLine,
-  summarizeMetas,
+  formatMetaColumns,
 } from './logic'
 
 describe('video logic', () => {
@@ -22,33 +21,30 @@ describe('video logic', () => {
     expect(formatBytes(0)).toBe('—')
   })
 
-  it('formatMetaLine', () => {
-    const line = formatMetaLine({
-      durationSecs: 90,
-      width: 1920,
-      height: 1080,
-      videoCodec: 'h264',
-      sizeBytes: 10 * 1024 * 1024,
+  it('formatMetaColumns', () => {
+    expect(
+      formatMetaColumns({
+        durationSecs: 90,
+        width: 1920,
+        height: 1080,
+        videoCodec: 'h264',
+        sizeBytes: 10 * 1024 * 1024,
+      }),
+    ).toEqual({
+      resolution: '1920×1080',
+      duration: '1:30',
+      codec: 'h264',
+      size: '10 MB',
     })
-    expect(line).toContain('1920×1080')
-    expect(line).toContain('1:30')
-    expect(line).toContain('h264')
-  })
-
-  it('summarizeMetas', () => {
-    const mk = (durationSecs: number, sizeBytes: number) => ({
-      path: '',
-      durationSecs,
-      width: 1920,
-      height: 1080,
-      videoCodec: 'h264',
-      audioCodec: 'aac',
-      sizeBytes,
-      container: 'mp4',
-    })
-    // 汇总已探测项，跳过 null
-    expect(summarizeMetas([mk(60, 1024 * 1024), null, mk(60, 1024 * 1024)])).toBe('2:00 · 2 MB')
-    // 全未探测 → 空串
-    expect(summarizeMetas([null, null])).toBe('')
+    // 未探测 / 缺失字段统一占位，保证表格列不缺格
+    expect(
+      formatMetaColumns({
+        durationSecs: 0,
+        width: 0,
+        height: 0,
+        videoCodec: '',
+        sizeBytes: 0,
+      }),
+    ).toEqual({ resolution: '—', duration: '—', codec: '—', size: '—' })
   })
 })

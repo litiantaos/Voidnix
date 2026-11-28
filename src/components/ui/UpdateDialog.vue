@@ -41,13 +41,14 @@
           {{ updateStore.info.body }}
         </p>
 
-        <!-- 下载进度：统一 BaseProgress；百分比紧贴条尾（与任务行同构），无分母时走不定进度 -->
-        <div v-if="updateStore.downloading || updateStore.downloaded" flex items="center" gap="2">
-          <div flex-1 min-w="0">
-            <BaseProgress :value="pct > 0 ? pct : null" />
-          </div>
-          <span v-if="pct > 0" text="xs muted" font="mono" shrink="0">{{ pct }}%</span>
-        </div>
+        <!-- 下载进度：统一进度组（固定百分比槽位，百分比出现/位数变化不推挤条），无分母时走不定进度 -->
+        <BaseProgressGroup
+          v-if="updateStore.downloading || updateStore.downloaded"
+          :value="pct > 0 ? pct : null"
+          :percent="pct > 0 ? pct : null"
+          bar-class="flex-1 min-w-0"
+          text-class="text-xs text-muted font-mono"
+        />
 
         <p v-if="updateStore.error" text="xs danger">{{ updateStore.error }}</p>
       </template>
@@ -60,6 +61,7 @@ import { ref, computed } from 'vue'
 import { relaunch } from '@tauri-apps/plugin-process'
 import BaseDialog from './BaseDialog.vue'
 import BaseProgress from './BaseProgress.vue'
+import BaseProgressGroup from './BaseProgressGroup.vue'
 import { t } from '@/runtime/i18n'
 import { useUpdateStore } from '@/stores/update'
 

@@ -275,12 +275,11 @@
         </template>
         <template v-else-if="exporting">
           <span shrink="0" class="text-secondary">{{ t('video.clip.exportStage') }}</span>
-          <div class="w-40" shrink="0">
-            <BaseProgress :value="exportPercent" />
-          </div>
-          <span class="text-secondary tabular-nums" shrink="0"
-            >{{ Math.round(exportPercent) }}%</span
-          >
+          <BaseProgressGroup
+            :value="exportPercent"
+            :percent="exportPercent"
+            text-class="text-secondary"
+          />
           <span truncate>{{ exportStage }}</span>
         </template>
         <template v-else-if="exportResult">
@@ -349,7 +348,7 @@ import { getCurrentWebview } from '@tauri-apps/api/webview'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
 import BaseEmptyState from '@/components/ui/BaseEmptyState.vue'
-import BaseProgress from '@/components/ui/BaseProgress.vue'
+import BaseProgressGroup from '@/components/ui/BaseProgressGroup.vue'
 import { CMD } from '@/commands'
 import { showToast } from '@/composables/useToast'
 import { formatBytes, joinMeta } from '@/utils/format'

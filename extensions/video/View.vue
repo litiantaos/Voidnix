@@ -1,7 +1,7 @@
 <template>
   <div class="flex-col-view">
     <!-- 已选视频面板（选文件后出现在列表上方；容器同 proxy 流量面板 / AI 网关拓扑图）：
-         空闲 = 清单 + 汇总 + 添加；处理中 = 任务名 + 批量后缀（进度条归「视频文件」行尾） -->
+         空闲 = 标题 + 数量 + 清单 + 添加；处理中 = 任务名 + 批量后缀（进度条归「视频文件」行尾） -->
     <section v-if="st.paths.length > 0" m="x-3" mb="3" p="3" class="soft-card">
       <!-- min-h-7：处理中「添加」隐藏后头部保持按钮行高，不塌 12px（28px 按钮 → 16px 文本行） -->
       <div flex items="center" justify="between" gap="3" min-h="7">
@@ -10,7 +10,9 @@
             st.busy ? runningTitle : t('video.selectedFiles')
           }}</span>
           <span v-if="st.busy && taskSuffix" text="xs muted" truncate>{{ taskSuffix }}</span>
-          <span v-else-if="!st.busy" text="xs muted" truncate>{{ selectionSummary }}</span>
+          <span v-else-if="!st.busy" text="xs muted" shrink="0">{{
+            t('video.fileCount', { n: st.paths.length })
+          }}</span>
         </div>
         <BaseButton
           v-if="!st.busy"
@@ -31,19 +33,23 @@
           class="py-1"
           :class="{ 'border-t border-divider': i > 0 }"
         >
-          <i class="i-ri-video-line text-sm text-muted" shrink="0" />
           <span class="flex-1 min-w-0 truncate" text="sm primary" font="medium" :title="path">{{
             fileNameFromPath(path)
           }}</span>
-          <span v-if="fileMeta(i)" text="xs muted" shrink="0" whitespace="nowrap">{{
-            fileMeta(i)
-          }}</span>
+          <!-- 四个固定宽列：分辨率 / 时长 / 编码 / 大小，统一左对齐（列起点跨行对齐） -->
+          <div class="file-meta tabular-nums" shrink="0">
+            <span v-for="key in META_COLUMNS" :key="key" text="xs muted">{{
+              metaRows[i]?.[key]
+            }}</span>
+          </div>
           <BaseButton
+            v-if="!st.busy"
             icon="i-ri-close-line"
             :title="t('video.removeFile')"
-            :disabled="st.busy"
             @click.stop="removeInput(i)"
           />
+          <!-- 处理中隐藏删除入口，但保留同宽高占位，清单列与行高不因此跳动 -->
+          <div v-else class="h-7 w-7" shrink="0" aria-hidden="true" />
         </div>
       </div>
     </section>
@@ -54,15 +60,8 @@
       <template #trailing-source>
         <template v-if="!statusLoaded"></template>
         <div v-else-if="st.busy" flex items="center" gap="3">
-          <!-- 条与百分比同组紧贴；百分比与操作按钮之间留宽一档（gap-3） -->
-          <div flex items="center" gap="2">
-            <div class="w-40" shrink="0">
-              <BaseProgress :value="taskProgress" />
-            </div>
-            <span v-if="taskPercent != null" class="tabular-nums" text="xs secondary" shrink="0"
-              >{{ taskPercent }}%</span
-            >
-          </div>
+          <!-- 进度组：条 + 固定百分比槽位（百分比出现/位数变化不推挤进度条）；与取消留宽一档 -->
+          <BaseProgressGroup :value="taskProgress" :percent="taskPercent" />
           <BaseButton @click.stop="cancelJob">{{ t('video.cancel') }}</BaseButton>
         </div>
         <BaseButton v-else-if="isDownloading" class="min-w-12 tabular-nums" disabled>{{
@@ -157,7 +156,7 @@ import { useAppStore, withSuppressBlur } from '@/stores/app'
 import { useScreenSummary } from '@/composables/useScreenSummary'
 import BaseSettingsList from '@/components/ui/BaseSettingsList.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
-import BaseProgress from '@/components/ui/BaseProgress.vue'
+import BaseProgressGroup from '@/components/ui/BaseProgressGroup.vue'
 import { t } from '@/runtime/i18n'
 import { joinMeta } from '@/utils/format'
 import type { SettingItem } from '@/types/settings'
@@ -166,8 +165,7 @@ import { pendingInputPaths } from './index'
 import {
   displayPath,
   fileNameFromPath,
-  formatMetaLine,
-  summarizeMetas,
+  formatMetaColumns,
   FORMAT_BY_MODE,
   type OutputFormat,
   type Quality,
@@ -175,6 +173,7 @@ import {
   type VideoMode,
   type CoreStatus,
   type VideoMeta,
+  type MetaColumns,
   type JobSnapshot,
   type VideoEvent,
   VIDEO_EXTENSIONS,
@@ -280,19 +279,12 @@ const sourceSubtitle = computed(() => {
   return t('video.coreVersion', { version: core.value.version || '—' })
 })
 
-/** 已选文件汇总（面板标题后的 muted 段）：文件数 + 已探测的总时长/总大小 */
-const selectionSummary = computed(() => {
-  const parts = [t('video.fileCount', { n: st.paths.length })]
-  const summary = summarizeMetas(st.metas)
-  if (summary) parts.push(summary)
-  return joinMeta(parts)
-})
-
-/** 面板行副标题：探测完成才显示元数据（未完成/失败的探测留空，避免占位噪声） */
-function fileMeta(index: number): string {
-  const meta = st.metas[index]
-  return meta ? formatMetaLine(meta) : ''
-}
+/** 面板元数据四列（固定顺序 + 固定列宽，跨行纵向对齐）；未探测/缺失显示 —。 */
+const EMPTY_META: MetaColumns = { resolution: '—', duration: '—', codec: '—', size: '—' }
+const META_COLUMNS: (keyof MetaColumns)[] = ['resolution', 'duration', 'codec', 'size']
+const metaRows = computed(() =>
+  st.metas.map((meta) => (meta ? formatMetaColumns(meta) : EMPTY_META)),
+)
 
 function ensureFormatForMode(next: VideoMode) {
   const allowed = FORMAT_BY_MODE[next]
@@ -506,7 +498,7 @@ async function ensureCore() {
   downloadProgress.value = { received: 0, total: null }
   progressStarted.value = false
   try {
-    await invoke<CoreStatus>(CMD.videoEnsureCore)
+    core.value = await invoke<CoreStatus>(CMD.videoEnsureCore)
     appStore.showStatus(t('video.coreReady'))
   } catch (e) {
     appStore.showStatus(`${t('video.downloadFailed')}：${e ?? t('common.unknownError')}`, {
@@ -875,8 +867,7 @@ onActivated(() => {
 onMounted(async () => {
   // 先对齐模式合法格式（config 可能跨模式残留）
   ensureFormatForMode(mode.value)
-  await refreshCore()
-  await restoreJobStatus()
+  // 先挂核心监听再查状态：查询/注册之间若下载恰好完成，ready 事件不会被漏掉导致卡在下载中
   unlistenProgress = await listen<{ received: number; total: number | null }>(
     'video-core-progress',
     (e) => {
@@ -887,6 +878,8 @@ onMounted(async () => {
   unlistenReady = await listen('video-core-ready', () => {
     void refreshCore()
   })
+  await refreshCore()
+  await restoreJobStatus()
   unlistenJob = await listen<VideoEvent>('video-job-event', (e) => {
     onRunEvent(e.payload, false)
   })
@@ -898,3 +891,19 @@ onUnmounted(() => {
   unlistenJob?.()
 })
 </script>
+
+<style scoped>
+/* 已选清单元数据列：四列固定宽 + 统一左对齐，跨行纵向对齐；列宽贴合内容上限 */
+.file-meta {
+  display: grid;
+  grid-template-columns: 5rem 3.5rem 3rem 4.5rem;
+  gap: 1rem;
+  flex: none;
+}
+
+.file-meta > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+</style>

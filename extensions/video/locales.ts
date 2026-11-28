@@ -26,7 +26,7 @@ registerMessages({
 
   // 输入 / 已选视频面板
   'video.videoFile': { 'zh-CN': '视频文件', en: 'Video File' },
-  'video.fileCount': { 'zh-CN': '{n} 个', en: '{n} files' },
+  'video.fileCount': { 'zh-CN': '{n}', en: '{n}' },
   'video.selectedFiles': { 'zh-CN': '已选视频', en: 'Selected Videos' },
   'video.add': { 'zh-CN': '添加', en: 'Add' },
   'video.removeFile': { 'zh-CN': '移除视频', en: 'Remove video' },
@@ -61,7 +61,7 @@ registerMessages({
   'video.taskCompress': { 'zh-CN': '正在压缩', en: 'Compressing' },
   'video.taskConvert': { 'zh-CN': '正在转换格式', en: 'Converting' },
   'video.taskExtractAudio': { 'zh-CN': '正在提取音频', en: 'Extracting audio' },
-  'video.taskCounter': { 'zh-CN': '第 {i}/{n} 个', en: '{i}/{n}' },
+  'video.taskCounter': { 'zh-CN': '{i}/{n}', en: '{i}/{n}' },
   'video.taskPreparing': { 'zh-CN': '准备中…', en: 'Preparing…' },
 
   // 处理结果

@@ -19,13 +19,8 @@
              （图标井 + 标题），右侧紧凑进度组（进度条 + 紧贴条尾的百分比 + 取消） -->
         <template #trailing-operations>
           <div v-if="job.busy || jobDone" flex items="center" gap="3">
-            <!-- 条与百分比同组紧贴；百分比与操作按钮之间留宽一档（gap-3） -->
-            <div flex items="center" gap="2">
-              <div class="w-40" shrink="0"><BaseProgress :value="taskProgress" /></div>
-              <span v-if="taskPercent != null" class="tabular-nums" text="xs secondary" shrink="0"
-                >{{ taskPercent }}%</span
-              >
-            </div>
+            <!-- 进度组：条 + 固定百分比槽位（百分比出现/位数变化不推挤进度条）；与取消留宽一档 -->
+            <BaseProgressGroup :value="taskProgress" :percent="taskPercent" />
             <BaseButton v-if="job.busy && !jobDone" @click.stop="cancelJob">{{
               t('archive.cancel')
             }}</BaseButton>
@@ -121,13 +116,8 @@
         <!-- 任务行 = 处理态任务行（同压缩模式，第一组、常驻） -->
         <template #trailing-operations>
           <div v-if="job.busy || jobDone" flex items="center" gap="3">
-            <!-- 条与百分比同组紧贴；百分比与操作按钮之间留宽一档（gap-3） -->
-            <div flex items="center" gap="2">
-              <div class="w-40" shrink="0"><BaseProgress :value="taskProgress" /></div>
-              <span v-if="taskPercent != null" class="tabular-nums" text="xs secondary" shrink="0"
-                >{{ taskPercent }}%</span
-              >
-            </div>
+            <!-- 进度组：条 + 固定百分比槽位（百分比出现/位数变化不推挤进度条）；与取消留宽一档 -->
+            <BaseProgressGroup :value="taskProgress" :percent="taskPercent" />
             <BaseButton v-if="job.busy && !jobDone" @click.stop="cancelJob">{{
               t('archive.cancel')
             }}</BaseButton>
@@ -165,7 +155,7 @@ import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseDialog from '@/components/ui/BaseDialog.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseSettingsList from '@/components/ui/BaseSettingsList.vue'
-import BaseProgress from '@/components/ui/BaseProgress.vue'
+import BaseProgressGroup from '@/components/ui/BaseProgressGroup.vue'
 import { config } from './config'
 import { archiveInfo, archivePassword, pendingInputPaths } from './index'
 import {

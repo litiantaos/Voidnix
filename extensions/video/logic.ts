@@ -1,6 +1,6 @@
 /** 视频扩展纯逻辑：格式白名单、路径展示、元数据行。 */
 
-import { formatBytes as formatBytesShared, joinMeta } from '@/utils/format'
+import { formatBytes as formatBytesShared } from '@/utils/format'
 
 export type VideoMode = 'compress' | 'convert' | 'extract-audio'
 export type Quality = 'high' | 'balanced' | 'small'
@@ -56,28 +56,27 @@ export function formatBytes(n: number): string {
   return formatBytesShared(n, { empty: '—' })
 }
 
-export function formatMetaLine(meta: {
+/** 面板四列元数据（分辨率 / 时长 / 编码 / 大小），列宽固定保证跨行纵向对齐。 */
+export interface MetaColumns {
+  resolution: string
+  duration: string
+  codec: string
+  size: string
+}
+
+export function formatMetaColumns(meta: {
   durationSecs: number
   width: number
   height: number
   videoCodec: string
   sizeBytes: number
-}): string {
-  const parts: string[] = []
-  if (meta.width && meta.height) parts.push(`${meta.width}×${meta.height}`)
-  parts.push(formatDuration(meta.durationSecs))
-  if (meta.videoCodec) parts.push(meta.videoCodec)
-  parts.push(formatBytes(meta.sizeBytes))
-  return joinMeta(parts)
-}
-
-/** 多文件汇总副标题：总时长 · 总大小（按已探测项累计；全未探测返回空串）。 */
-export function summarizeMetas(metas: (VideoMeta | null)[]): string {
-  const known = metas.filter((m): m is VideoMeta => !!m)
-  if (known.length === 0) return ''
-  const totalSecs = known.reduce((s, m) => s + m.durationSecs, 0)
-  const totalBytes = known.reduce((s, m) => s + m.sizeBytes, 0)
-  return joinMeta([formatDuration(totalSecs), formatBytes(totalBytes)])
+}): MetaColumns {
+  return {
+    resolution: meta.width && meta.height ? `${meta.width}×${meta.height}` : '—',
+    duration: formatDuration(meta.durationSecs),
+    codec: meta.videoCodec || '—',
+    size: formatBytes(meta.sizeBytes),
+  }
 }
 
 // ─── IPC 边界类型（与 Rust 端 serde 序列化对应）──

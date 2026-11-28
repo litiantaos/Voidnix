@@ -149,9 +149,18 @@ describe('video 已选视频面板与通用组', () => {
     await selectFiles(ctx, ['/tmp/a.mp4', '/tmp/b.mp4'])
     expect(sourceRow(ctx).text()).toContain('核心版本：FFmpeg 7.1')
     expect(sourceRow(ctx).text()).not.toContain('1920×1080')
-    // 文件元数据归面板清单
+    // 文件元数据归面板清单：无行首图标，四列固定结构（分辨率 / 时长 / 编码 / 大小）
     expect(panel(ctx).text()).toContain('a.mp4')
     expect(panel(ctx).text()).toContain('1920×1080')
+    expect(panel(ctx).find('.i-ri-video-line').exists()).toBe(false)
+    const metaRows = panel(ctx).findAll('.file-meta')
+    expect(metaRows).toHaveLength(2)
+    expect(metaRows[0]!.findAll('span').map((s) => s.text())).toEqual([
+      '1920×1080',
+      '1:00',
+      'h264',
+      '1 MB',
+    ])
     ctx.wrapper.unmount()
   })
 
@@ -286,13 +295,29 @@ describe('video 处理态与终态双投递去重', () => {
     expect(row.text()).toContain('核心版本：FFmpeg 7.1')
     expect(row.find('[role="progressbar"]').attributes('aria-valuenow')).toBe('45')
     expect(row.findAll('button').map((b) => b.text())).toEqual(['取消'])
-    // 移除/添加在处理中禁用（面板行是队列索引基准）
-    expect(panel(ctx).find('button[title="移除视频"]').attributes('disabled')).toBeDefined()
+    // 处理中删除入口隐藏（面板行是队列索引基准），添加入口同样隐藏
+    expect(panel(ctx).find('button[title="移除视频"]').exists()).toBe(false)
     expect(
       panel(ctx)
         .findAll('button')
         .some((b) => b.text() === '添加'),
     ).toBe(false)
+    ctx.wrapper.unmount()
+  })
+
+  it('处理中批量计数只显示 i/n，不显示“第 / 个”', async () => {
+    const ctx = await setup()
+    await selectFiles(ctx, ['/tmp/a.mp4', '/tmp/b.mp4'])
+    const start = sourceRow(ctx)
+      .findAll('button')
+      .find((b) => b.text() === '开始')
+    await start!.trigger('click')
+    await flush()
+
+    expect(panel(ctx).text()).toContain('正在压缩')
+    expect(panel(ctx).text()).toContain('1/2')
+    expect(panel(ctx).text()).not.toContain('第')
+    expect(panel(ctx).text()).not.toContain('个')
     ctx.wrapper.unmount()
   })
 
