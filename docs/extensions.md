@@ -246,7 +246,7 @@ impl Extension for ClipboardExtension {
 
 ## 纯 TS 扩展（无 native/）
 
-前端注册即可。HTTP 走 `http_get` 命令（绕反爬/CORS），不用 webview `fetch`（对反爬站点如 ipwhois.app 会 403）。
+前端注册即可。HTTP 走 `http_get` 命令（绕反爬/CORS），不用 webview `fetch`（反爬站点对 WebKit+localhost 会 403）。
 
 ## 测试
 
