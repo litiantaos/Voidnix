@@ -1,17 +1,59 @@
 <template>
   <div class="flex-col-view">
+    <!-- 已选视频面板（选文件后出现在列表上方；容器同 proxy 流量面板 / AI 网关拓扑图）：
+         空闲 = 清单 + 汇总 + 添加；处理中 = 任务名 + 批量后缀（进度条归「视频文件」行尾） -->
+    <section v-if="st.paths.length > 0" m="x-3" mb="3" p="3" class="soft-card">
+      <!-- min-h-7：处理中「添加」隐藏后头部保持按钮行高，不塌 12px（28px 按钮 → 16px 文本行） -->
+      <div flex items="center" justify="between" gap="3" min-h="7">
+        <div flex items="center" gap="2" min-w="0">
+          <span text="xs secondary" font="medium" shrink="0">{{
+            st.busy ? runningTitle : t('video.selectedFiles')
+          }}</span>
+          <span v-if="st.busy && taskSuffix" text="xs muted" truncate>{{ taskSuffix }}</span>
+          <span v-else-if="!st.busy" text="xs muted" truncate>{{ selectionSummary }}</span>
+        </div>
+        <BaseButton
+          v-if="!st.busy"
+          icon="i-ri-add-line"
+          :disabled="!statusLoaded || isDownloading || !core.available"
+          @click.stop="pickInput"
+          >{{ t('video.add') }}</BaseButton
+        >
+      </div>
+      <!-- 行区限高：超过 5 个文件时只滚清单，头部固定，面板不把表单顶出首屏 -->
+      <div ref="fileListRef" mt="2" class="hide-scrollbar max-h-48 overflow-y-auto">
+        <div
+          v-for="(path, i) in st.paths"
+          :key="path"
+          flex
+          items="center"
+          gap="2"
+          class="py-1"
+          :class="{ 'border-t border-divider': i > 0 }"
+        >
+          <i class="i-ri-video-line text-sm text-muted" shrink="0" />
+          <span class="flex-1 min-w-0 truncate" text="sm primary" font="medium" :title="path">{{
+            fileNameFromPath(path)
+          }}</span>
+          <span v-if="fileMeta(i)" text="xs muted" shrink="0" whitespace="nowrap">{{
+            fileMeta(i)
+          }}</span>
+          <BaseButton
+            icon="i-ri-close-line"
+            :title="t('video.removeFile')"
+            :disabled="st.busy"
+            @click.stop="removeInput(i)"
+          />
+        </div>
+      </div>
+    </section>
+
     <BaseSettingsList :items="items" @execute="onSettingsExecute">
-      <!-- 任务行 = 处理态任务行（「任务」分组，常驻表单第一组）：左侧与选项行同构（无图标，
-           标题对齐），右侧紧凑进度组（进度条 + 紧贴条尾的百分比 + 取消）。
-           空闲标题 = 任务名、行尾主按钮（未就绪禁用）；回车执行主按钮动作（取消 / 开始） -->
-      <template #title-operations>
-        <BaseMeta>
-          <span shrink="0">{{ taskTitle }}</span>
-          <span v-if="taskSuffix" text="muted" truncate>{{ taskSuffix }}</span>
-        </BaseMeta>
-      </template>
-      <template #trailing-operations>
-        <div v-if="st.busy || st.doneFlash" flex items="center" gap="3">
+      <!-- 视频文件行：副标题 = 核心版本（显示/刷新逻辑同 proxy「开启代理」行）；
+           行尾默认「选择」，已选文件后追加「开始」，处理中 = 紧凑进度组 + 取消 -->
+      <template #trailing-source>
+        <template v-if="!statusLoaded"></template>
+        <div v-else-if="st.busy" flex items="center" gap="3">
           <!-- 条与百分比同组紧贴；百分比与操作按钮之间留宽一档（gap-3） -->
           <div flex items="center" gap="2">
             <div class="w-40" shrink="0">
@@ -21,31 +63,28 @@
               >{{ taskPercent }}%</span
             >
           </div>
-          <BaseButton v-if="st.busy" @click.stop="cancelJob">{{ t('video.cancel') }}</BaseButton>
+          <BaseButton @click.stop="cancelJob">{{ t('video.cancel') }}</BaseButton>
         </div>
-        <BaseButton v-else variant="primary" :disabled="!canRun" @click.stop="startJob">{{
-          t('common.start')
+        <BaseButton v-else-if="isDownloading" class="min-w-12 tabular-nums" disabled>{{
+          downloadText
         }}</BaseButton>
+        <BaseButton v-else-if="!core.available" variant="primary" @click.stop="ensureCore">{{
+          t('video.downloadFFmpeg')
+        }}</BaseButton>
+        <div v-else flex gap="2">
+          <BaseButton @click.stop="pickInput">{{ t('video.select') }}</BaseButton>
+          <BaseButton
+            v-if="st.paths.length > 0"
+            variant="primary"
+            :disabled="!canRun"
+            @click.stop="startJob"
+            >{{ t('common.start') }}</BaseButton
+          >
+        </div>
       </template>
       <!-- 「剪辑」入口行：独立剪辑窗口（选文件后直接进入） -->
       <template #trailing-clip>
         <BaseButton @click.stop="openClipEditor">{{ t('video.clip.open') }}</BaseButton>
-      </template>
-      <!-- 「输入视频」行：核心下载/进度 + 选文件 -->
-      <template #trailing-source>
-        <BaseButton v-if="isDownloading" class="min-w-12 tabular-nums" disabled>{{
-          downloadText
-        }}</BaseButton>
-        <BaseButton
-          v-else-if="coreLoaded && !core.available"
-          variant="primary"
-          @click.stop="ensureCore"
-        >
-          {{ t('video.downloadFFmpeg') }}
-        </BaseButton>
-        <BaseButton v-else :disabled="st.busy" @click.stop="pickInput">{{
-          t('video.select')
-        }}</BaseButton>
       </template>
       <template #trailing-outputDir>
         <div flex gap="2">
@@ -80,8 +119,6 @@ const st = reactive({
   index: 0,
   done: 0,
   failed: 0,
-  /** 完成态闪现：任务行短暂显示「处理完成」+ 满进度条后复位（统一处理态收尾） */
-  doneFlash: false,
   /** 任务发起时的模式快照：中途改模式不影响进行中任务标题 */
   taskMode: 'compress' as VideoMode,
 })
@@ -112,7 +149,7 @@ let lastErrorMessage = ''
 </script>
 
 <script setup lang="ts">
-import { computed, onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { CMD } from '@/commands'
@@ -121,7 +158,6 @@ import { useScreenSummary } from '@/composables/useScreenSummary'
 import BaseSettingsList from '@/components/ui/BaseSettingsList.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseProgress from '@/components/ui/BaseProgress.vue'
-import BaseMeta from '@/components/ui/BaseMeta.vue'
 import { t } from '@/runtime/i18n'
 import { joinMeta } from '@/utils/format'
 import type { SettingItem } from '@/types/settings'
@@ -130,7 +166,6 @@ import { pendingInputPaths } from './index'
 import {
   displayPath,
   fileNameFromPath,
-  formatBytes,
   formatMetaLine,
   summarizeMetas,
   FORMAT_BY_MODE,
@@ -155,17 +190,22 @@ const summaryProvider = () => {
 }
 useScreenSummary(summaryProvider)
 
-/** 未拉取完成前不展示「下载」按钮，避免进入时闪一下 */
-const coreLoaded = ref(false)
+/** 核心状态未拉取完成前不渲染副标题/按钮，避免「下载 → 已就绪」错误态闪烁（同 proxy） */
+const statusLoaded = ref(false)
 const core = ref<CoreStatus>({
   available: false,
   source: 'none',
   version: '',
   downloading: false,
 })
-const isDownloading = ref(false)
-const downloadReceived = ref(0)
-const downloadTotal = ref<number | null>(null)
+const isDownloading = computed(() => core.value.downloading)
+/** 下载进度（binary_fetch 的 FetchProgress 累计：ffmpeg + ffprobe 两段） */
+const downloadProgress = ref<{ received: number; total: number | null }>({
+  received: 0,
+  total: null,
+})
+/** 首个进度事件是否到达：未收到事件时显示「下载中」，收到后显示百分比/已收字节 */
+const progressStarted = ref(false)
 
 const mode = ref<VideoMode>(config.defaultMode)
 const quality = ref<Quality>(config.defaultQuality)
@@ -173,16 +213,21 @@ const format = ref<OutputFormat>(config.defaultFormat)
 const scale = ref<Scale>(config.defaultScale)
 const outputDir = ref(config.outputDir)
 
+/** 面板清单滚动容器：追加选择后滚到新增行，替换选择后回顶 */
+const fileListRef = ref<HTMLElement | null>(null)
+
 let unlistenProgress: (() => void) | undefined
 let unlistenReady: (() => void) | undefined
 let unlistenJob: (() => void) | undefined
 
+/** 下载按钮文本（与 proxy 同口径）：百分比 → 收齐后「解压中」；chunked 回退已收 MB。 */
 const downloadText = computed(() => {
-  if (downloadTotal.value && downloadTotal.value > 0) {
-    const p = Math.min(99, Math.round((downloadReceived.value / downloadTotal.value) * 100))
-    return `${p}%`
+  const { received, total } = downloadProgress.value
+  if (total != null && total > 0) {
+    if (received >= total) return t('video.extracting')
+    return `${Math.floor((received * 100) / total)}%`
   }
-  if (downloadReceived.value > 0) return formatBytes(downloadReceived.value)
+  if (progressStarted.value) return `${(received / 1048576).toFixed(1)}MB`
   return t('video.downloading')
 })
 
@@ -190,30 +235,21 @@ const formatsForMode = computed(() => FORMAT_BY_MODE[mode.value])
 
 const canRun = computed(
   () =>
-    coreLoaded.value &&
+    statusLoaded.value &&
     core.value.available &&
     st.paths.length > 0 &&
     !st.busy &&
     !isDownloading.value,
 )
 
-/** 任务行主标题：空闲 = 任务名（主操作含义），忙碌 = 进行时，完成闪现 = 「处理完成」 */
-const IDLE_TASK_TITLE_KEYS: Record<VideoMode, string> = {
-  compress: 'video.taskIdleCompress',
-  convert: 'video.taskIdleConvert',
-  'extract-audio': 'video.taskIdleExtractAudio',
-}
+/** 面板处理态标题：动作进行时（模式取任务发起时快照，中途改模式不跳变） */
 const TASK_TITLE_KEYS: Record<VideoMode, string> = {
   compress: 'video.taskCompress',
   convert: 'video.taskConvert',
   'extract-audio': 'video.taskExtractAudio',
 }
 
-const taskTitle = computed(() => {
-  if (st.doneFlash) return t('video.taskDone')
-  if (!st.busy) return t(IDLE_TASK_TITLE_KEYS[mode.value])
-  return t(TASK_TITLE_KEYS[st.taskMode])
-})
+const runningTitle = computed(() => (st.busy ? t(TASK_TITLE_KEYS[st.taskMode]) : ''))
 
 /** muted 后缀：批量计数 + 首个 progress 事件前的准备态（百分比归行尾，不塞标题） */
 const taskSuffix = computed(() => {
@@ -226,29 +262,37 @@ const taskSuffix = computed(() => {
 
 /** 0 = 尚未收到首个进度事件（ffmpeg 启动/探测期）：按不定进度呈现，不假装 0% */
 const taskProgress = computed<number | null | undefined>(() => {
-  if (st.doneFlash) return 100
   if (!st.busy) return undefined
   return st.percent > 0 ? st.percent : null
 })
 
-/** 行尾百分比：完成闪现 100%；未起步/无分母不显示数字（进度条走不定进度） */
+/** 行尾百分比：未起步/无分母不显示数字（进度条走不定进度） */
 const taskPercent = computed<number | null>(() => {
-  if (st.doneFlash) return 100
   if (!st.busy || st.percent <= 0) return null
   return Math.round(st.percent)
 })
 
-/** 输入行副标题：未选文件才显示核心版本；已选仅文件信息（进度归任务行，不再挤占副标题） */
+/** 视频文件行副标题：始终承载核心状态（已选文件的信息归上方面板，不再挤占副标题）。 */
 const sourceSubtitle = computed(() => {
+  if (!statusLoaded.value) return ''
   if (isDownloading.value) return t('video.downloadingCore')
-  if (!coreLoaded.value) return t('video.coreVersionNone')
   if (!core.value.available) return t('video.dependencyHint')
-  if (st.paths.length === 0) return t('video.coreVersion', { version: core.value.version || '—' })
-  if (st.paths.length === 1) {
-    return st.metas[0] ? formatMetaLine(st.metas[0]) : displayPath(st.paths[0])
-  }
-  return summarizeMetas(st.metas) || '—'
+  return t('video.coreVersion', { version: core.value.version || '—' })
 })
+
+/** 已选文件汇总（面板标题后的 muted 段）：文件数 + 已探测的总时长/总大小 */
+const selectionSummary = computed(() => {
+  const parts = [t('video.fileCount', { n: st.paths.length })]
+  const summary = summarizeMetas(st.metas)
+  if (summary) parts.push(summary)
+  return joinMeta(parts)
+})
+
+/** 面板行副标题：探测完成才显示元数据（未完成/失败的探测留空，避免占位噪声） */
+function fileMeta(index: number): string {
+  const meta = st.metas[index]
+  return meta ? formatMetaLine(meta) : ''
+}
 
 function ensureFormatForMode(next: VideoMode) {
   const allowed = FORMAT_BY_MODE[next]
@@ -261,17 +305,17 @@ function ensureFormatForMode(next: VideoMode) {
 const items = computed<SettingItem[]>(() => {
   const list: SettingItem[] = []
 
-  // 任务行 = 处理态任务行（docs/design.md「处理态」）：常驻表单第一组，主操作始终首项。
-  // 左侧与选项行同构（无图标，标题对齐），右侧进度条 + 紧贴百分比 + 取消；
-  // 空闲行尾主按钮（未就绪禁用），完成闪现 600ms 后回到空闲任务名。
+  // 「通用」组两项（原「任务 / 通用 / 文件」三组合并）：视频文件 → 模式。
+  // 视频文件行承载核心状态 + 选择/开始/进度（行尾槽见 trailing-source），已选清单在列表面板。
   list.push({
-    id: 'operations',
-    title: taskTitle.value,
+    id: 'source',
+    title: t('video.videoFile'),
+    subtitle: sourceSubtitle.value,
     type: 'custom',
-    group: t('common.group.task'),
+    group: t('video.group.common'),
   })
 
-  // 模式选择：任务行之后（通用组，同 image 扩展——模式决定任务名与参数组形态）
+  // 模式选择：决定参数组形态与任务名（任务名在处理态面板标题展示）
   list.push({
     id: 'mode',
     title: t('video.mode'),
@@ -288,20 +332,6 @@ const items = computed<SettingItem[]>(() => {
       ensureFormatForMode(mode.value)
     },
     group: t('video.group.common'),
-  })
-
-  // ── 输入视频 ⇌ 核心（右侧按钮见 trailing-source）──
-  list.push({
-    id: 'source',
-    title:
-      coreLoaded.value && core.value.available && st.paths.length > 0
-        ? st.paths.length === 1
-          ? fileNameFromPath(st.paths[0])
-          : t('video.fileCount', { n: st.paths.length })
-        : t('video.inputVideo'),
-    subtitle: sourceSubtitle.value,
-    type: 'custom',
-    group: t('video.group.file'),
   })
 
   // ── 按模式参数 ──
@@ -343,7 +373,7 @@ const items = computed<SettingItem[]>(() => {
       },
       {
         id: 'format',
-        title: t('video.container'),
+        title: t('video.format'),
         type: 'select',
         value: format.value,
         options: formatsForMode.value.map((f) => ({ label: f.toUpperCase(), value: f })),
@@ -355,11 +385,11 @@ const items = computed<SettingItem[]>(() => {
       },
     )
   } else if (mode.value === 'convert') {
-    // 转换：目标格式优先 + 质量 + 分辨率
+    // 转换：格式优先 + 质量 + 分辨率
     list.push(
       {
         id: 'format',
-        title: t('video.targetFormat'),
+        title: t('video.format'),
         type: 'select',
         value: format.value,
         options: formatsForMode.value.map((f) => ({ label: f.toUpperCase(), value: f })),
@@ -404,11 +434,11 @@ const items = computed<SettingItem[]>(() => {
       },
     )
   } else {
-    // 提取音频：格式 + 音质（无分辨率）
+    // 提取音频：格式 + 质量（无分辨率）
     list.push(
       {
         id: 'format',
-        title: t('video.audioFormat'),
+        title: t('video.format'),
         type: 'select',
         value: format.value,
         options: formatsForMode.value.map((f) => ({ label: f.toUpperCase(), value: f })),
@@ -420,7 +450,7 @@ const items = computed<SettingItem[]>(() => {
       },
       {
         id: 'quality',
-        title: t('video.audioQuality'),
+        title: t('video.quality'),
         type: 'select',
         value: quality.value,
         options: [
@@ -447,8 +477,8 @@ const items = computed<SettingItem[]>(() => {
 
   // 剪辑入口：独立剪辑窗口（裁剪 / 拼接 / 一键去停顿）。已选视频直接带入，否则先选文件。
   // 「高级」组收在列表末尾——剪辑是另一个工作台的入口，不是流水线的设置项/模式，组边界
-  // 声明类别差异（同「任务」组为任务行单开一组的先例）；末尾位稳定（不随「任务」组的
-  // 条件出现跳动），也不打断表单阅读流（模式 → 输入 → 参数 → 输出）。
+  // 声明类别差异；末尾位稳定（不随视频文件行的选择状态跳动），也不打断表单阅读流
+  // （视频文件 → 模式 → 参数 → 输出）。
   list.push({
     id: 'clip',
     title: t('video.clip.entry'),
@@ -462,20 +492,21 @@ const items = computed<SettingItem[]>(() => {
 async function refreshCore() {
   try {
     core.value = await invoke<CoreStatus>(CMD.videoCoreStatus)
-    if (core.value.downloading) isDownloading.value = true
   } catch (e) {
     console.error(e)
   } finally {
-    coreLoaded.value = true
+    statusLoaded.value = true
   }
 }
 
 async function ensureCore() {
-  isDownloading.value = true
-  downloadReceived.value = 0
-  downloadTotal.value = null
+  if (isDownloading.value) return // 防重入（双击 / 回车）
+  // 乐观标记 + reset 进度：Rust DOWNLOADING 置位有往返延迟（同 proxy）
+  core.value = { ...core.value, downloading: true }
+  downloadProgress.value = { received: 0, total: null }
+  progressStarted.value = false
   try {
-    core.value = await invoke<CoreStatus>(CMD.videoEnsureCore)
+    await invoke<CoreStatus>(CMD.videoEnsureCore)
     appStore.showStatus(t('video.coreReady'))
   } catch (e) {
     appStore.showStatus(`${t('video.downloadFailed')}：${e ?? t('common.unknownError')}`, {
@@ -483,24 +514,29 @@ async function ensureCore() {
       kind: 'error',
     })
   } finally {
-    isDownloading.value = false
     await refreshCore()
   }
 }
 
+/** 选择文件 = 追加（去重）；处理中不重开面板，避免队列索引错位。 */
 async function pickInput() {
+  if (st.busy || isDownloading.value) return
   await withSuppressBlur(async () => {
     const paths = await invoke<string[]>(CMD.pickFiles, {
       allowsMultiple: true,
       allowedExtensions: [...VIDEO_EXTENSIONS],
     })
-    if (paths.length > 0) await loadInputs(paths)
+    if (paths.length > 0) {
+      addInputs(paths)
+      // 焦点还给列表：下一次回车走行级「开始」，不再落到仍聚焦的「选择 / 添加」按钮上重开面板
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    }
   })
 }
 
 /** 打开独立剪辑窗口：已选视频直接带入，否则先选文件；成功后隐藏主窗（剪辑是独立工作台）。 */
 async function openClipEditor() {
-  if (!coreLoaded.value) return
+  if (!statusLoaded.value) return
   if (!core.value.available) {
     void ensureCore()
     return
@@ -526,58 +562,53 @@ async function openClipEditor() {
   }
 }
 
-/** loadInputs 单调序号：并发探测时丢弃过期结果，避免 paths 与 metas 错位（错位会让队列拿到错误时长，影响进度估算）。 */
-let loadSeq = 0
-
-/** 清空选择（同时作废进行中的探测循环，防止越界回写已清空的 metas）。 */
+/** 清空选择（探测中的回写按路径存在性自愈，无需代次作废）。 */
 function resetSelection() {
-  clearDoneFlash()
-  loadSeq++
   st.paths = []
   st.metas = []
 }
 
-// ─── 完成态闪现：任务行满进度 + 完成文案停留 600ms 再复位（统一处理态收尾） ───
-let doneTimer: ReturnType<typeof setTimeout> | undefined
-
-function clearDoneFlash() {
-  if (doneTimer) {
-    clearTimeout(doneTimer)
-    doneTimer = undefined
-  }
-  st.doneFlash = false
-}
-
-function flashDone() {
-  clearDoneFlash()
-  st.doneFlash = true
-  st.percent = 100
-  doneTimer = setTimeout(() => {
-    doneTimer = undefined
-    st.doneFlash = false
-    st.percent = 0
-    resetSelection()
-  }, 600)
-}
-
-/** 设置输入列表并逐个探测元数据。单文件失败 toast；多文件静默跳过（汇总行缺省、startJob 时 Rust 自 probe 兜底）。 */
-async function loadInputs(paths: string[]) {
-  // 新选择取代完成态：取消挂起的复位（否则 600ms 后把刚加载的列表清掉）
-  clearDoneFlash()
+/** 替换选择（跨扩展投递 / 新会话）：去重后重置列表并逐个探测。 */
+function setInputs(paths: string[]) {
+  const unique = paths.filter((p, i) => p && paths.indexOf(p) === i)
+  if (!unique.length) return
   st.percent = 0
-  const seq = ++loadSeq
-  st.paths = paths
-  st.metas = paths.map(() => null)
-  for (let i = 0; i < paths.length; i++) {
+  st.paths = unique
+  st.metas = unique.map(() => null)
+  // 替换语义 = 新清单，回顶（追加才滚到新增行）
+  void nextTick(() => {
+    if (fileListRef.value) fileListRef.value.scrollTop = 0
+  })
+  void probeInputs(unique)
+}
+
+/** 追加选择（行内「选择」/ 面板「添加」）：去重后只探测新增文件，保留已有元数据。 */
+function addInputs(paths: string[]) {
+  const known = new Set(st.paths)
+  const added = paths.filter((p, i) => p && !known.has(p) && paths.indexOf(p) === i)
+  if (!added.length) return
+  const wasEmpty = st.paths.length === 0
+  st.paths = [...st.paths, ...added]
+  st.metas = [...st.metas, ...added.map(() => null)]
+  // 限高后新行可能在滚动区外：追加滚到底，首次选择回顶（清单顺序即队列顺序，不重排）
+  void nextTick(() => {
+    const el = fileListRef.value
+    if (el) el.scrollTop = wasEmpty ? 0 : el.scrollHeight
+  })
+  void probeInputs(added)
+}
+
+/** 逐个探测元数据并写回当前列表中的同路径槽位（中途移除/替换时 indexOf 自愈）。
+ *  单文件失败 toast；多文件静默跳过（面板汇总缺省、startJob 时 Rust 自 probe 兜底）。 */
+async function probeInputs(paths: string[]) {
+  for (const path of paths) {
     try {
-      const probed = await invoke<VideoMeta>(CMD.videoProbe, { path: paths[i] })
-      // 过期：探测期间已有更新的选择，丢弃以免 metas 与当前 paths 错位
-      if (seq !== loadSeq) return
-      st.metas[i] = probed
+      const probed = await invoke<VideoMeta>(CMD.videoProbe, { path })
+      const index = st.paths.indexOf(path)
+      if (index >= 0) st.metas[index] = probed
     } catch (e) {
-      if (seq !== loadSeq) return
-      console.error(`[video] probe 失败: ${paths[i]}`, e)
-      if (paths.length === 1) {
+      console.error(`[video] probe 失败: ${path}`, e)
+      if (st.paths.length === 1 && st.paths[0] === path) {
         appStore.showStatus(`${t('video.cannotReadVideo')}：${e ?? t('common.unknownError')}`, {
           duration: 4000,
           kind: 'error',
@@ -585,6 +616,13 @@ async function loadInputs(paths: string[]) {
       }
     }
   }
+}
+
+/** 面板逐项移除；处理中清单是队列索引基准，禁止变动。 */
+function removeInput(index: number) {
+  if (st.busy) return
+  st.paths.splice(index, 1)
+  st.metas.splice(index, 1)
 }
 
 async function pickOutputDir() {
@@ -602,16 +640,6 @@ function resetOutputDir() {
 }
 
 function onSettingsExecute(item: SettingItem) {
-  // 操作行回车 = 主按钮动作：取消 / 开始（未就绪禁用态、完成闪现期不触发）
-  if (item.id === 'operations') {
-    if (st.doneFlash) return
-    if (st.busy) {
-      void cancelJob()
-      return
-    }
-    if (canRun.value) startJob()
-    return
-  }
   if (item.id === 'outputDir') {
     void pickOutputDir()
     return
@@ -620,14 +648,21 @@ function onSettingsExecute(item: SettingItem) {
     void openClipEditor()
     return
   }
-  // 「输入视频」行回车跟随右侧按钮：下载 / 选择
+  // 「视频文件」行回车 = 行尾主操作（同按钮守卫）：
+  // 处理中 → 取消；未就绪 → 下载；已选文件未处理 → 开始；空闲 → 选择文件。
   if (item.id === 'source') {
-    if (isDownloading.value || !coreLoaded.value) return
+    if (!statusLoaded.value) return
+    if (st.busy) {
+      void cancelJob()
+      return
+    }
+    if (isDownloading.value) return
     if (!core.value.available) {
       void ensureCore()
       return
     }
-    if (!st.busy) void pickInput()
+    if (st.paths.length > 0) startJob()
+    else void pickInput()
   }
 }
 
@@ -636,7 +671,6 @@ function onSettingsExecute(item: SettingItem) {
 
 function startJob() {
   if (!canRun.value) return
-  clearDoneFlash()
   // 提取音频时分辨率无意义，固定 original；Rust 端仍接收
   const runScale: Scale = mode.value === 'extract-audio' ? 'original' : scale.value
   batchSnapshot.outputDir = outputDir.value || null
@@ -746,10 +780,11 @@ function advanceQueue() {
 }
 
 /** 收束整批：单文件保持原文案，多文件汇总（取消不区分）。
- *  全部成功 → 任务行闪完成态 600ms 后再清空选择（失败/取消保留列表便于重试）。 */
+ *  全部成功 → toast 后清空选择（面板消失、行尾回到「选择」）；失败/取消保留列表便于重试。 */
 function finishBatch(cancelled: boolean) {
   st.queueActive = false
   st.busy = false
+  st.percent = 0
   if (cancelled) {
     appStore.showStatus(t('video.canceled'))
     return
@@ -757,7 +792,7 @@ function finishBatch(cancelled: boolean) {
   if (st.total === 1) {
     if (st.failed === 0) {
       appStore.showStatus(t('video.processComplete'))
-      flashDone()
+      resetSelection()
     } else {
       appStore.showStatus(`${t('video.failed')}：${lastErrorMessage || t('common.unknownError')}`, {
         duration: 5000,
@@ -768,7 +803,7 @@ function finishBatch(cancelled: boolean) {
   }
   if (st.failed === 0) {
     appStore.showStatus(t('video.batchDone', { n: st.done }))
-    flashDone()
+    resetSelection()
   } else {
     appStore.showStatus(
       t('video.batchDonePartial', { done: st.done, n: st.total, failed: st.failed }),
@@ -802,9 +837,9 @@ async function restoreJobStatus() {
   }
 }
 
-// 跨扩展进入：finder-ext 等经同页 CustomEvent 投递的待处理路径，写入即加载。
+// 跨扩展进入：finder-ext 等经同页 CustomEvent 投递的待处理路径，写入即替换选择。
 // 投递与 setActiveExtension 同步发生：watch（immediate 覆盖 LRU 驱逐重挂载时注册晚
-// 于写入的场景）先于本视图 activated 执行，loadInputs 置位后由 holdSelection 让
+// 于写入的场景）先于本视图 activated 执行，setInputs 置位后由 holdSelection 让
 // onActivated 的新会话清空放行本次投递。
 let holdSelection = false
 watch(
@@ -815,7 +850,7 @@ watch(
     // 队列进行中不接受新投递（paths 是队列索引基准，中途替换会错位；实际不可达——面板互斥，防御）
     if (st.busy) return
     holdSelection = true
-    void loadInputs(paths)
+    setInputs(paths)
   },
   { immediate: true },
 )
@@ -823,7 +858,9 @@ watch(
 // 新会话（搜索 / 工具列表 / 访达跳转进入）才清空未处理的选择；最近使用恢复
 // （resume）与内部视图切换保留现场。队列运行中（busy）一律保留进度上下文。
 // 同页投递（同步早于 activated）置位 holdSelection：跳转进入不是新会话，放行投递。
+// 每次激活刷新核心状态（系统后续装/删 ffmpeg 等外部变化），对齐 proxy onActivated。
 onActivated(() => {
+  void refreshCore()
   if (st.busy) return
   // 仅 fresh（搜索 / 工具列表 / 访达跳转进入）清空未处理的选择；最近使用恢复 /
   // 内部返回 / 重载首挂载（entryIntent 非 fresh）保留现场。
@@ -843,14 +880,12 @@ onMounted(async () => {
   unlistenProgress = await listen<{ received: number; total: number | null }>(
     'video-core-progress',
     (e) => {
-      isDownloading.value = true
-      downloadReceived.value = e.payload.received
-      downloadTotal.value = e.payload.total
+      downloadProgress.value = e.payload
+      progressStarted.value = true
     },
   )
   unlistenReady = await listen('video-core-ready', () => {
-    isDownloading.value = false
-    refreshCore()
+    void refreshCore()
   })
   unlistenJob = await listen<VideoEvent>('video-job-event', (e) => {
     onRunEvent(e.payload, false)
@@ -858,7 +893,6 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
-  clearDoneFlash()
   unlistenProgress?.()
   unlistenReady?.()
   unlistenJob?.()

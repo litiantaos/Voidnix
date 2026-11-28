@@ -1,14 +1,7 @@
 <template>
   <div>
     <!-- 实时流量：上下行速度从开启项副标题独立成面板（容器同 ai-gateway 拓扑图） -->
-    <section
-      v-if="isEnabled"
-      m="x-3"
-      mb="3"
-      p="3"
-      class="soft-card"
-      style="border-radius: var(--radius-panel)"
-    >
+    <section v-if="isEnabled" m="x-3" mb="3" p="3" class="soft-card">
       <div grid="~ cols-2">
         <div flex="~ col" pr="3">
           <div flex items="center" gap="2">
