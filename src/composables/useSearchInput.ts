@@ -576,6 +576,14 @@ export function useSearchInput(opts: SearchInputOptions) {
     searchInput.value?.focus()
   }
 
+  /** 扩展标签点击 = 回到该扩展一级界面（mainView）：子视图（二级/三级）收起，扩展保持
+   *  打开。与悬停 × 的关闭扩展语义（handleTagClose）分离——标签点击不退出扩展，
+   *  已在一级界面时无目标可返（不动作）。焦点不在此处理：标签 mousedown 已 preventDefault
+   *  （点击搜索栏 chrome 不夺焦），子视图收起后由 MainView 的 activeSubview watch 统一回焦。 */
+  const handleTagBack = () => {
+    if (appStore.activeSubview) appStore.closeSubview()
+  }
+
   /** 唤起路径的输入框全选。三重时序约束（macOS 26 WKWebView，show 不 activate_app）：
    *  1) 页面获焦前 select：以非聚焦选中色（灰）绘制，获焦后翻系统蓝——灰→蓝跳变；
    *  2) 页面获焦后对聚焦元素 select：系统选中动画从当前光标位展开（锚点=隐藏时折叠的
@@ -777,6 +785,7 @@ export function useSearchInput(opts: SearchInputOptions) {
     activateExtension,
     goHome,
     handleTagClose,
+    handleTagBack,
     refreshExtension,
     exitExtension,
     openToolList,

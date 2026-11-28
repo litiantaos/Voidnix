@@ -556,6 +556,11 @@ body {
   cursor: default;
 }
 
+/* 子视图内标签即「回一级界面」入口（悬停 × 关闭与之分离） */
+.ext-tag.is-root-return {
+  cursor: pointer;
+}
+
 .ext-tag-icon,
 .ext-tag-close {
   transition-property: opacity, scale !important;

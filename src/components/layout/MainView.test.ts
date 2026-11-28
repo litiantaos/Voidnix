@@ -23,11 +23,16 @@ vi.mock('@/utils/tauri', () => ({
 }))
 
 // 隔离重编排 composable：本测试只验证 fullscreen 策略 watch + done 完结路由
-const { loadDefaultResults } = vi.hoisted(() => ({ loadDefaultResults: vi.fn() }))
+const { loadDefaultResults, handleTagClose, handleTagBack } = vi.hoisted(() => ({
+  loadDefaultResults: vi.fn(),
+  handleTagClose: vi.fn(),
+  handleTagBack: vi.fn(),
+}))
 vi.mock('@/composables/useSearchInput', () => ({
   useSearchInput: () => ({
     onInput: vi.fn(),
-    handleTagClose: vi.fn(),
+    handleTagClose,
+    handleTagBack,
     isLoading: false,
     clearSearch: vi.fn(),
     loadDefaultResults,
@@ -92,6 +97,47 @@ describe('MainView 扩展视图元数据', () => {
 
     expect(wrapper.find('#accessory-probe').exists()).toBe(true)
     expect(wrapper.find('#main-search-input').attributes('placeholder')).toBe('搜索详情')
+  })
+})
+
+describe('MainView 扩展标签返回一级界面', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    sessionStorage.clear()
+    vi.clearAllMocks()
+  })
+  afterEach(() => {
+    while (mountedWrappers.length) mountedWrappers.pop()!.unmount()
+    // setActiveExtension 持久化到 sessionStorage；清掉防下游用例从扩展态恢复
+    sessionStorage.clear()
+  })
+
+  it('子视图内点击标签触发回一级界面（导航语义归 useSearchInput）', async () => {
+    const appStore = useAppStore()
+    appStore.setActiveExtension('mainview-meta-probe')
+    appStore.openSubview('detail')
+    const wrapper = mountView()
+    await nextTick()
+
+    await wrapper.find('.ext-tag').trigger('click')
+
+    expect(handleTagBack).toHaveBeenCalledOnce()
+    expect(handleTagClose).not.toHaveBeenCalled()
+    // 子视图内标签给出可返回提示
+    expect(wrapper.find('.ext-tag').attributes('title')).toBe('返回一级界面')
+  })
+
+  it('点击标签关闭按钮不冒泡到标签：走 handleTagClose（关闭扩展语义）', async () => {
+    const appStore = useAppStore()
+    appStore.setActiveExtension('mainview-meta-probe')
+    appStore.openSubview('detail')
+    const wrapper = mountView()
+    await nextTick()
+
+    await wrapper.find('.ext-tag-close').trigger('click')
+
+    expect(handleTagClose).toHaveBeenCalledOnce()
+    expect(handleTagBack).not.toHaveBeenCalled()
   })
 })
 

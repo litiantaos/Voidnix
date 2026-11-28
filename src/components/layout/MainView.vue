@@ -45,7 +45,8 @@
       <div ref="searchBarRef" class="search-bar h-13 inset-x-3 top-3 absolute z-10">
         <div class="search-bar-surface acrylic-bar" aria-hidden="true" />
         <div class="search-bar-content px-3 flex gap-3 h-full min-w-0 items-center relative z-1">
-          <!-- 扩展标签 -->
+          <!-- 扩展标签：点击主体回该扩展一级界面（子视图内）；悬停 × 关闭扩展（stop 防透传）。
+               mousedown.prevent：搜索栏 chrome 点击不夺搜索框焦点，回一级后的回焦由 activeSubview watch 统一承担 -->
           <div
             v-if="activeExtension"
             text="xs secondary"
@@ -56,9 +57,12 @@
             select="none"
             items="center"
             class="ext-tag radius-ctrl"
-            :class="{ 'is-hovered': isTagHovered }"
+            :class="{ 'is-hovered': isTagHovered, 'is-root-return': !!appStore.activeSubview }"
+            :title="appStore.activeSubview ? t('search.backToExtensionRoot') : undefined"
             @mouseenter="isTagHovered = true"
             @mouseleave="isTagHovered = false"
+            @mousedown.prevent
+            @click="handleTagBack"
           >
             <span shrink="0" h="4" w="4" relative>
               <!-- 缩放交叉全在 theme.css（.ext-tag.is-hovered），避免 ui-ctrl/Uno 抢 transition -->
@@ -80,7 +84,7 @@
                 :tabindex="isTagHovered ? undefined : -1"
                 icon="i-ri-close-line !text-xs text-secondary"
                 :title="t('common.close')"
-                @click="onTagClose"
+                @click.stop="onTagClose"
               />
             </span>
             <span>{{ resolveLocalized(activeExtension.meta.name) }}</span>
@@ -306,6 +310,7 @@ const groupTitle = (group: string) => t(`group.${group}`)
 const {
   onInput,
   handleTagClose,
+  handleTagBack,
   isLoading,
   clearSearch,
   loadDefaultResults,

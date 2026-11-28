@@ -36,6 +36,7 @@ export const enMessages: Msgs = {
   'search.searchIn': { en: 'Search {name}' },
   'search.newVersionHint': { en: 'New version available, click to view' },
   'search.browseToolsHint': { en: 'Type / to browse all tools' },
+  'search.backToExtensionRoot': { en: 'Back to top level' },
   'search.openUrlFailed': { en: 'Failed to open URL' },
 
   // ─── welcome（首启引导）─────────────────────

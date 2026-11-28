@@ -38,6 +38,7 @@ export const zhCNMessages: Msgs = {
   'search.searchIn': { 'zh-CN': '搜索{name}' },
   'search.newVersionHint': { 'zh-CN': '发现新版本，点击查看' },
   'search.browseToolsHint': { 'zh-CN': '输入 / 浏览全部工具' },
+  'search.backToExtensionRoot': { 'zh-CN': '返回一级界面' },
   'search.openUrlFailed': { 'zh-CN': '打开链接失败' },
 
   // ─── welcome（首启引导）─────────────────────

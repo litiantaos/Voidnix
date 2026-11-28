@@ -218,6 +218,16 @@ test.describe('finder-ext 快捷键进入（访达上下文面板）', () => {
     await expect(page.locator('.ext-tag')).toHaveCount(0, { timeout: 5000 })
   })
 
+  test('二级界面点击扩展标签直接回一级界面（扩展不退出）', async ({ page }) => {
+    await enterViaShortcut(page, ['/Users/mock/Documents/project'])
+    await enterOpenWith(page)
+    // 标签点击 = 回该扩展一级界面；悬停 × 仍是关闭扩展（语义分离）
+    await page.locator('.ext-tag').click()
+    await expect(page.getByRole('option', { name: '用 App 打开' })).toBeVisible({ timeout: 5000 })
+    await expect(page.getByRole('option', { name: 'Mock Code' })).toHaveCount(0)
+    await expect(page.locator('.ext-tag')).toHaveText('访达工具')
+  })
+
   test('二级界面返回面板保留选区上下文（不重置为浏览模式）', async ({ page }) => {
     await enterViaShortcut(page, ['/Users/mock/Documents/project.mp4'])
     // 选区为视频：媒体入口出现 + open_with 副标题带文件名

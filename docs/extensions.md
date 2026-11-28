@@ -42,7 +42,7 @@ export default defineExtension({
 - `onExecute`：搜索结果回车动作，扩展私有（无消费者）
 - `mainView`：主视图组件（19 扩展；直接传组件，静态 import）
 - `searchBarAccessory`：搜索栏右侧配件（9：clipboard/agent/translate/proxy/ai-providers/notes/system-status/image/ai-gateway）
-- `subviews`：扩展私有命名子视图：`id → { view, title, height? }`，三者同属一屏、合并声明（11：screenshot{ocr}、clipboard{config}、agent{config}、translate{config}、proxy{subscriptions/config/connections/rules/logs}、homebrew{detail}、notes{config}、system-status{config}、finder-ext{openWith}、archive{entries}、image{config}）。`view` 直接传组件；`title` 是搜索栏 placeholder「搜索{title}」+ 最近使用行标题「扩展名 · {title}」的单一来源（必填，`check:extension-subviews` 校验非空且同扩展内唯一）；`height` 覆盖扩展 `windowHeight`（语义同下，可省略）
+- `subviews`：扩展私有命名子视图：`id → { view, title, height? }`，三者同属一屏、合并声明（11：screenshot{ocr}、clipboard{config}、agent{config}、translate{config}、proxy{subscriptions/config/connections/rules/logs}、homebrew{detail}、notes{config}、system-status{config}、finder-ext{openWith}、archive{entries}、image{config}）。`view` 直接传组件；`title` 是搜索栏 placeholder「搜索{title}」+ 最近使用行标题「扩展名 · {title}」的单一来源（必填，`check:extension-subviews` 校验非空且同扩展内唯一）；`height` 覆盖扩展 `windowHeight`（语义同下，可省略）。**子视图（二级/三级）内点击搜索栏扩展标签直接回该扩展 mainView（一级）**，悬停标签出现的 × 仍是关闭扩展（清过滤词 / 退出，与标签点击语义分离）
 - `globalShortcuts`：全局快捷键绑定（6：clipboard/screenshot/agent/translate/finder-ext/notes）
 - `placeholder`：搜索框占位提示，激活扩展时显示（7：clipboard/currency/ip/time/base64/calculator/homebrew）
 - `windowHeight`：扩展激活时主窗口高度（主视图与未覆盖的子视图共用），三种声明语义：

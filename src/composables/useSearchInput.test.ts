@@ -486,6 +486,49 @@ describe('useSearchInput 默认列表提示行', () => {
   })
 })
 
+describe('useSearchInput 扩展标签回一级界面', () => {
+  beforeEach(() => {
+    sessionStorage.clear()
+    setActivePinia(createPinia())
+    searchMock.mockReset()
+  })
+  afterEach(() => {
+    while (mountedWrappers.length) mountedWrappers.pop()!.unmount()
+    // setActiveExtension 持久化到 sessionStorage；清掉防下游用例的 store 从扩展态恢复
+    sessionStorage.clear()
+  })
+
+  it('子视图（含 external）内点击标签：收起子视图回 mainView，扩展保持打开', async () => {
+    searchMock.mockResolvedValue([appResult])
+    const appStore = useAppStore()
+    const { wrapper } = makeWrapper()
+    await flushPromises()
+    appStore.setActiveExtension('ext-a')
+    appStore.openSubview('ocr', true)
+
+    wrapper.vm.api.handleTagBack()
+
+    expect(appStore.activeExtId).toBe('ext-a')
+    expect(appStore.activeSubview).toBeNull()
+    expect(appStore.subviewExternal).toBe(false)
+    // 同扩展内换屏不是离开扩展：不写最近记录（最近屏只在离开扩展时记录）
+    expect(useRecentsStore().views).toHaveLength(0)
+  })
+
+  it('一级界面时点击标签不退出扩展（无目标可返）', async () => {
+    searchMock.mockResolvedValue([appResult])
+    const appStore = useAppStore()
+    const { wrapper } = makeWrapper()
+    await flushPromises()
+    appStore.setActiveExtension('ext-a')
+
+    wrapper.vm.api.handleTagBack()
+
+    expect(appStore.activeExtId).toBe('ext-a')
+    expect(appStore.activeSubview).toBeNull()
+  })
+})
+
 describe('useSearchInput 逐键搜索稳定合并', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
