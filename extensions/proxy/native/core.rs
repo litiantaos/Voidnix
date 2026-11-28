@@ -9,9 +9,9 @@ use tauri::{AppHandle, Emitter};
 /// mihomo（Clash.Meta）核心版本与 darwin asset sha256（.gz，来自 release digest）。
 /// 运行时按需下载，不编译期嵌入（避免二进制膨胀 + 可热更新）。
 /// 常量仅作 GitHub API 不可达时的 fallback；正常路径走 fetch_latest_asset 拿最新版本。
-const MIHOMO_VERSION: &str = "v1.19.27";
-const SHA256_ARM64: &str = "3617c9d8a5a55aecfe1ebd0f55ff59f2706c8ad68fd65c6c4e5f7cf2b74263f1";
-const SHA256_AMD64: &str = "5392bea435a1c4b0a496571daafa977f744207cfafac18fb78a9b7d0747585c2";
+const MIHOMO_VERSION: &str = "v1.19.34";
+const SHA256_ARM64: &str = "1a7a20eca63fbbaec90137717465bfde488d0db2a3a79b8fadebf9b2545b6e4c";
+const SHA256_AMD64: &str = "089b033be801ff365b6558851115238b443b237433aa0841bc3fa41ad75a3927";
 const RELEASE_BASE: &str = "https://github.com/MetaCubeX/mihomo/releases/download";
 /// 国内镜像前缀（GitHub 直连慢/不稳），镜像仅代理转发，sha256 校验保证内容一致。
 pub(crate) const MIRROR_PREFIX: &str = "https://gh-proxy.com/";
@@ -235,7 +235,7 @@ fn core_version(app: &AppHandle, bin: &Path) -> Option<String> {
             return Some(v.to_string());
         }
     }
-    // fallback：跑 mihomo -v，正则提取 v1.19.27
+    // fallback：跑 mihomo -v，正则提取版本号
     let out = Command::new(bin).arg("-v").output().ok()?;
     let s = String::from_utf8_lossy(&out.stdout);
     let m = VERSION_RE.find(&s)?;

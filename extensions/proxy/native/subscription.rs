@@ -406,6 +406,9 @@ pub fn merge_yaml(texts: &[String], params: &RunParams) -> Result<String, String
 
     // 选择器持久化：节点选择写 cache.db。缺失时内核重启（kickstart 从 config.yaml 冷启）
     // 会把主分组选择重置回默认节点——流量静默换出口，菜单栏节点子菜单仍显示旧节点名。
+    // 不注入 store-fake-ip：它属于 profile 而非 dns，且开启后 pool 的 Size 失效（无上限
+    // 记录全部映射）并逐域名写 cache.db；fake-ip-ttl 默认 1s，重启后应用会快速重解析，
+    // 收益低于成本（DNS 段同理不再放这个会被 yaml 非严格解析静默忽略的无效键）。
     let mut profile = Mapping::new();
     profile.insert(s("store-selected"), Value::Bool(true));
     root.insert(s("profile"), Value::Mapping(profile));
@@ -446,9 +449,8 @@ pub fn merge_yaml(texts: &[String], params: &RunParams) -> Result<String, String
             s("fake-ip-filter"),
             Value::Sequence(FAKE_IP_FILTER.iter().map(|f| s(f)).collect()),
         );
-        // fake-ip 映射持久化（cache.db）：mihomo 重启后同一域名仍映射同一 fake-ip，应用
-        // 缓存的旧地址不失效，免去重启后全量重连（微信等长缓存应用敏感）。
-        dns.insert(s("store-fake-ip"), Value::Bool(true));
+        // 不注入 store-fake-ip（无效键 / 持久化成本见 profile 段注释）；fake-ip 映射只在
+        // 进程内保存，重启后由应用按 TTL=1s 重解析。
         // nameserver 国内直连：fake-ip 查询 + DIRECT 流量真实解析（如 apple.com）均走此。
         // 国内 DNS 对常见域名（含未被污染的海外域名如 apple）返回正确 IP，快速可靠。
         // 不配 fallback/fallback-filter：海外 DoH 在 TUN 下经代理，会让 DIRECT 海外域名解析
@@ -789,6 +791,8 @@ proxy-groups:
         assert!(out.contains("keep-alive-interval: 30"));
         // 选择器持久化：内核重启不重置用户已选节点
         assert!(out.contains("store-selected: true"));
+        // store-fake-ip 属 profile 且本扩展显式不开启：不得再作为 dns 无效键出现
+        assert!(!out.contains("store-fake-ip"));
     }
 
     #[test]
@@ -803,7 +807,6 @@ proxy-groups:
         assert!(out.contains("fake-ip"));
         // IPv6 全链路关闭（微信图片转圈根因之一）：全局开关 + dns AAAA 置空均显式声明
         assert!(out.contains("ipv6: false"));
-        assert!(out.contains("store-fake-ip: true"));
         // 腾讯多媒体白名单：qq.com.cn/qpic.cn/qlogo.cn 均非 qq.com 子域，须各自出现
         for f in ["+.qq.com", "+.qq.com.cn", "+.qpic.cn", "+.qlogo.cn"] {
             assert!(out.contains(f), "fake-ip-filter 缺 {f}");

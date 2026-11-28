@@ -85,6 +85,8 @@ asset 名精确串等 **`mihomo-darwin-{arch}-{tag}.gz`**，排除 go120/go122/g
 
 **API 不可达时**：`fallback_asset` 用常量（`MIHOMO_VERSION` + `SHA256_ARM64`/`SHA256_AMD64`）拼装，首次下载仍可用（仅无法获取新版）——gh-proxy 仅代理 release 下载、不转发 API。
 
+**已知版本风险**：v1.19.34 未包含 macOS TUN DIRECT UDP 自环修复（[mihomo #3511](https://github.com/MetaCubeX/mihomo/pull/3511)，2026-11-23 合入 main、尚未发版）——fake-ip + `GEOIP,CN,DIRECT` 下极小概率单条 DIRECT UDP 流回包自循环、打满一个 CPU 核；v1.19.35 发布后优先升级。
+
 **升级入口**：
 
 0. **启动静默检查**：setup 延后 3s 检查（已下载核心才查），有新版即写入 `ProxyState.core_update` 并在菜单栏代理段追加「更新内核（vX）」项（点击打开扩展走更新按钮）——更新入口在主视图开启项里，不主动提示等于没有；`menubarVisible` 关闭时无菜单项（设计上随段显隐）
@@ -276,6 +278,7 @@ interval/tolerance/lazy 等其他字段保留订阅原值。
 - **nameserver**：国内直连（223.5.5.5/119.29.29.29，fake-ip 查询 + DIRECT 流量真实解析均走此，国内 DNS 对常见海外域名如 apple.com 返回正确 IP）
 - **`proxy-server-nameserver`**：节点域名专用，保证 TUN 排除路由可靠添加防回环
 - **不配 fallback/fallback-filter**：海外 DoH 在 TUN 下经代理，DIRECT 海外域名解析会串行等待 fallback（实测 apple.com couldn't find ip），是 active 比 idle 测速慢一个数量级的根因；被污染域名走代理远程解析，不依赖本地 DNS
+- **不开启 fake-ip 持久化**：`store-fake-ip` 属 `profile` 段（放 `dns` 下会被 yaml 非严格解析静默忽略）；开启后 pool 的 `Size` 失效（无上限记录全部映射）并逐域名写 cache.db，而 `fake-ip-ttl` 默认 1s、核心重启后应用会快速重解析，收益低于成本，故显式不注入
 
 config 含 **`geox-url`**（geoip/geosite 镜像 URL，国内直连 GitHub 不可达致 mihomo 下载 EOF）。
 
@@ -297,7 +300,7 @@ config 含 **`geox-url`**（geoip/geosite 镜像 URL，国内直连 GitHub 不�
 
 - `GET /proxies`（节点列表）
 - `PUT /proxies/{group}`（选节点）
-- `GET /proxies/{name}/delay`（单节点测速；流式批量测速 `proxy_test_group_delay_stream` 与健康探针 `probe_health` 均复用此端点，替代批量端点 `/group/{group}/delay`——后者需等全组结算一次返回，被死节点拖累）
+- `GET /proxies/{name}/delay`（单节点测速；流式批量测速 `proxy_test_group_delay_stream` 与健康探针 `probe_health` 均复用此端点，替代批量端点 `/group/{group}/delay`——后者需等全组结算一次返回，被死节点拖累；批量测速同时在飞请求上限 10，对齐 mihomo healthcheck 并发度，防大订阅瞬间打出数百出站握手）
 - `PATCH /configs`（切模式）
 - `PUT /configs {path}`（热重载配置，**重试 3 次间隔 300ms**——install 路径 mihomo 刚 bootstrap 首次连接撞初始化抖动窗口时自愈；HTTP 错误码不重试）
 - `GET /rules`（分流规则只读快照）
@@ -341,7 +344,7 @@ mihomo controller 的 WS 流式端点（`/traffic` `/connections` `/logs`）经 
 - **断开**（已连接时点）：`stop_core` 热重载 idle 断开代理，emit `proxy-enabled:false` 同步视图 + refresh 更新勾选态与 label
 - **连接**（未连接时点）：门槛校验（`tun_confirmed` 已确认首启告知 + `core_status().downloaded` 核心就绪 + `read_run_params` 可构造参数）通过则 `start_core` 直连（与 `set_proxy_enabled` 开启路径对齐：start → refresh → emit → 拉节点名），任一不满足回退 `open_extension` 打开扩展走完整流程（下载按钮/告知弹窗/secret 生成都在前端视图，菜单不绕过知情确认）（点击后 macOS 按系统惯例关闭整树菜单，macOS 原生 item 无「保持打开」机制）
 
-「节点」子菜单标签（当前节点名）与列表由 **`refresh_proxy_menu`** 异步拉 `controller::get_proxies` → `parse_node_menu`（取主 selector 的 `now` + `all`）填充缓存（`ProxyState.node_menu`）；`set_proxy_enabled` / `proxy_select_proxy` / `proxy_update_subscription` / `proxy_remove_subscription` / `proxy_set_active_subscription` 五个命令入口在调用后 spawn 刷新（`reload_running_config` 本身不触发）。订阅子菜单数据常态不在磁盘读取路径上（仅前端首同步前回退读盘）：前端 config 变化经 `proxy_sync_menu_state` 实时同步并触发 `menubar::refresh`。其余控制（模式切换/测速）仍在扩展视图。
+「节点」子菜单标签（当前节点名）与列表由 **`refresh_proxy_menu`** 异步拉 `controller::get_proxies` → `parse_node_menu`（取主 selector 的 `now` + `all`）填充缓存（`ProxyState.node_menu`）；`set_proxy_enabled` / `proxy_select_proxy` / `proxy_update_subscription` / `proxy_remove_subscription` / `proxy_set_active_subscription` 五个命令入口在调用后 spawn 刷新（`reload_running_config` 本身不触发）。菜单栏贡献段隐藏时 `refresh_proxy_menu` 直接跳过（无消费者，不拉 `/proxies` 不重建），`set_proxy_menubar_visible` 开启时补一次刷新。订阅子菜单数据常态不在磁盘读取路径上（仅前端首同步前回退读盘）：前端 config 变化经 `proxy_sync_menu_state` 实时同步并触发 `menubar::refresh`。其余控制（模式切换/测速）仍在扩展视图。
 
 ## 命令（25 个）
 

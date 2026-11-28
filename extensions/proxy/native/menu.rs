@@ -28,8 +28,13 @@ const NODE_PREFIX: &str = "proxy_node:";
 static NODE_MENU_GEN: AtomicU64 = AtomicU64::new(0);
 
 /// 拉取主分组快照刷新菜单（best-effort）：「节点」子菜单当前节点 + 列表。
+/// 菜单栏贡献段隐藏时节点快照无消费者，直接跳过 `/proxies` 拉取与菜单重建；
+/// 开启时由 `set_proxy_menubar_visible` 主动补一次刷新。
 pub(crate) async fn refresh_proxy_menu(app: &AppHandle) {
     let state = app.state::<ProxyState>();
+    if !state.menubar_visible.load(Ordering::Relaxed) {
+        return;
+    }
     if let Ok((base, secret)) = controller_endpoint(&state) {
         if let Ok(val) = controller::get_proxies(&base, &secret).await {
             let generation = NODE_MENU_GEN.fetch_add(1, Ordering::Relaxed) + 1;

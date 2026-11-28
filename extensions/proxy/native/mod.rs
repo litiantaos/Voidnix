@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use self::core::RunParams;
@@ -82,7 +83,17 @@ pub async fn set_proxy_menubar_visible(
     visible: bool,
 ) -> Result<(), String> {
     state.menubar_visible.store(visible, Ordering::Relaxed);
-    crate::runtime::menubar::refresh(&app);
+    if visible {
+        // 先立即重建（贡献段马上出现，用现有快照），再异步补拉节点快照后重建一次。
+        // 隐藏期间 refresh_proxy_menu 跳过拉取，开启时必须补一次（否则节点子菜单为空/过期）。
+        crate::runtime::menubar::refresh(&app);
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            menu::refresh_proxy_menu(&app).await;
+        });
+    } else {
+        crate::runtime::menubar::refresh(&app);
+    }
     Ok(())
 }
 
@@ -395,10 +406,15 @@ pub struct DelayResult {
     pub delay: u32,
 }
 
+/// 单组测速并发上限：与 mihomo 自身 healthcheck 的 `SetLimit(10)` 对齐。无上限时
+/// N 节点订阅会瞬间发起 N 个出站握手——CPU/网络尖峰、端口压力，且相互争抢会让
+/// 延迟整体偏高（测速失真）；死节点仍有 5s 超时，不会阻塞好节点。
+const DELAY_TEST_CONCURRENCY: usize = 10;
+
 /// 流式批量测速：并发对全组每个节点调 `/proxies/{name}/delay`，测完一个即经 Channel 推送，
 /// 前端增量更新 delayMap。替代 mihomo 批量端点 `/group/{name}/delay`——后者需等全组（含 5s
 /// 超时的死节点）结算才一次返回，好节点被拖累致整体等 5-8s；流式下好节点百毫秒级即显示。
-/// 并发度与 mihomo 批量端点内部一致（全并发），localhost 单节点 HTTP 开销可忽略。
+/// 同时在飞的请求数受 `DELAY_TEST_CONCURRENCY` 限制（对齐 mihomo healthcheck 的并发度）。
 #[tauri::command]
 pub async fn proxy_test_group_delay_stream(
     state: State<'_, ProxyState>,
@@ -421,12 +437,20 @@ pub async fn proxy_test_group_delay_stream(
         .unwrap_or_default();
     // 并发测速：每节点独立 spawn，测完即推送，死节点 5s 超时不阻塞好节点。
     // base/secret 是 String 需 Arc 共享不可克隆所有权；Channel 本身 impl Clone（内部已含 Arc）。
+    // 信号量把同时在飞的请求压到 DELAY_TEST_CONCURRENCY：大订阅不再瞬间打出数百个出站握手。
     let base = Arc::new(base);
     let secret = Arc::new(secret);
+    let permits = Arc::new(Semaphore::new(DELAY_TEST_CONCURRENCY));
     let mut set = JoinSet::new();
     for name in nodes {
+        let permit = permits
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|e| format!("测速并发控制失败: {e}"))?;
         let (base, secret, on_event) = (base.clone(), secret.clone(), on_event.clone());
         set.spawn(async move {
+            let _permit = permit;
             let delay = controller::test_delay(&base, &secret, &name)
                 .await
                 .unwrap_or(0);

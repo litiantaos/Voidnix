@@ -488,10 +488,24 @@ export function useProxyPanel() {
     // 不预清空——测速中未到的节点保留上次值/历史值，避免整体闪烁；结果逐个覆盖。
     // 快照组名防串组：测速进行中切换 mainGroup，旧组在飞的回调不再写入 delayMap，避免过期条目残留。
     const snapshotGroup = g.name
+    // 逐节点结果 50ms 合批：大订阅一次测速会收到数百条 Channel 消息，逐条替换 delayMap
+    // 会触发数百次 items 全量重算与列表渲染；合批后每 50ms 最多一次，节点反馈仍够快。
+    let pendingDelays: Record<string, number> | null = null
+    let flushTimer: ReturnType<typeof setTimeout> | null = null
+    const flushDelays = () => {
+      flushTimer = null
+      if (!pendingDelays) return
+      const batch = pendingDelays
+      pendingDelays = null
+      if (mainGroup.value?.name !== snapshotGroup) return
+      delayMap.value = { ...delayMap.value, ...batch }
+    }
     const ch = new Channel<DelayResult>()
     ch.onmessage = (r) => {
       if (mainGroup.value?.name !== snapshotGroup) return
-      delayMap.value = { ...delayMap.value, [r.name]: r.delay > 0 ? r.delay : DELAY_TIMEOUT }
+      pendingDelays ??= {}
+      pendingDelays[r.name] = r.delay > 0 ? r.delay : DELAY_TIMEOUT
+      flushTimer ??= setTimeout(flushDelays, 50)
     }
     try {
       await invoke(CMD.proxyTestGroupDelayStream, { group: g.name, onEvent: ch })
@@ -502,6 +516,9 @@ export function useProxyPanel() {
       for (const name of g.all ?? []) map[name] = DELAY_TIMEOUT
       delayMap.value = map
     } finally {
+      // 取消待定合批并落掉最后一批，保证测试结束时结果完整
+      if (flushTimer !== null) clearTimeout(flushTimer)
+      flushDelays()
       testing.value = false
     }
   }
