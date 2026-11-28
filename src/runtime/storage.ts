@@ -111,22 +111,32 @@ export function defineConfig<T extends object>(
   // 异步从磁盘加载已保存的值
   // 竞态保护：backfill 的 store.get 异步，返回前用户可能已改某 key。
   // 写入前 deepEqual 检查「当前值是否仍为 default」——若已非 default 说明用户已改，跳过覆盖。
+  // **先全部读齐、再同一同步批写入**：逐 key await 的写入间隙（await 边界出让 microtask，
+  // Vue watcher flush 插队）会让消费方 watch 在「前序 key 已回填、后序 key 仍是默认」的
+  // 中间态触发——如 proxy 的激活订阅归一化在 subscriptions 已落、activeSubscriptionId
+  // 仍是 '' 时改写为首项，改写值使后序 key 的 deepEqual 守卫失配，磁盘值被静默丢弃
+  // （重启后丢失上次激活的订阅）。同一同步批写入保证 watcher flush 看到的是完整回填态。
   getStore(storePath)
     .then(async (store) => {
-      await Promise.all(
+      const savedEntries = await Promise.all(
         defaultKeys.map(async (key) => {
           const saved = await store.get<unknown>(key)
-          if (saved === null || saved === undefined) return
+          if (saved === null || saved === undefined) return null
           // 类型守卫：磁盘值类型不匹配则丢弃（防止手动编辑注入错误类型）
-          if (!defaultValidate(key, saved, (defaults as Record<string, unknown>)[key])) return
-          const cur = (config as Record<string, unknown>)[key]
-          const def = (defaults as Record<string, unknown>)[key]
-          if (deepEqual(cur, def)) {
-            // biome-ignore lint: dynamic key assignment
-            ;(config as Record<string, unknown>)[key] = saved
-          }
+          if (!defaultValidate(key, saved, (defaults as Record<string, unknown>)[key])) return null
+          return [key, saved] as const
         }),
       )
+      for (const entry of savedEntries) {
+        if (!entry) continue
+        const [key, saved] = entry
+        const cur = (config as Record<string, unknown>)[key]
+        const def = (defaults as Record<string, unknown>)[key]
+        if (deepEqual(cur, def)) {
+          // biome-ignore lint: dynamic key assignment
+          ;(config as Record<string, unknown>)[key] = saved
+        }
+      }
       // 同步迁移在 resolveReady 前：等待者（setup await / 模块级 then）读到的必然是新形态
       onLoad?.(config)
       isLoading = false

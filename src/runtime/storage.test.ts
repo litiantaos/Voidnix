@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { nextTick } from 'vue'
+import { nextTick, watch } from 'vue'
 
 // 模拟 @tauri-apps/plugin-store 的 Store 接口（get/set/save/onChange）
 // onChangeCb 保留 callback 引用：defineConfig 订阅则非 null（可手动模拟 plugin-store emit）
@@ -202,6 +202,34 @@ describe('defineConfig', () => {
     // 等待者与 ready 后读取均为迁移后形态
     expect(waiterSnapshot[0]).toEqual([{ chatEndpoint: 'https://x' }])
     expect(config.items).toEqual([{ chatEndpoint: 'https://x' }])
+  })
+
+  // ─── 回归：backfill 同步批写入（重启丢激活订阅） ────────────
+
+  it('回填同步批：消费方 watch 不在 key 间中间态改写后序 key 的磁盘值', async () => {
+    // 复现形态（proxy 订阅）：items 的 get 先到、activeId 延迟到达。逐 key await 写入的
+    // 间隙里消费方归一化 watch 触发，把 activeId 改写为首项 id，deepEqual 竞态守卫随即
+    // 把磁盘值当「用户已改」丢弃——重启后丢失上次激活的订阅
+    storeGet.mockImplementation((key: string) => {
+      if (key === 'items') return Promise.resolve([{ id: 'a' }, { id: 'b' }])
+      if (key === 'activeId') return new Promise((r) => setTimeout(() => r('b'), 5))
+      return Promise.resolve(null)
+    })
+    const config = defineConfig('cfg-batch', {
+      items: [] as { id: string }[],
+      activeId: '',
+    })
+    // 消费方归一化 watch（与 proxy subscriptions.ts 同款）
+    watch(
+      () => config.items.map((i) => i.id).join() + config.activeId,
+      () => {
+        const ids = config.items.map((i) => i.id)
+        if (!ids.includes(config.activeId)) config.activeId = ids[0] ?? ''
+      },
+    )
+    await whenConfigReady('cfg-batch')
+    await nextTick()
+    expect(config.activeId).toBe('b') // 磁盘值穿透中间态归一化存活
   })
 
   // ─── 回归：持续变更防饿死（agent 流式增量场景） ──────────────
