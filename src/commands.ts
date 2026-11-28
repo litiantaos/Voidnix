@@ -164,6 +164,8 @@ export const CMD = {
   proxyRemoveSubscription: 'proxy_remove_subscription',
   proxySetActiveSubscription: 'proxy_set_active_subscription',
   proxyGetProxies: 'proxy_get_proxies',
+  proxyNodeDetails: 'proxy_node_details',
+  proxySyncMenuState: 'proxy_sync_menu_state',
   proxySelectProxy: 'proxy_select_proxy',
   proxyTestGroupDelayStream: 'proxy_test_group_delay_stream',
   proxySetMode: 'proxy_set_mode',

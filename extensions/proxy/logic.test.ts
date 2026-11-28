@@ -9,6 +9,7 @@ import {
   filterNodes,
   isUserSelectorGroup,
   latestDelay,
+  nodeSubtitle,
   type ProxyEntry,
 } from './logic'
 
@@ -88,5 +89,26 @@ describe('proxy group helpers', () => {
     ).toBe(200)
     expect(latestDelay([])).toBe(0)
     expect(latestDelay(undefined)).toBe(0)
+  })
+})
+
+describe('nodeSubtitle 节点副标题', () => {
+  it('协议 · 网络 · 插件 · TLS/UDP 按序拼接，缺省省略', () => {
+    expect(nodeSubtitle({ type: 'vmess', network: 'ws', tls: true, udp: true })).toBe(
+      'VMESS · WS · TLS · UDP',
+    )
+    expect(nodeSubtitle({ type: 'ss', plugin: 'obfs' })).toBe('SS · OBFS')
+    expect(nodeSubtitle({ type: 'trojan', network: 'grpc' })).toBe('TROJAN · GRPC')
+    // 纯协议节点（tcp 缺省不带 network）只有协议一段
+    expect(nodeSubtitle({ type: 'hysteria2' })).toBe('HYSTERIA2')
+  })
+
+  it('统一大写：YAML 原值大小写不一（vmess/VMess 混用）归一', () => {
+    expect(nodeSubtitle({ type: 'VMess', network: 'ws', tls: true })).toBe('VMESS · WS · TLS')
+    expect(nodeSubtitle({ type: 'vless', plugin: 'V2Ray-Plugin' })).toBe('VLESS · V2RAY-PLUGIN')
+  })
+
+  it('无详情（undefined）返回空串不占位', () => {
+    expect(nodeSubtitle(undefined)).toBe('')
   })
 })

@@ -6,6 +6,7 @@ use super::core::{self, RunParams};
 use super::stream::StreamRegistry;
 use super::subscription;
 use super::tun;
+use serde::Deserialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -19,8 +20,14 @@ pub struct ProxyState {
     pub enabled: AtomicBool,
     pub run_params: Mutex<Option<RunParams>>,
     pub tun_active: AtomicBool,
-    /// 菜单栏状态行当前节点名缓存；由 refresh_proxy_menu 异步拉取填充。
-    pub current_node: Mutex<Option<String>>,
+    /// 菜单栏节点快照（主分组名 + 节点名列表 + 当前选中 + 代次）：由 refresh_proxy_menu
+    /// 异步拉取填充，供「切换节点」子菜单构建；节点切换后原地更新。
+    pub node_menu: Mutex<Option<NodeMenuSnapshot>>,
+    /// 菜单栏订阅快照（id/name/proxyCount + 激活 id）：前端 config watch 经
+    /// `proxy_sync_menu_state` 同步。config.json 落盘有 300ms 防抖，Rust 直接读盘会
+    /// 在切换后短暂（核心未运行时直到下次刷新）读到旧激活订阅；菜单数据统一由前端
+    /// 单一真相源推送，磁盘读取仅作首次同步前的启动兜底。
+    pub menu_state: Mutex<Option<MenuStateSnapshot>>,
     /// 健康监测代际：stop/reset 自增使在跑 task 代际失配而退出。替代共享 bool 标志——
     /// bool 下旧 task 醒来读到新 task 置位的 true 会「复活」（stop 后 30s 内重开 → 双
     /// monitor 并存，重复探针/重复恢复 reload/重复 toast，且旧 task 退出还会清掉新标志）。
@@ -36,7 +43,7 @@ pub struct ProxyState {
     /// 返回空），TUN error 漏检 → 「UI 开着实际直通」的静默失效绕过检测。见 LogVerifyWindow。
     pub log_verify_window: AtomicBool,
     /// 菜单栏贡献段常显（前端 config watch 经 set_proxy_menubar_visible 同步）。
-    /// 开启时段恒在（打开扩展 + 已连接时附状态行），关闭时无贡献段——替代原
+    /// 开启时段恒在（打开扩展 + 已连接时附节点子菜单），关闭时无贡献段——替代原
     /// 「已连接才显示」逻辑。
     pub menubar_visible: AtomicBool,
     /// 最新可用核心版本（None = 无更新/未检查）。启动静默检查与视图内检查共同写入，
@@ -652,7 +659,7 @@ pub(crate) async fn restart_core(app: &AppHandle, state: &ProxyState) -> Result<
     }
     state.tun_active.store(true, Ordering::Relaxed);
     if !was_enabled {
-        // idle 常驻：启动配置即 idle，无需热重载；刷新菜单状态行与实际对齐
+        // idle 常驻：启动配置即 idle，无需热重载；刷新菜单节点快照与实际对齐
         let app2 = app.clone();
         tauri::async_runtime::spawn(async move {
             super::menu::refresh_proxy_menu(&app2).await;
@@ -674,7 +681,7 @@ pub(crate) async fn restart_core(app: &AppHandle, state: &ProxyState) -> Result<
         return Err(e);
     }
     let _ = app.emit("proxy-enabled", true);
-    // 菜单栏状态行刷新：current_node 缓存与重启后实际选择对齐（store-selected 持久化的
+    // 菜单栏节点快照刷新：node_menu 与重启后实际选择对齐（store-selected 持久化的
     // 选择或分组默认，均可能与缓存不同）
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -814,9 +821,12 @@ async fn probe_health(base: &str, secret: &str) -> bool {
     let Ok(val) = controller::get_proxies(base, secret).await else {
         return false;
     };
-    match parse_current_node(&val) {
-        Some(node) => {
-            controller::test_delay(base, secret, &node)
+    match parse_node_menu(&val) {
+        Some(menu) => {
+            let Some(node) = menu.now.as_deref() else {
+                return true;
+            };
+            controller::test_delay(base, secret, node)
                 .await
                 .unwrap_or(0)
                 > 0
@@ -921,16 +931,61 @@ pub(crate) fn controller_creds_opt(state: &ProxyState) -> Option<(u16, String)> 
         .map(|p| (p.controller_port, p.secret.clone()))
 }
 
-/// 解析 /proxies 响应取主分组当前选中节点名。镜像 logic.ts pickMainGroup 语义。
-pub(crate) fn parse_current_node(val: &Value) -> Option<String> {
+/// 菜单栏订阅快照项（前端 config 同步；proxyCount 用于过滤无节点的草稿订阅——
+/// 订阅行回车对空订阅只会打开编辑，菜单不应绕过该守卫直接激活）。
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MenuSubscription {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    /// 老配置 / 手动编辑可能缺字段：缺省 0（菜单过滤掉，不阻断整个快照反序列化）
+    #[serde(default)]
+    pub proxy_count: u64,
+}
+
+/// 菜单栏订阅区快照：前端 config 的订阅列表 + 激活 id。
+#[derive(Clone, Debug, Default)]
+pub(crate) struct MenuStateSnapshot {
+    pub subscriptions: Vec<MenuSubscription>,
+    pub active_sub_id: String,
+}
+
+/// 菜单栏节点快照：主 selector 分组的组名 / 节点名列表 / 当前选中节点。
+/// 镜像 logic.ts pickMainGroup 语义（首个非 GLOBAL Selector）。
+/// generation 与快照同代写入菜单项 id，点击时校验——菜单打开期间快照被后台刷新替换时，
+/// 旧菜单项的索引不再能解析到「当时那一代」的节点名，宁可丢弃点击也不选错节点。
+#[derive(Clone, Debug, Default)]
+pub(crate) struct NodeMenuSnapshot {
+    pub group: String,
+    pub names: Vec<String>,
+    pub now: Option<String>,
+    pub generation: u64,
+}
+
+/// 解析 /proxies 响应取主分组快照（供菜单栏「切换节点」子菜单）。
+pub(crate) fn parse_node_menu(val: &Value) -> Option<NodeMenuSnapshot> {
     let proxies = val.get("proxies").and_then(|p| p.as_object())?;
-    let main = proxies
+    let (group, main) = proxies
         .iter()
         .find(|(k, e)| {
             e.get("type").and_then(|t| t.as_str()) == Some("Selector") && k.as_str() != "GLOBAL"
         })
-        .map(|(_, v)| v)?;
-    main.get("now").and_then(|n| n.as_str()).map(String::from)
+        .map(|(k, v)| (k.clone(), v))?;
+    Some(NodeMenuSnapshot {
+        group,
+        names: main
+            .get("all")
+            .and_then(|a| a.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|n| n.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        now: main.get("now").and_then(|n| n.as_str()).map(String::from),
+        generation: 0,
+    })
 }
 
 /// app 启动复用上次退出遗留的 root mihomo（常驻方案下进程在 app 退出后仍跑）。
@@ -983,7 +1038,7 @@ pub(crate) async fn reconnect_root_mihomo(app: &AppHandle) {
                 state.tun_active.store(true, Ordering::Relaxed);
                 ensure_monitor(app);
                 let _ = app.emit("proxy-enabled", true);
-                // 拉取当前节点名填充菜单状态行（与 set_proxy_enabled 开启路径对齐）
+                // 拉取当前节点名填充菜单节点快照（与 set_proxy_enabled 开启路径对齐）
                 let app2 = app.clone();
                 tauri::async_runtime::spawn(async move {
                     super::menu::refresh_proxy_menu(&app2).await;
@@ -1081,6 +1136,29 @@ pub(crate) fn tun_confirmed(app: &AppHandle) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_node_menu_extracts_main_selector_snapshot() {
+        let val: Value = serde_json::from_str(
+            r#"{"proxies":{
+                "GLOBAL":{"type":"Selector","all":["DIRECT"],"now":"DIRECT"},
+                "节点选择":{"type":"Selector","all":["DIRECT","HK-1","US-1"],"now":"HK-1"},
+                "HK-1":{"type":"Shadowsocks","history":[]}
+            }}"#,
+        )
+        .unwrap();
+        let m = parse_node_menu(&val).unwrap();
+        assert_eq!(m.group, "节点选择");
+        assert_eq!(
+            m.names,
+            vec!["DIRECT".to_string(), "HK-1".into(), "US-1".into()]
+        );
+        assert_eq!(m.now.as_deref(), Some("HK-1"));
+        // 无 selector（空订阅）→ None
+        let empty: Value = serde_json::from_str(r#"{"proxies":{}}"#).unwrap();
+        assert!(parse_node_menu(&empty).is_none());
+        assert!(parse_node_menu(&serde_json::json!({})).is_none());
+    }
 
     #[test]
     fn sibling_identifier_swaps_dev_suffix() {

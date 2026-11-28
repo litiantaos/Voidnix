@@ -14,6 +14,7 @@ import { generateRequestId } from '@/utils/id'
 import {
   type ProxiesResponse,
   type DelayResult,
+  type NodeDetail,
   DELAY_TIMEOUT,
   delayColor,
   filterNodes,
@@ -21,6 +22,7 @@ import {
   formatSubExpiry,
   isUserSelectorGroup,
   latestDelay,
+  nodeSubtitle,
 } from './logic'
 import { formatRate, toErrorMessage } from '@/utils/format'
 import type BaseSelect from '@/components/ui/BaseSelect.vue'
@@ -28,6 +30,8 @@ import type BaseSelect from '@/components/ui/BaseSelect.vue'
 export interface NodeItem {
   id: string
   name: string
+  /// 副标题：协议 · 网络 · 插件 · tls/udp（订阅 YAML 提取，无详情空串）
+  subtitle: string
   delay: number
   selected: boolean
 }
@@ -138,6 +142,12 @@ export function useProxyPanel() {
   let unlistenMode: (() => void) | null = null
   let unlistenStatus: (() => void) | null = null
   let unlistenSubUpdated: (() => void) | null = null
+  // 菜单栏「切换节点」（Rust 直连 controller，不经前端）：乐观标记 + 重拉节点列表
+  // 对齐 UI 选中态（面板未打开时无监听，打开时 onMounted 全量拉取，无陈旧窗口）
+  let unlistenNodeSelected: (() => void) | null = null
+  // 菜单栏/订阅界面切换激活订阅：Rust 热重载完成后通知，前端在此刻再拉节点列表
+  //（config watch 的立即加载与 reload 并发，GET 可能先于新配置生效返回旧节点）
+  let unlistenActiveSubChanged: (() => void) | null = null
 
   // ── 订阅入口 ──
   /// 主视图只保留当前激活订阅入口（完整列表在二级界面）：标题=名称，
@@ -200,6 +210,27 @@ export function useProxyPanel() {
   // 当前选中节点名（乐观更新：切换即标记，不等 loadProxies；loadProxies 完成后清空由 g.now 接管）
   const selectedNodeName = ref('')
 
+  /// 节点传输层详情（name → 协议/网络等，订阅 YAML 提取）。与节点列表同生命周期：
+  /// 切换激活订阅 / 订阅内容更新时重拉；节点选择刷新 g.now 不动它（YAML 未变）。
+  const nodeDetails = ref<Record<string, NodeDetail>>({})
+
+  /// 拉取激活订阅的节点详情。命令对未拉取过的订阅返回空 map 静默降级（副标题省略）。
+  /// 响应落地前校验 active id 未变：快速切换订阅时旧请求可能晚到，覆盖新订阅详情
+  /// （同名节点会显示错误协议）。
+  async function loadNodeDetails() {
+    const id = config.activeSubscriptionId
+    if (!id) {
+      nodeDetails.value = {}
+      return
+    }
+    try {
+      const details = (await invoke<Record<string, NodeDetail>>(CMD.proxyNodeDetails, { id })) ?? {}
+      if (config.activeSubscriptionId === id) nodeDetails.value = details
+    } catch {
+      if (config.activeSubscriptionId === id) nodeDetails.value = {}
+    }
+  }
+
   const nodes = computed<NodeItem[]>(() => {
     const g = mainGroup.value
     if (!g?.all) return []
@@ -209,6 +240,7 @@ export function useProxyPanel() {
       return {
         id: name,
         name,
+        subtitle: nodeSubtitle(nodeDetails.value[name]),
         delay: delayMap.value[name] ?? latestDelay(entry?.history),
         selected: current === name,
       }
@@ -553,6 +585,7 @@ export function useProxyPanel() {
   function invalidateNodes() {
     selectedNodeName.value = ''
     delayMap.value = {}
+    nodeDetails.value = {}
     nodesDirty = true
   }
 
@@ -564,6 +597,7 @@ export function useProxyPanel() {
       if (viewActive.value) {
         nodesDirty = false
         void loadProxies()
+        void loadNodeDetails()
       }
     },
   )
@@ -590,6 +624,7 @@ export function useProxyPanel() {
         // 外部置位开启（菜单栏切换 / 启动重连恢复）：刷新节点列表（onActivated 不重载，
         // 不刷会停留陈旧空列表）；流量流仅激活中开，非激活由 onActivated 补开
         void loadProxies()
+        void loadNodeDetails()
         if (viewActive.value) startTrafficStream()
       } else {
         stopTrafficStream() // 关代理（含菜单关闭/进程退出）停流量流
@@ -606,6 +641,7 @@ export function useProxyPanel() {
       if (viewActive.value) {
         nodesDirty = false
         void loadProxies()
+        void loadNodeDetails()
       }
     })
     // 健康监测异常反馈：进程异常退出/出站失效自动恢复失败时，核心 emit proxy-status。
@@ -614,6 +650,23 @@ export function useProxyPanel() {
     //（KeepAlive 不存活）时菜单栏路径的失败提示不因此丢失。
     unlistenStatus = await listen<{ kind: string; msg: string }>('proxy-status', (e) => {
       coreError.value = e.payload.kind === 'error' ? e.payload.msg : ''
+    })
+    unlistenNodeSelected = await listen<string>('proxy-node-selected', (e) => {
+      if (!e.payload) return
+      // 与 selectNode 同语义：乐观标记当前选中（延迟色块/重音立即跟随），loadProxies
+      // 拿权威 g.now 后清空。payload 恒为节点名字符串（Rust 侧同契约，勿改对象）
+      selectedNodeName.value = e.payload
+      void loadProxies()
+    })
+    unlistenActiveSubChanged = await listen<string>('proxy-active-subscription-changed', (e) => {
+      // Rust reload 完成后的补拉信号：仅处理当前激活订阅（旧命令的迟到事件忽略）
+      if (e.payload !== config.activeSubscriptionId) return
+      invalidateNodes()
+      if (viewActive.value) {
+        nodesDirty = false
+        void loadProxies()
+        void loadNodeDetails()
+      }
     })
     // 复用预加载 Promise：已完成则即时（preloaded.done=true，statusLoaded 首帧已 true）；
     // 未完成则 await 同一个 in-flight Promise（不重新发 IPC），完成后从缓存同步 ref。
@@ -641,6 +694,7 @@ export function useProxyPanel() {
     // 核心未运行时 loadProxies 静默失败，不报错）
     if (coreStatus.value.downloaded) {
       await loadProxies()
+      void loadNodeDetails()
     }
     // 已启用代理时开启实时流量监测（首渲染时 onActivated 先于 onMounted async 完成，
     // isEnabled 尚未就绪，故此处补开；后续切回视图由 onActivated 驱动）
@@ -657,6 +711,7 @@ export function useProxyPanel() {
     if (nodesDirty && coreStatus.value.downloaded) {
       nodesDirty = false
       void loadProxies()
+      void loadNodeDetails()
     }
     // 设置子视图可能已完全卸载（跨视图状态对账）：重激活拉权威核心状态，
     // 核心已删则清残留节点列表（enabled 已由 proxy-enabled 事件同步为 false）
@@ -684,6 +739,8 @@ export function useProxyPanel() {
     unlistenMode?.()
     unlistenStatus?.()
     unlistenSubUpdated?.()
+    unlistenNodeSelected?.()
+    unlistenActiveSubChanged?.()
     stopTrafficStream()
   })
 

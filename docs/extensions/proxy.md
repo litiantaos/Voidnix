@@ -34,9 +34,9 @@ Rust（native/）
 **UI 结构**：主界面三个分组（代理/订阅/节点）+ 订阅二级界面 + 设置子视图（搜索栏齿轮，`subviews.config.height='auto'` 自适应高度，菜单栏常显开关 + 订阅自动更新开关/间隔 + 重启内核/停止内核（daemon 已装才展示）+ 完全卸载入口）：
 
 - **代理分组**：含开启/规则模式两项；代理开启时视图顶部为**实时流量面板**（`soft-card` 容器对齐 ai-gateway 拓扑图：↓ 下载 / ↑ 上传两列，`/traffic` WS 每秒推送、`tabular-nums` 防抖；每列一条 60s 速率曲线——SVG 迷你折线 + 淡面积，窗口内峰值归一化、右对齐滚动，样本不足两点显示 0 横线占位，起线后 0 段垫在窗口左侧与真实曲线相接、随窗口填满自然退出）；开启项副标题只保留核心版本、健康异常与更新提示。开关为主操作，有核心新版时出现带框图标按钮「下载更新」（icon-only，title 提示）——回车/点击行的默认动作恒为开关连接
-- **订阅分组**：单行入口——标题为当前激活订阅（空配置回退「未命名订阅」），副标题为节点数与**到期日期**（取自订阅响应头 `subscription-userinfo` 的 `expire` 字段，未提供则省略；自动更新失败追加红色标记），行尾「切换」按钮进入 **`subscriptions` 二级界面**（整行回车/双击同入口；不再把全部订阅平铺在主列表），过滤词不进二级界面（节点搜索语义不同）
-- **订阅二级界面**（`views/SubscriptionsView.vue`，subview `subscriptions`，搜索栏 placeholder「搜索订阅」）：顶部独立「通用」组（「添加订阅」动作行，无图标；与其他行一样可键盘选中回车）+ 订阅列表一组；搜索过滤订阅名称/链接（添加行按标题过滤），Esc 返回主视图。多订阅时仅激活订阅生效（点击有节点的订阅行切换激活，accent 强调当前激活项；空订阅点击进编辑，编辑按钮随时进编辑）。行内「更新」按钮按现有 URL 重新拉取（与弹窗保存共用 `proxy_update_subscription`；激活订阅更新后节点列表整体替换并清测速缓存，非激活订阅仅回填元数据），新建订阅拉取成功自动激活。另有可配置间隔的后台自动更新（见「订阅拉取与热重载」）；激活切换/激活订阅更新经 config 与 `proxy-subscription-updated` 事件通知主视图，主视图重新激活时统一重载节点列表（停用期间只置脏，不后台请求）
-- **节点分组**：列表/切换/测速；多 selector 分组订阅时节点组首项出现分组切换器
+- **订阅分组**：单行入口——标题为当前激活订阅（空配置回退「未命名订阅」），副标题为节点数与**到期日期**（取自订阅响应头 `subscription-userinfo` 的 `expire` 字段，未提供则省略；自动更新失败追加红色标记），行尾「管理」按钮进入 **`subscriptions` 二级界面**（整行回车/双击同入口；不再把全部订阅平铺在主列表），过滤词不进二级界面（节点搜索语义不同）
+- **订阅二级界面**（`views/SubscriptionsView.vue`，subview `subscriptions`，搜索栏 placeholder「搜索订阅」）：顶部独立「通用」组（「添加订阅」动作行，无图标；与其他行一样可键盘选中回车）+ 订阅列表一组；搜索过滤订阅名称/链接（添加行按标题过滤），Esc 返回主视图。多订阅时仅激活订阅生效（点击有节点的订阅行切换激活，accent 强调当前激活项；空订阅点击进编辑）。订阅行的更新/编辑收敛到**右键 / Cmd+Enter 动作面板**（`useActionPanel`，与 ai-providers 同范式；更新项按现有 URL 重新拉取，与弹窗保存共用 `proxy_update_subscription`，无 URL 或任一更新进行中禁用；更新中行尾显示 spinner（面板触发后即关闭，进行中反馈由行承载）；激活订阅更新后节点列表整体替换并清测速缓存，非激活订阅仅回填元数据），新建订阅拉取成功自动激活。另有可配置间隔的后台自动更新（见「订阅拉取与热重载」）；激活切换/激活订阅更新经 config 与 `proxy-subscription-updated` 事件通知主视图，主视图重新激活时统一重载节点列表（停用期间只置脏，不后台请求）
+- **节点分组**：列表/切换/测速；多 selector 分组订阅时节点组首项出现分组切换器。节点行副标题展示传输层详情「协议 · 网络 · 插件 · tls/udp」（`proxy_node_details` 命令在 `spawn_blocking` 中读激活订阅 YAML 逐节点提取 `type/network/plugin/tls/udp`，按 mtime+长度做单条缓存避免多事件路径重复解析，`None` 字段不序列化（不产生 null），缺省省略、无详情整行省略；订阅未拉取/解析失败返回空 map 静默降级，副标题是增强信息不构成错误）。详情与节点列表同生命周期：挂载、切换激活订阅、订阅内容更新、外部置位开启时重拉；节点选择刷新 `g.now` 不重拉（YAML 未变）
 - **最近使用副标题**：主视图上报「当前订阅 · 已开启/已关闭」，订阅界面上报「N 个订阅 · 当前订阅名」，连接/规则界面上报活动连接数/规则数；设置与日志无稳定内容摘要（标题已含「代理 · 设置/日志」，不额外造摘要）
 
 **搜索过滤**：主搜索栏统一过滤当前视图——主界面按名过滤节点与订阅入口，订阅二级界面过滤订阅名称/链接，诊断子视图过滤连接/规则/日志（切视图清空查询）。
@@ -46,7 +46,7 @@ Rust（native/）
 - 分别接 mihomo **`/connections`**（实时连接列表）、**`/rules`**（分流规则只读列表）、**`/logs`**（实时日志，环形缓冲 500 行，全级别推送由搜索过滤）
 - 三个子视图均用 BaseList
 
-**菜单栏**：贡献段由设置项 `menubarVisible` 控制常显（默认关）——开启时段内恒有「打开扩展」+（核心有新版时）「更新内核（vX）」提示项 + 连接状态 CheckItem（勾选态反映连接、可点切换，已连接显示当前节点）；其余控制全部在扩展视图。
+**菜单栏**：贡献段由设置项 `menubarVisible` 控制常显（默认关）——开启时段内恒有「打开扩展」+（核心有新版时）「更新内核（vX）」提示项 + 连接状态 CheckItem（勾选态反映连接、可点切换）+「订阅：<名>」子菜单（有节点的订阅 ≥2 时）+「节点：<名>」子菜单（已连接时）；其余控制全部在扩展视图。
 
 ## mihomo binary 下载（运行时按需）
 
@@ -194,7 +194,7 @@ osascript 每次提权都弹系统密码框。launchd 托管把提权收敛到�
 app 启动时 **`reconnect_root_mihomo`** 检测 launchd 托管的 mihomo（按 binary 路径 ps 查）：
 
 - 先 **`GET /version`** 验 secret——匹配后 **`GET /configs`** 按运行 config 的 `tun.enable` 分流：
-  - **active**（app 退出前开着、launchd 保活至今）→ **恢复 `enabled` + `run_params` + 重启健康监测 + emit `proxy-enabled:true`** 同步前端/菜单，并异步拉取当前节点名填充菜单状态行（与开启路径对齐，best-effort）——常驻设计的意图是 app 退出不影响代理，重启 app 静默切直连等于无提示的流量裸奔（mode 以运行 config 为权威）。前端挂载时再查一次 `is_proxy_enabled` 兜底（reconnect 在 Rust setup 异步跑，可能晚于模块预加载，emit 时面板未挂载会丢失）
+  - **active**（app 退出前开着、launchd 保活至今）→ **恢复 `enabled` + `run_params` + 重启健康监测 + emit `proxy-enabled:true`** 同步前端/菜单，并异步拉取当前节点名填充菜单节点快照（与开启路径对齐，best-effort）——常驻设计的意图是 app 退出不影响代理，重启 app 静默切直连等于无提示的流量裸奔（mode 以运行 config 为权威）。前端挂载时再查一次 `is_proxy_enabled` 兜底（reconnect 在 Rust setup 异步跑，可能晚于模块预加载，emit 时面板未挂载会丢失）
   - **idle** → 热重载 idle 幂等复位直通，成功才标记 `tun_active` + 设 `run_params`（子视图诊断只需 controller 可达，不依赖代理开启）
 - secret 不匹配（401 = 不可控，如旧 osascript 残留）**不提权清理**（避免 app 启动弹窗），下次开代理时 `install_launchdaemon` 会清理本端路径的 mihomo 实例并接管
 
@@ -284,10 +284,10 @@ config 含 **`geox-url`**（geoip/geosite 镜像 URL，国内直连 GitHub 不�
 ### 订阅拉取与热重载
 
 - 订阅拉取走 **`http::client()`**（SSRF 校验 + Clash UA `clash.meta/v1.19.27` 优先要 YAML），同时解析响应头 **`subscription-userinfo`** 的 `expire` 字段（unix 秒，Clash 生态通用的订阅到期约定）回填前端 `expiresAt`（缺失 = 订阅方未提供，展示省略）。拉取后先做 **HTML 错误页识别**（正文以 `<!doctype html` / `<html` 起首 → 明确报「订阅返回网页内容，链接可能已失效、需要登录或拒绝当前 UA」，不再落进笼统的「格式不识别」）；再经 **`normalize_subscription`** 归一化：YAML 有节点原样通过；通用格式（base64/链接列表）转 YAML；都失败明确报错——杜绝通用格式被 YAML 解析器当纯量吞掉产出「0 节点」假成功。转换结果落盘 `subs/<id>.yaml`，后续合并无特殊分支。**转换统计可观测**：`convert_to_yaml` 返回 `{yaml, skipped}`，`SubUpdateResult` 透出 `skipped`，前端 toast 在 `skipped>0` 时显示「已更新 N 个节点（跳过 M 行不支持的协议）」——部分成功不再静默丢弃
-- 更新入口两个（编辑弹窗保存 / 订阅行内「更新」按钮），共用 `proxy_update_subscription` 命令（返回 `{count, expire}`）；行内更新单飞（任一更新中其余行按钮禁用，进行中行转 spinner）
+- 更新入口两个（编辑弹窗保存 / 订阅行右键·Cmd+Enter 动作面板「更新」项），共用 `proxy_update_subscription` 命令（返回 `{count, expire}`）；面板更新单飞（任一更新中更新项禁用）
 - **自动更新**（前端模块级，`useProxyPanel.ts`）：设置项 `autoUpdateEnabled`（开关）+ `autoUpdateIntervalHours`（间隔档位 1/6/12/24/72 小时，设置页 select）；配置回填后立即检查 + 每小时复查（复查频率与间隔解耦，间隔由阈值表达），`updatedAt` 超过间隔（或从未拉取成功）且配置了 URL 的订阅串行静默拉取（失败除 console 外落订阅元数据 `lastError`：订阅行显示红色「自动更新失败」、悬停可见原因，成功拉取即清除——后台静默路径的失效必须可发现，每小时复查自愈离线场景；核心未运行时 Rust 侧 reload 为安全空操作）。设置变化即时生效（watch 触发按新阈值复查）；关闭开关后循环内逐轮短路止血。手动/自动并发无协调——命令幂等，最坏重复拉取一次
-- 激活订阅被更新后 Rust emit **`proxy-subscription-updated`(id)**：前端（含自动更新等非用户触发路径）据此清乐观选中与测速缓存并重载节点列表；手动行内更新路径（`updatingSubId` 命中同一订阅）由自身收尾，跳过防双载
-- 切换激活订阅 / 增删订阅触发 **`reload_running_config`**（按 enabled/idle 自适应重载）：重建 `config.yaml` 后 `PUT /configs {path}` 让 mihomo 原生热重载（root 进程常驻，免重启免再提权）。激活订阅切换即整体替换节点列表（清空乐观选中与测速缓存）
+- 激活订阅被更新后 Rust emit **`proxy-subscription-updated`(id)**：前端（含自动更新等非用户触发路径）据此清乐观选中与测速缓存并重载节点列表；手动动作面板更新路径（`updatingSubId` 命中同一订阅）由自身收尾，跳过防双载
+- 切换激活订阅 / 增删订阅触发 **`reload_running_config`**（按 enabled/idle 自适应重载）：重建 `config.yaml` 后 `PUT /configs {path}` 让 mihomo 原生热重载（root 进程常驻，免重启免再提权）。激活订阅切换即整体替换节点列表（清空乐观选中与测速缓存）。热重载完成后 Rust emit **`proxy-active-subscription-changed`(id)**：前端 config watch 的立即 `loadProxies` 与 reload 并发、GET 可能先于新配置生效返回旧节点，前端在该事件后再拉一次节点列表与详情（删非激活订阅时激活项未变，不 emit）
 
 ## mihomo controller 转发（controller.rs）
 
@@ -332,22 +332,24 @@ mihomo controller 的 WS 流式端点（`/traffic` `/connections` `/logs`）经 
 
 - **打开扩展**（Item，点击打开代理视图）
 - **更新内核（vX）**（Item，仅核心有新版时出现；数据源 `ProxyState.core_update`，由启动静默检查与视图内 `proxy_check_update` 写入，点击打开代理视图走更新按钮——更新含提权停内核，不从菜单直接发起）
-- **连接状态**（CheckItem 勾选态反映 enabled，点击切换连接；已连接 label 为「已连接：节点」，未连接为「开启代理」）
+- **订阅：<当前订阅名>**（Submenu，仅**有节点的**订阅 ≥2 时出现）：数据源 `ProxyState.menu_state`——前端 config watch（`index.ts`，回填完成后首同步）经 **`proxy_sync_menu_state`** 推送 `{id,name,proxyCount}` + 激活 id，菜单读内存，不再直读 config.json（落盘有 300ms 防抖，切换订阅后直读会展示旧激活项；启动早期前端未同步时回退读盘）。仅渲染 `proxyCount>0` 的订阅——订阅行对空订阅的回车语义是打开编辑，菜单不提供绕过该守卫的激活入口；激活项被过滤（空草稿）时标签回退「订阅」、无勾选。点击**经事件回前端执行**（`proxy-menubar-set-active-sub`，`index.ts` 模块级常驻监听）——config 单一真相源在前端：reactive deep-watch 全量落盘，Rust 直写 config.json 会被前端下次落盘静默覆盖且前端 watch 不触发；前端经 `subscriptions.ts::activateSubscription`（与订阅二级界面共用，校验存在性/非空/已激活）写 config + 调 `proxy_set_active_subscription`，useProxyPanel 的 watch 据此失效并在热重载完成事件后重载节点列表
+- **节点：<当前节点名>**（Submenu，仅已连接时出现）：数据源 `ProxyState.node_menu` 快照（主分组名 + 节点列表 + 当前选中，`refresh_proxy_menu` 拉 `/proxies` 经 `parse_node_menu` 填充），CheckItem 勾选态 = 快照 `now`。点击**Rust 直接 `controller::select_proxy`**（节点选择是 mihomo 运行态，不经前端 config；持久化由内核 `store-selected` cache.db 承担）→ 刷新菜单快照 → emit `proxy-node-selected` 通知前端（useProxyPanel 乐观标记 + 重拉节点列表；面板未打开时无监听，打开时 onMounted 全量拉取，无陈旧窗口）。节点项 id 用「代次:索引」（`proxy_node:<generation>:<i>`）——`refresh_proxy_menu` 每次替换快照自增代次；框架只跳过 NSMenu 重建、不阻止后台刷新替换快照，点击时校验代次与当前快照一致，菜单打开期间快照被自动更新等替换后旧菜单项点击被丢弃而非选错节点。emit `proxy-node-selected` 的 payload 为**节点名字符串**（前端 `listen<string>`）
+- **连接状态**（CheckItem，位于两个子菜单**之上**——开关是主操作。勾选态反映 enabled，点击切换连接；未连接为「开启代理」、已连接为「已连接」。当前节点不单列状态行，由节点子菜单标签「节点：<名>」承载）
 
 点击切换的两条路径：
 
 - **断开**（已连接时点）：`stop_core` 热重载 idle 断开代理，emit `proxy-enabled:false` 同步视图 + refresh 更新勾选态与 label
-- **连接**（未连接时点）：门槛校验（`tun_confirmed` 已确认首启告知 + `core_status().downloaded` 核心就绪 + `read_run_params` 可构造参数）通过则 `start_core` 直连（与 `set_proxy_enabled` 开启路径对齐：start → refresh → emit → 拉节点名），任一不满足回退 `open_extension` 打开扩展走完整流程（下载按钮/告知弹窗/secret 生成都在前端视图，菜单不绕过知情确认）
+- **连接**（未连接时点）：门槛校验（`tun_confirmed` 已确认首启告知 + `core_status().downloaded` 核心就绪 + `read_run_params` 可构造参数）通过则 `start_core` 直连（与 `set_proxy_enabled` 开启路径对齐：start → refresh → emit → 拉节点名），任一不满足回退 `open_extension` 打开扩展走完整流程（下载按钮/告知弹窗/secret 生成都在前端视图，菜单不绕过知情确认）（点击后 macOS 按系统惯例关闭整树菜单，macOS 原生 item 无「保持打开」机制）
 
-状态行当前节点名由 **`refresh_proxy_menu`** 异步拉 `controller::get_proxies` → `parse_current_node`（取主 selector 的 `now`）填充缓存（`ProxyState.current_node`）；`set_proxy_enabled` / `proxy_select_proxy` / `proxy_update_subscription` / `proxy_remove_subscription` / `proxy_set_active_subscription` 五个命令入口在调用后 spawn 刷新（`reload_running_config` 本身不触发）。其余控制（模式/订阅/节点切换/测速）仍在扩展视图。
+「节点」子菜单标签（当前节点名）与列表由 **`refresh_proxy_menu`** 异步拉 `controller::get_proxies` → `parse_node_menu`（取主 selector 的 `now` + `all`）填充缓存（`ProxyState.node_menu`）；`set_proxy_enabled` / `proxy_select_proxy` / `proxy_update_subscription` / `proxy_remove_subscription` / `proxy_set_active_subscription` 五个命令入口在调用后 spawn 刷新（`reload_running_config` 本身不触发）。订阅子菜单数据常态不在磁盘读取路径上（仅前端首同步前回退读盘）：前端 config 变化经 `proxy_sync_menu_state` 实时同步并触发 `menubar::refresh`。其余控制（模式切换/测速）仍在扩展视图。
 
-## 命令（23 个）
+## 命令（25 个）
 
 - **启停**：`set_proxy_enabled`（总入口，传 `active_sub_id` 指定激活订阅；机制见「运行模式」）/ `is_proxy_enabled` / `set_proxy_menubar_visible`（菜单栏贡献段常显开关，config watch 同步）/ `proxy_restart_core`（提权硬重启，见「进程管理」）/ `proxy_stop_core`（停止内核 + 移除 daemon 托管，见「进程管理」）/ `proxy_uninstall`（完全卸载，见「首次启用确认 + 完全卸载」）
 - **核心**：`proxy_core_status` / `proxy_ensure_core`（版本查询 / 运行时按需下载）
 - **升级**：`proxy_check_update` / `proxy_update_core`（比对 latest / 停代理 + 删旧 + 重下 + 恢复）
-- **订阅**：`proxy_update_subscription`（拉取 + 解析到期 + 热重载 + emit `proxy-subscription-updated`，返回 `{count, expire}`）/ `proxy_remove_subscription`（删 + 切新激活 + 热重载，传 `new_active_sub_id`）/ `proxy_set_active_subscription`（切激活 + 热重载）
-- **节点与测速**：`proxy_get_proxies` / `proxy_select_proxy` / `proxy_test_group_delay_stream`（流式并发单节点测速，见 controller 节）
+- **订阅**：`proxy_update_subscription`（拉取 + 解析到期 + 热重载 + emit `proxy-subscription-updated`，返回 `{count, expire}`）/ `proxy_remove_subscription`（删 + 切新激活 + 热重载，传 `new_active_sub_id`）/ `proxy_set_active_subscription`（切激活 + 热重载，完成后 emit `proxy-active-subscription-changed`）/ `proxy_sync_menu_state`（前端 config watch 推送订阅快照 + 激活 id 到 `ProxyState.menu_state`，见菜单栏节）
+- **节点与测速**：`proxy_get_proxies` / `proxy_node_details`（读订阅 YAML 逐节点提取传输层详情，见节点分组节）/ `proxy_select_proxy` / `proxy_test_group_delay_stream`（流式并发单节点测速，见 controller 节）
 - **模式**：`proxy_set_mode`（controller 转发；切模式后回写 run_params 防重启回退，未变跳过 + emit 同步前端）
 - **重连**：`proxy_reconnect`（免提权热重载软重启，见「手动重连」）
 - **诊断流**：`proxy_traffic_stream` / `proxy_connections_stream` / `proxy_logs_stream`（开 WS 流经 Channel 推前端；mihomo 未运行时静默返回不 spawn，前端显示对应空态）

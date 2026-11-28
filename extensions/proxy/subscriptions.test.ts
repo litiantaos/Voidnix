@@ -9,8 +9,10 @@ vi.mock('@tauri-apps/plugin-store', () => ({
 }))
 vi.mock('@/utils/tauri', () => ({ isTauri: false }))
 
+import { invoke } from '@tauri-apps/api/core'
+import { CMD } from '@/commands'
 import { config } from './config'
-import { activeSubscription, isSubscriptionStale } from './subscriptions'
+import { activateSubscription, activeSubscription, isSubscriptionStale } from './subscriptions'
 
 function sub(partial: Partial<{ id: string; name: string; url: string; proxyCount: number }> = {}) {
   return {
@@ -81,5 +83,51 @@ describe('激活订阅摘要与配置不变式', () => {
     expect(config.subscriptions).toHaveLength(1)
     expect(config.activeSubscriptionId).toBe(config.subscriptions[0]!.id)
     expect(activeSubscription.value?.id).toBe(config.activeSubscriptionId)
+  })
+})
+
+describe('activateSubscription 激活守卫与链路', () => {
+  beforeEach(() => {
+    config.subscriptions = [
+      sub({ id: 'a', name: 'A', proxyCount: 2 }),
+      sub({ id: 'b', name: 'B', proxyCount: 0 }),
+      sub({ id: 'c', name: 'C', proxyCount: 1 }),
+    ]
+    config.activeSubscriptionId = 'a'
+    vi.mocked(invoke).mockClear()
+    vi.mocked(invoke).mockImplementation((async () => undefined) as unknown as typeof invoke)
+  })
+
+  it('不存在 / 空订阅 / 已激活：不写 config 不 invoke', async () => {
+    await activateSubscription('missing')
+    await activateSubscription('b')
+    await activateSubscription('a')
+
+    expect(config.activeSubscriptionId).toBe('a')
+    expect(vi.mocked(invoke)).not.toHaveBeenCalled()
+  })
+
+  it('缺 proxyCount 的旧配置视为无节点，不激活', async () => {
+    const legacy = { ...sub({ id: 'legacy' }) }
+    delete (legacy as { proxyCount?: number }).proxyCount
+    config.subscriptions.push(legacy as unknown as (typeof config.subscriptions)[number])
+
+    await activateSubscription('legacy')
+
+    expect(vi.mocked(invoke)).not.toHaveBeenCalled()
+  })
+
+  it('有节点的非激活订阅：先写 config 再 invoke 热重载', async () => {
+    await activateSubscription('c')
+
+    expect(config.activeSubscriptionId).toBe('c')
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith(CMD.proxySetActiveSubscription, { id: 'c' })
+  })
+
+  it('invoke 失败向上抛（调用方各自提示），config 已切换不回滚（既有语义）', async () => {
+    vi.mocked(invoke).mockRejectedValueOnce(new Error('boom'))
+
+    await expect(activateSubscription('c')).rejects.toThrow('boom')
+    expect(config.activeSubscriptionId).toBe('c')
   })
 })

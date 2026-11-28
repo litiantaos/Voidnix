@@ -16,6 +16,28 @@ export interface ProxyEntry {
   history?: ProxyHistory[]
 }
 
+/// 节点传输层详情（订阅 YAML 逐节点提取，proxy_node_details 命令返回）：
+/// name → 协议 / 传输网络 / ss 插件 / TLS / UDP 标记。
+export interface NodeDetail {
+  type: string
+  network?: string
+  plugin?: string
+  tls?: boolean
+  udp?: boolean
+}
+
+/// 节点副标题：协议 · 网络 · 插件 · TLS/UDP 标记（缺省省略，空详情返回空串不占位）。
+/// 统一大写：YAML 原值大小写不一（vmess/VMess 混用），混排不整齐；全大写整齐醒目。
+export function nodeSubtitle(d?: NodeDetail): string {
+  if (!d) return ''
+  const parts = [d.type]
+  if (d.network) parts.push(d.network)
+  if (d.plugin) parts.push(d.plugin)
+  if (d.tls) parts.push('TLS')
+  if (d.udp) parts.push('UDP')
+  return parts.filter(Boolean).join(' · ').toUpperCase()
+}
+
 export interface ProxiesResponse {
   proxies: Record<string, ProxyEntry>
 }

@@ -4,7 +4,7 @@ import { computed, nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 
 // 订阅二级界面 UI 契约：顶部「通用」组（添加订阅行，无图标）+ 订阅列表、激活项 accent、
-// 行内更新/编辑按钮、搜索过滤与空态。动作细节见 useSubscriptions.test.ts。
+// 右键/Cmd+Enter 动作面板（更新/编辑）、搜索过滤与空态。动作细节见 useSubscriptions.test.ts。
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }))
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }))
@@ -92,9 +92,72 @@ describe('proxy SubscriptionsView', () => {
     expect(rows[1]!.find('.text-accent').exists()).toBe(true)
     // 非激活订阅不强调
     expect(rows[2]!.find('.text-accent').exists()).toBe(false)
-    // 行内更新 / 编辑次级入口
-    expect(rows[2]!.find('button[title="更新订阅"]').exists()).toBe(true)
-    expect(rows[2]!.find('button[title="编辑订阅"]').exists()).toBe(true)
+    // 行内不再有更新 / 编辑按钮（收敛到动作面板）
+    expect(rows[2]!.find('button[title="更新订阅"]').exists()).toBe(false)
+    expect(rows[2]!.find('button[title="编辑订阅"]').exists()).toBe(false)
+  })
+
+  it('右键 / Cmd+Enter 打开动作面板：更新 + 编辑；编辑进弹窗', async () => {
+    const wrapper = await mountView()
+
+    // 右键订阅行：面板弹出（Teleport 到 body）
+    const rows = wrapper.findAll('[role="option"]')
+    await rows[2]!.trigger('contextmenu')
+    await flushPromises()
+    let menu = document.querySelector('[role="menu"]')
+    expect(menu?.textContent).toContain('更新订阅')
+    expect(menu?.textContent).toContain('编辑订阅')
+
+    // Esc 关闭后 Cmd+Enter 同入口重开（选中行即右键行）
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+    expect(document.querySelector('[role="menu"]')).toBeNull()
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }),
+    )
+    await flushPromises()
+    menu = document.querySelector('[role="menu"]')
+    expect(menu?.textContent).toContain('编辑订阅')
+
+    // 选中「编辑」项：打开编辑弹窗，面板收起
+    const editItem = [...menu!.querySelectorAll('div')].find((el) =>
+      el.textContent?.includes('编辑订阅'),
+    )!
+    editItem.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushPromises()
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('订阅链接')
+    expect(document.querySelector('[role="menu"]')).toBeNull()
+  })
+
+  it('更新中行尾 spinner：面板收起后仍有进行中反馈', async () => {
+    let resolveUpdate!: (value: unknown) => void
+    mocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === 'proxy_update_subscription') {
+        return new Promise((resolve) => {
+          resolveUpdate = resolve
+        })
+      }
+      return Promise.resolve(undefined)
+    })
+    const wrapper = await mountView()
+    const rows = wrapper.findAll('[role="option"]')
+    await rows[2]!.trigger('contextmenu')
+    await flushPromises()
+
+    const menu = document.querySelector('[role="menu"]')!
+    const updateItem = [...menu.querySelectorAll('div')].find((el) =>
+      el.textContent?.includes('更新订阅'),
+    )!
+    updateItem.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushPromises()
+
+    // 面板已收起；进行中状态由行尾 spinner 承载（原行内按钮 loading 态）
+    expect(document.querySelector('[role="menu"]')).toBeNull()
+    expect(rows[2]!.find('.i-ri-loader-4-line').exists()).toBe(true)
+
+    resolveUpdate({ count: 1, expire: null, skipped: 0 })
+    await flushPromises()
+    expect(rows[2]!.find('.i-ri-loader-4-line').exists()).toBe(false)
   })
 
   it('最近使用副标题：订阅总数 + 当前激活订阅名', async () => {

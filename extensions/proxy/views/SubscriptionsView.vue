@@ -5,13 +5,16 @@
       v-model:selected-index="selectedIndex"
       :group-field="groupField"
       :group-title="(g: string) => g"
+      :keyboard-active="!panelOpen && !showEditModal && !deletingSub"
+      :action-hint="(item: SubscriptionRow) => item.type === 'subscription'"
       @execute="onExecute"
+      @contextmenu="toggleOpen"
     >
       <template #item="{ item }">
         <!-- 添加订阅：顶部独立「通用」组的动作行（与其他行一样可键盘选中回车） -->
         <BaseListItem v-if="item.type === 'add'" :title="t('proxy.addSubscription')" />
 
-        <!-- 激活订阅 accent 强调；点击行切换激活，编辑按钮进编辑 -->
+        <!-- 激活订阅 accent 强调；点击行切换激活，更新/编辑走右键 / Cmd+Enter 动作面板 -->
         <BaseListItem
           v-else
           :title="item.sub.name || t('proxy.unnamedSubscription')"
@@ -51,25 +54,36 @@
               >
             </template>
           </template>
+          <!-- 更新动作在面板触发后即关面板：行尾 spinner 承载进行中反馈（原行内按钮） -->
           <template #trailing>
-            <div flex gap="2">
-              <BaseButton
-                icon="i-ri-refresh-line"
-                :loading="updatingSubId === item.sub.id"
-                :disabled="!item.sub.url || updatingSubId !== ''"
-                :title="t('proxy.updateSubscription')"
-                @click.stop="refreshSub(item.sub)"
-              />
-              <BaseButton
-                icon="i-ri-pencil-line"
-                :title="t('proxy.editSubscription')"
-                @click.stop="openEditModal(item.sub)"
-              />
-            </div>
+            <i
+              v-if="updatingSubId === item.sub.id"
+              class="i-ri-loader-4-line text-sm text-muted animate-spin"
+            />
           </template>
         </BaseListItem>
       </template>
     </BaseList>
+
+    <!-- Cmd+Enter / 右键 动作面板（更新 / 编辑） -->
+    <Teleport to="body">
+      <Transition name="ui-popup" appear>
+        <div
+          v-if="panelOpen"
+          :ref="setPanelRef"
+          tabindex="-1"
+          class="dropdown-panel outline-none bottom-3 right-3 fixed z-50"
+          role="menu"
+        >
+          <BaseDropdownItems
+            :items="actionMenuItems"
+            :active-index="menuIndex"
+            @select="onMenuClick"
+            @hover="(i: number) => (menuIndex = i)"
+          />
+        </div>
+      </Transition>
+    </Teleport>
 
     <BaseEmptyState v-if="items.length === 0" icon="i-ri-rss-line" :title="t('common.noResults')" />
 
@@ -132,6 +146,7 @@ import BaseDialog from '@/components/ui/BaseDialog.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseEmptyState from '@/components/ui/BaseEmptyState.vue'
+import BaseDropdownItems from '@/components/ui/BaseDropdownItems.vue'
 import { t } from '@/runtime/i18n'
 import { useScreenSummary } from '@/composables/useScreenSummary'
 import { formatSubExpiry, isSubExpired } from '../logic'
@@ -142,9 +157,6 @@ const {
   selectedIndex,
   config,
   onExecute,
-  openEditModal,
-  refreshSub,
-  updatingSubId,
   showEditModal,
   isCreating,
   closeEditModal,
@@ -153,6 +165,13 @@ const {
   confirmRemoveFromModal,
   deletingSub,
   doRemoveSub,
+  updatingSubId,
+  panelOpen,
+  actionMenuItems,
+  menuIndex,
+  setPanelRef,
+  toggleOpen,
+  onMenuClick,
 } = useSubscriptions()
 
 /// 分组：置顶「添加订阅」动作行独立一组；其下订阅列表一组

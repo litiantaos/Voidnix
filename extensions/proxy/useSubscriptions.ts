@@ -1,4 +1,5 @@
 /// 订阅二级界面状态与动作（SubscriptionsView.vue 仅模板）。
+/// 更新/编辑经右键 / Cmd+Enter 动作面板（useActionPanel，与 ai-providers 同范式）。
 /// 节点列表不在此刷新：激活切换 / 激活订阅更新经 config 与 proxy-subscription-updated
 /// 事件回到 useProxyPanel，由主视图在重新激活时拉取（二级界面期间主视图已被 KeepAlive 停用）。
 
@@ -8,6 +9,8 @@ import { CMD } from '@/commands'
 import { useAppStore } from '@/stores/app'
 import { t } from '@/runtime/i18n'
 import { toErrorMessage } from '@/utils/format'
+import { useActionPanel } from '@/composables/useActionPanel'
+import type { PanelItem } from '@/components/ui/BaseDropdownItems.vue'
 import {
   type Subscription,
   config,
@@ -15,7 +18,7 @@ import {
   removeSubscription,
   updateSubscription,
 } from './config'
-import { fetchSubscription, nodesUpdatedMessage } from './subscriptions'
+import { activateSubscription, fetchSubscription, nodesUpdatedMessage } from './subscriptions'
 
 /// 二级界面列表行：顶部「添加订阅」动作行 + 订阅行（均可键盘选中回车）。
 /// id 供 BaseList 稳定 key（订阅行 sub.id，添加行固定 'add'）。
@@ -71,13 +74,12 @@ export function useSubscriptions() {
     else openEditModal(s)
   }
 
-  /// 切换激活订阅：写 config（持久化）+ 通知 Rust 更新 run_params 并热重载（含 idle 常驻）。
-  /// 节点列表由主视图的 activeSubscriptionId watch 置脏，回到主视图时整体重载。
+  /// 切换激活订阅（与菜单栏事件共用 subscriptions.ts::activateSubscription 的守卫与
+  /// 写 config/invoke 链路）：节点列表由主视图的 activeSubscriptionId watch 置脏，
+  /// 回到主视图时整体重载。
   async function setActiveSubscription(id: string) {
-    if (config.activeSubscriptionId === id) return
-    config.activeSubscriptionId = id
     try {
-      await invoke(CMD.proxySetActiveSubscription, { id })
+      await activateSubscription(id)
     } catch (e) {
       appStore.showStatus(toErrorMessage(e, t('proxy.switchSubscriptionFailed')), {
         duration: 4000,
@@ -155,8 +157,8 @@ export function useSubscriptions() {
     }
   }
 
-  /// 行内更新订阅：按现有 URL 重新拉取（Rust 拉取 + 保存 + 热重载一体）。单飞：
-  /// 任一更新中其余行更新按钮禁用。激活订阅更新后节点列表整体替换（主视图经
+  /// 动作面板「更新」项：按现有 URL 重新拉取（Rust 拉取 + 保存 + 热重载
+  /// 一体）。单飞：任一更新中菜单项禁用。激活订阅更新后节点列表整体替换（主视图经
   /// proxy-subscription-updated 事件置脏重载）；非激活订阅仅回填元数据。
   async function refreshSub(s: Subscription) {
     if (!s.url || updatingSubId.value) return
@@ -173,6 +175,63 @@ export function useSubscriptions() {
       updatingSubId.value = ''
     }
   }
+
+  // ── 右键 / Cmd+Enter 动作面板（更新 / 编辑，替代原行内按钮）──
+
+  /// 浮层根元素 ref：View 模板经 :ref="setPanelRef" 回填（string ref 不构成 script 使用，
+  /// vue-tsc 会判未读；函数 ref 同 ai-providers 的元素 ref 范式）
+  const panelRef = ref<HTMLElement>()
+  function setPanelRef(el: unknown) {
+    panelRef.value = (el as HTMLElement | null) ?? undefined
+  }
+  const actionTarget = ref<Subscription | null>(null)
+
+  /// 菜单项：更新（无 URL 或任一更新进行中禁用，单飞与原行内按钮同语义）+ 编辑
+  const actionMenuItems = computed<PanelItem[]>(() => {
+    const s = actionTarget.value
+    if (!s) return []
+    return [
+      {
+        type: 'item',
+        key: 'update',
+        label: t('proxy.updateSubscription'),
+        icon: 'i-ri-refresh-line',
+        disabled: !s.url || updatingSubId.value !== '',
+      },
+      {
+        type: 'item',
+        key: 'edit',
+        label: t('proxy.editSubscription'),
+        icon: 'i-ri-pencil-line',
+      },
+    ]
+  })
+
+  const {
+    open: panelOpen,
+    menuIndex,
+    close: closePanel,
+    toggleOpen,
+    onMenuClick,
+  } = useActionPanel({
+    panelRef,
+    getItems: () => actionMenuItems.value,
+    canOpen: () => {
+      if (showEditModal.value || deletingSub.value) return false
+      return items.value[selectedIndex.value]?.type === 'subscription'
+    },
+    beforeOpen: () => {
+      const row = items.value[selectedIndex.value]
+      actionTarget.value = row?.type === 'subscription' ? row.sub : null
+    },
+    onSelect: (key) => {
+      const s = actionTarget.value
+      closePanel()
+      if (!s) return
+      if (String(key) === 'update') void refreshSub(s)
+      else if (String(key) === 'edit') openEditModal(s)
+    },
+  })
 
   /// 编辑弹窗内删除 → 二次确认
   function confirmRemoveFromModal() {
@@ -230,5 +289,11 @@ export function useSubscriptions() {
     confirmRemoveFromModal,
     deletingSub,
     doRemoveSub,
+    panelOpen,
+    actionMenuItems,
+    menuIndex,
+    setPanelRef,
+    toggleOpen,
+    onMenuClick,
   }
 }

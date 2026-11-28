@@ -22,7 +22,8 @@ use tokio::task::JoinSet;
 use self::core::RunParams;
 use self::lifecycle::{
     controller_creds_opt, controller_endpoint, enable_active, ensure_monitor, invalidate_monitor,
-    reload_running_config, root_mihomo_running, start_core, stop_core, ProxyState,
+    reload_running_config, root_mihomo_running, start_core, stop_core, MenuStateSnapshot,
+    MenuSubscription, ProxyState,
 };
 use self::stream::{LogFrame, StreamRegistry, TrafficFrame};
 
@@ -280,13 +281,25 @@ pub async fn proxy_remove_subscription(
     id: String,
     new_active_sub_id: String,
 ) -> Result<(), String> {
+    // 记录切换前的激活订阅：仅当激活项真的变化时才通知前端重拉节点
+    let previous_active = state
+        .run_params
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|p| p.active_sub_id.clone()));
     subscription::remove(&app, &id)?;
     if let Ok(mut guard) = state.run_params.lock() {
         if let Some(p) = guard.as_mut() {
-            p.active_sub_id = new_active_sub_id;
+            p.active_sub_id = new_active_sub_id.clone();
         }
     }
     reload_running_config(&app, &state).await?;
+    // 前端据此在热重载完成后重拉节点：config watch 的立即加载与 reload 并发，
+    // GET 可能先于新配置生效返回旧节点（主视图激活时尤其明显）。删非激活订阅时
+    // 节点集合未变，不通知（避免回主视图时空重拉一次）。
+    if previous_active.as_deref() != Some(new_active_sub_id.as_str()) {
+        let _ = app.emit("proxy-active-subscription-changed", new_active_sub_id);
+    }
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
         menu::refresh_proxy_menu(&app2).await;
@@ -304,10 +317,13 @@ pub async fn proxy_set_active_subscription(
 ) -> Result<(), String> {
     if let Ok(mut guard) = state.run_params.lock() {
         if let Some(p) = guard.as_mut() {
-            p.active_sub_id = id;
+            p.active_sub_id = id.clone();
         }
     }
     reload_running_config(&app, &state).await?;
+    // 热重载完成后再通知前端重拉节点：config watch 的立即加载与 reload 并发，
+    // GET 可能先于新配置生效返回旧订阅节点
+    let _ = app.emit("proxy-active-subscription-changed", id);
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
         menu::refresh_proxy_menu(&app2).await;
@@ -323,6 +339,36 @@ pub async fn proxy_get_proxies(state: State<'_, ProxyState>) -> Result<Value, St
     };
     let base = format!("http://127.0.0.1:{port}");
     controller::get_proxies(&base, &secret).await
+}
+
+/// 同步菜单栏订阅快照（前端 config watch 调用）：订阅列表 + 激活 id 以 config 为单一
+/// 真相源，避免 Rust 直读 config.json 撞前端 300ms 落盘防抖（切换订阅后菜单读到旧值）。
+/// 订阅项由前端附 proxyCount，菜单据此过滤无节点的草稿订阅。
+#[tauri::command]
+pub fn proxy_sync_menu_state(
+    app: AppHandle,
+    state: State<'_, ProxyState>,
+    subscriptions: Vec<MenuSubscription>,
+    active_sub_id: String,
+) {
+    *crate::runtime::lock_or_recover(&state.menu_state) = Some(MenuStateSnapshot {
+        subscriptions,
+        active_sub_id,
+    });
+    crate::runtime::menubar::refresh(&app);
+}
+
+/// 节点传输层详情（协议/网络/插件等）：读订阅 YAML 逐节点提取，供节点行副标题。
+/// 订阅未拉取/解析失败返回空 map（副标题是增强信息，不构成错误）。
+/// 读文件 + 整份 YAML 解析放 spawn_blocking：大订阅解析可达数十 ms，不能占 async worker。
+#[tauri::command]
+pub async fn proxy_node_details(
+    app: AppHandle,
+    id: String,
+) -> Result<subscription::NodeDetailMap, String> {
+    tauri::async_runtime::spawn_blocking(move || subscription::node_details(&app, &id))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// PUT /proxies/{group} → 在 selector 分组选择节点。
@@ -537,7 +583,8 @@ impl Extension for ProxyExtension {
             enabled: AtomicBool::new(false),
             run_params: Mutex::new(None),
             tun_active: AtomicBool::new(false),
-            current_node: Mutex::new(None),
+            node_menu: Mutex::new(None),
+            menu_state: Mutex::new(None),
             monitor_gen: AtomicU64::new(0),
             monitor_spawned_gen: AtomicU64::new(u64::MAX), // 初始无 task：任意代都不等于「已 spawn」
             release_gen: AtomicU64::new(0),

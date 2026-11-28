@@ -144,7 +144,7 @@
           </template>
           <template #trailing>
             <BaseButton @click.stop="openSubscriptions">
-              {{ t('proxy.switchSubscription') }}
+              {{ t('proxy.manageSubscription') }}
             </BaseButton>
           </template>
         </BaseListItem>
@@ -165,12 +165,15 @@
           </template>
         </BaseListItem>
 
-        <!-- 节点项 -->
+        <!-- 节点项：副标题=协议 · 网络 · 插件 · tls/udp（订阅 YAML 提取，无详情省略） -->
         <BaseListItem
           v-else-if="item.type === 'node'"
           :title="item.node.name"
           :tone="item.node.selected ? 'accent' : undefined"
         >
+          <template v-if="item.node.subtitle" #subtitle>
+            <span truncate>{{ item.node.subtitle }}</span>
+          </template>
           <template #trailing>
             <span :class="delayColor(item.node.delay)" class="text-xs font-medium">
               {{ formatDelay(item.node.delay) || '\u00A0' }}

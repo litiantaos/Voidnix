@@ -167,6 +167,67 @@ describe('proxy View 实时流量面板与按钮主次', () => {
     expect(buttons.find((b) => b.text() === '已开启')!.classes()).toContain('ui-btn-primary')
   })
 
+  it('节点副标题：协议 · 网络 · 插件 · TLS/UDP（订阅 YAML 详情，无详情省略）', async () => {
+    mocks.invoke.mockImplementation((async (cmd: string) => {
+      if (cmd === 'is_proxy_enabled') return false
+      if (cmd === 'proxy_core_status')
+        return { downloaded: true, version: 'v1.19.7', downloading: false }
+      if (cmd === 'proxy_get_proxies')
+        return {
+          proxies: {
+            节点选择: { name: '节点选择', type: 'Selector', all: ['HK-1', 'US-1'], now: 'HK-1' },
+            'HK-1': { name: 'HK-1', type: 'Shadowsocks', history: [] },
+            'US-1': { name: 'US-1', type: 'Vmess', history: [] },
+          },
+        }
+      if (cmd === 'proxy_node_details')
+        return {
+          'HK-1': { type: 'ss', plugin: 'obfs' },
+          'US-1': { type: 'vmess', network: 'ws', tls: true, udp: true },
+        }
+      return undefined
+    }) as unknown as typeof invoke)
+    const wrapper = mountView()
+    await flush()
+    // 外部置位开启（isTauri=false 跳过模块预加载，onMounted 的 downloaded 门未过）：
+    // proxy-enabled 事件路径刷新节点列表与详情
+    mocks.listeners.get('proxy-enabled')?.({ payload: true })
+    await flush()
+
+    const rows = wrapper.findAll('[role="option"]')
+    const hk = rows.find((r) => r.text().includes('HK-1'))!
+    const us = rows.find((r) => r.text().includes('US-1'))!
+    expect(hk.text()).toContain('SS · OBFS')
+    expect(us.text()).toContain('VMESS · WS · TLS · UDP')
+    // 激活项 accent + 副标题不影响行尾延迟位
+    expect(hk.find('.text-accent').exists()).toBe(true)
+  })
+
+  it('菜单切换订阅完成事件：热重载后重拉节点列表与详情', async () => {
+    proxyEnabled = true
+    config.subscriptions = [
+      emptySub('a', '机场 A', 'https://a.example/sub', 3),
+      emptySub('b', '机场 B', 'https://b.example/sub', 2),
+    ]
+    config.activeSubscriptionId = 'b'
+    mountView()
+    await flush()
+    // 外部置位开启触发首次节点/详情加载
+    mocks.listeners.get('proxy-enabled')?.({ payload: true })
+    await flush()
+
+    const calls = (cmd: string) => mocks.invoke.mock.calls.filter(([c]) => c === cmd).length
+    const proxiesBefore = calls('proxy_get_proxies')
+    const detailsBefore = calls('proxy_node_details')
+
+    // Rust 热重载完成后的补拉信号（旧订阅 GET 与新配置 reload 的竞态由它纠正）
+    mocks.listeners.get('proxy-active-subscription-changed')?.({ payload: 'b' })
+    await flush()
+
+    expect(calls('proxy_get_proxies')).toBe(proxiesBefore + 1)
+    expect(calls('proxy_node_details')).toBe(detailsBefore + 1)
+  })
+
   it('最近使用副标题：当前订阅 + 连接状态', async () => {
     proxyEnabled = true
     config.subscriptions = [emptySub('a', '机场 A', 'https://a.example/sub', 42)]
@@ -205,9 +266,9 @@ describe('proxy View 实时流量面板与按钮主次', () => {
     const openSubview = vi.spyOn(appStore, 'openSubview')
     const search = vi.spyOn(appStore, 'setSearchQuery')
 
-    // 行尾「切换」按钮：显式入口
+    // 行尾「管理」按钮：显式入口
     const switchBtn = nav.find('button')
-    expect(switchBtn.text()).toBe('切换')
+    expect(switchBtn.text()).toBe('管理')
     await switchBtn.trigger('click')
     expect(openSubview).toHaveBeenCalledWith('subscriptions')
     expect(search).toHaveBeenCalledWith('')

@@ -1,9 +1,11 @@
 use crate::http;
 use crate::runtime::storage::ext_data_dir;
+use serde::Serialize;
 use serde_norway::{Mapping, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, SystemTime};
 use tauri::AppHandle;
 
 use super::controller::DELAY_TEST_URL;
@@ -168,6 +170,101 @@ pub fn remove(app: &AppHandle, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 节点传输层详情（订阅 YAML 逐节点提取，节点行副标题展示「协议 · 网络层」等信息）。
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct NodeDetail {
+    /// 协议（ss/vmess/trojan/vless/hysteria2/tuic/socks5/http…）
+    #[serde(rename = "type")]
+    pub protocol: String,
+    /// 传输网络（ws/grpc/h2；tcp 是各协议缺省，YAML 不写则 None）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
+    /// ss 传输插件（obfs/v2ray-plugin…）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tls: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub udp: Option<bool>,
+}
+
+pub type NodeDetailMap = HashMap<String, NodeDetail>;
+
+/// 节点详情单条缓存（mtime + 长度判定失效）：同一订阅在挂载 / 开启 / 激活等多条
+/// 事件路径会重复请求，订阅文件未变时避免重复读盘 + 整份 YAML 解析（大订阅数十 ms）。
+/// 只缓存最近一次请求的订阅——UI 只展示激活订阅，一条足够；切换后首次重读。
+struct DetailsCache {
+    id: String,
+    modified: Option<SystemTime>,
+    len: u64,
+    details: NodeDetailMap,
+}
+
+static DETAILS_CACHE: LazyLock<Mutex<Option<DetailsCache>>> = LazyLock::new(|| Mutex::new(None));
+
+/// 读订阅 YAML 提取 name → 传输层详情。文件缺失/解析失败返回空 map——副标题是增强
+/// 信息，不构成错误（未拉取过的订阅、格式转换前的中间态都走空态静默降级）。
+pub fn node_details(app: &AppHandle, id: &str) -> HashMap<String, NodeDetail> {
+    let Ok(path) = sub_yaml_path(app, id) else {
+        return HashMap::new();
+    };
+    let meta = std::fs::metadata(&path).ok();
+    let modified = meta.as_ref().and_then(|m| m.modified().ok());
+    let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    if let Ok(cache) = DETAILS_CACHE.lock() {
+        if let Some(c) = cache.as_ref() {
+            if c.id == id && c.modified == modified && c.len == len {
+                return c.details.clone();
+            }
+        }
+    }
+    let details = match std::fs::read_to_string(&path) {
+        Ok(text) => parse_node_details(&text),
+        Err(_) => HashMap::new(),
+    };
+    if let Ok(mut cache) = DETAILS_CACHE.lock() {
+        *cache = Some(DetailsCache {
+            id: id.to_string(),
+            modified,
+            len,
+            details: details.clone(),
+        });
+    }
+    details
+}
+
+/// 纯函数：解析订阅 YAML 文本的节点详情（便于单测）。name/type 缺失的条目跳过。
+pub fn parse_node_details(yaml_text: &str) -> HashMap<String, NodeDetail> {
+    let mut out = HashMap::new();
+    let Ok(val) = serde_norway::from_str::<Value>(yaml_text) else {
+        return out;
+    };
+    let Some(proxies) = val.get("proxies").and_then(|p| p.as_sequence()) else {
+        return out;
+    };
+    for p in proxies {
+        let name = p.get("name").and_then(|n| n.as_str());
+        let protocol = p.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        let (Some(name), false) = (name, protocol.is_empty()) else {
+            continue;
+        };
+        out.insert(
+            name.to_string(),
+            NodeDetail {
+                protocol: protocol.to_string(),
+                network: p
+                    .get("network")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                plugin: p.get("plugin").and_then(|v| v.as_str()).map(str::to_string),
+                tls: p.get("tls").and_then(|v| v.as_bool()),
+                udp: p.get("udp").and_then(|v| v.as_bool()),
+            },
+        );
+    }
+    out
+}
+
 fn s(v: &str) -> Value {
     Value::String(v.to_string())
 }
@@ -308,7 +405,7 @@ pub fn merge_yaml(texts: &[String], params: &RunParams) -> Result<String, String
     root.insert(s("geox-url"), Value::Mapping(geox));
 
     // 选择器持久化：节点选择写 cache.db。缺失时内核重启（kickstart 从 config.yaml 冷启）
-    // 会把主分组选择重置回默认节点——流量静默换出口，菜单栏状态行仍显示旧节点名。
+    // 会把主分组选择重置回默认节点——流量静默换出口，菜单栏节点子菜单仍显示旧节点名。
     let mut profile = Mapping::new();
     profile.insert(s("store-selected"), Value::Bool(true));
     root.insert(s("profile"), Value::Mapping(profile));
@@ -495,6 +592,76 @@ mod tests {
         assert!(!valid_sub_id("../evil"));
         assert!(!valid_sub_id("a/b"));
         assert!(!valid_sub_id("a\\b"));
+    }
+
+    #[test]
+    fn parse_node_details_extracts_transport_fields() {
+        let yaml = "\
+proxies:
+  - {name: A, type: vmess, server: a.com, network: ws, tls: true, udp: true}
+  - {name: B, type: ss, server: b.com, cipher: aes-128-gcm, plugin: obfs}
+  - {name: C, type: trojan, server: c.com, network: grpc}
+  - {name: D, type: hysteria2, server: d.com}
+  - {name: E}
+  - {server: e.com}
+proxy-groups:
+  - {name: G, type: select, proxies: [A]}
+";
+        let m = parse_node_details(yaml);
+        assert_eq!(
+            m.get("A"),
+            Some(&NodeDetail {
+                protocol: "vmess".into(),
+                network: Some("ws".into()),
+                plugin: None,
+                tls: Some(true),
+                udp: Some(true),
+            })
+        );
+        assert_eq!(
+            m.get("B"),
+            Some(&NodeDetail {
+                protocol: "ss".into(),
+                network: None,
+                plugin: Some("obfs".into()),
+                tls: None,
+                udp: None,
+            })
+        );
+        assert_eq!(m.get("C").unwrap().network.as_deref(), Some("grpc"));
+        // 纯协议节点（hysteria2 无 network）：仅协议段
+        let d = m.get("D").unwrap();
+        assert_eq!(d.protocol, "hysteria2");
+        assert_eq!(d.network, None);
+        // name/type 缺失的条目跳过
+        assert!(!m.contains_key("E"));
+        assert_eq!(m.len(), 4);
+        // selector 分组条目不属于 proxies，不产生详情
+        assert!(!m.contains_key("G"));
+    }
+
+    #[test]
+    fn node_detail_serialization_omits_absent_fields() {
+        // 前端 NodeDetail 声明为可选属性：None 字段必须省略而非序列化为 null
+        let d = NodeDetail {
+            protocol: "hysteria2".into(),
+            network: None,
+            plugin: None,
+            tls: None,
+            udp: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&d).unwrap(),
+            serde_json::json!({ "type": "hysteria2" })
+        );
+    }
+
+    #[test]
+    fn parse_node_details_tolerates_invalid_yaml() {
+        // 非法 YAML / 无 proxies 字段：空 map（副标题是增强信息，不构成错误）
+        assert!(parse_node_details("proxies: [unclosed").is_empty());
+        assert!(parse_node_details("mode: rule\n").is_empty());
+        assert!(parse_node_details("").is_empty());
     }
 
     #[test]

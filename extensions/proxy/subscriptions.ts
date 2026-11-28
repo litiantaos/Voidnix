@@ -32,6 +32,19 @@ export async function fetchSubscription(
   return { count: res.count, skipped: res.skipped }
 }
 
+/// 切换激活订阅（订阅二级界面与菜单栏事件共用）：仅切换到有节点的有效订阅——订阅行
+/// 对空订阅/草稿的回车语义是打开编辑，菜单栏同样不得绕过。写 config（单一真相源，
+/// useProxyPanel 的 watch 据此失效）后 invoke 让 Rust 更新 run_params 并热重载；失败向
+/// 上抛，由调用方按自身提示通道（视图状态栏 / 菜单栏 toast）反馈。
+export async function activateSubscription(id: string): Promise<void> {
+  const sub = config.subscriptions.find((s) => s.id === id)
+  // 老配置可能缺 proxyCount：undefined 不能走 `<= 0`（NaN 比较恒 false），显式正向判定
+  if (!sub || !(sub.proxyCount > 0)) return
+  if (config.activeSubscriptionId === id) return
+  config.activeSubscriptionId = id
+  await invoke(CMD.proxySetActiveSubscription, { id })
+}
+
 /// 更新成功文案：有跳过行时明示（通用格式里不支持的协议/垃圾行），否则常规节点数。
 export function nodesUpdatedMessage(res: { count: number; skipped: number }): string {
   return res.skipped > 0
