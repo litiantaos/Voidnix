@@ -14,6 +14,7 @@ import { isTauri } from '@/utils/tauri'
 import { buildOpenUrlResult, buildWebSearchResult, parseWebSearchQuery } from '@/utils/web-search'
 import { probeMem, trackResults } from '@/utils/mem-probe'
 import { parseUtcMs } from '@/utils/datetime'
+import { joinMeta } from '@/utils/format'
 import { isModalDialogOpen } from '@/utils/dom'
 
 interface SearchInputOptions {
@@ -285,7 +286,7 @@ export function useSearchInput(opts: SearchInputOptions) {
   function recentTitle(ext: Extension, subview: string | null): string {
     const name = resolveLocalized(ext.meta.name)
     const subName = subview ? resolveLocalized(ext.subviews?.[subview]?.title) : ''
-    return subName ? `${name} · ${subName}` : name
+    return subName ? joinMeta([name, subName]) : name
   }
 
   /** 最近使用行（平铺在默认列表顶部，无二级列表）：按屏（extId + subview）记录，

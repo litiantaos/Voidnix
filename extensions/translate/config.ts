@@ -1,4 +1,5 @@
 import { defineConfig, whenConfigReady } from '@/runtime/storage'
+import { joinMeta } from '@/utils/format'
 import {
   config as hubConfig,
   getProviderById,
@@ -193,7 +194,7 @@ export function resolveAiTargets(cfg: AiConfig): AiTranslateTarget[] {
       endpoint,
       apiKey,
       model,
-      label: keyLabel ? `${base} · ${keyLabel}` : base,
+      label: keyLabel ? joinMeta([base, keyLabel]) : base,
     })
   }
 

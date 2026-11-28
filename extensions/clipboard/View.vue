@@ -82,24 +82,18 @@
             </div>
           </template>
           <template #subtitle>
-            <div flex gap="1.5" items="center">
+            <BaseMeta>
               <span>{{ item.source_app }}</span>
-              <span text="muted">·</span>
               <span>{{ formatClipboardTime(item.created_at) }}</span>
-              <template v-if="item.file_size">
-                <span text="muted">·</span>
-                <span>{{ formatBytes(item.file_size) }}</span>
-              </template>
-              <template v-if="item.image_width && item.image_height">
-                <span text="muted">·</span>
-                <span>{{ item.image_width }}×{{ item.image_height }}</span>
-              </template>
-              <!-- 收藏标记：副标题末尾点分隔小星，色与尺寸随副标题文字继承 -->
-              <template v-if="item.is_favorite">
-                <span text="muted">·</span>
+              <span v-if="item.file_size">{{ formatBytes(item.file_size) }}</span>
+              <span v-if="item.image_width && item.image_height"
+                >{{ item.image_width }}×{{ item.image_height }}</span
+              >
+              <!-- 收藏标记作为末段值参与统一分隔（图标包一层值元素，分隔点落在值元素上） -->
+              <span v-if="item.is_favorite" flex items="center">
                 <i class="i-ri-star-line"></i>
-              </template>
-            </div>
+              </span>
+            </BaseMeta>
           </template>
         </BaseListItem>
       </template>
@@ -216,6 +210,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { CMD } from '@/commands'
 import BaseList from '@/components/ui/BaseList.vue'
 import BaseListItem from '@/components/ui/BaseListItem.vue'
+import BaseMeta from '@/components/ui/BaseMeta.vue'
 import BaseEmptyState from '@/components/ui/BaseEmptyState.vue'
 import BaseDropdownItems, { type PanelItem } from '@/components/ui/BaseDropdownItems.vue'
 import BaseDialog from '@/components/ui/BaseDialog.vue'

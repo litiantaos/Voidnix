@@ -24,7 +24,7 @@ import {
   latestDelay,
   nodeSubtitle,
 } from './logic'
-import { formatRate, toErrorMessage } from '@/utils/format'
+import { formatRate, joinMeta, toErrorMessage } from '@/utils/format'
 import type BaseSelect from '@/components/ui/BaseSelect.vue'
 
 export interface NodeItem {
@@ -162,7 +162,7 @@ export function useProxyPanel() {
     const parts = [t('proxy.subscriptionCount', { count: s.proxyCount })]
     const expiry = formatSubExpiry(s.expiresAt)
     if (expiry) parts.push(t('proxy.subscriptionExpires', { date: expiry }))
-    return parts.join(' · ')
+    return joinMeta(parts)
   })
   /// 节点列表待重载：二级界面切换激活订阅 / 激活订阅内容更新时置脏，本视图停用期间
   /// 不后台拉取，回到主视图的 onActivated 统一重载（避免隐藏视图渲染与请求抖动）。

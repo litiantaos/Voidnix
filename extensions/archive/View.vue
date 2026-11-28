@@ -159,6 +159,7 @@ import { CMD } from '@/commands'
 import { useAppStore, withSuppressBlur } from '@/stores/app'
 import { useScreenSummary } from '@/composables/useScreenSummary'
 import { hideWindow } from '@/utils/tauri'
+import { joinMeta } from '@/utils/format'
 import { t } from '@/runtime/i18n'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseDialog from '@/components/ui/BaseDialog.vue'
@@ -201,7 +202,7 @@ const summaryProvider = () => {
   }
   const i = info.value
   if (!i) return ''
-  return `${baseName(i.path)} · ${i.entries.length} ${t('archive.entries')}`
+  return joinMeta([baseName(i.path), `${i.entries.length} ${t('archive.entries')}`])
 }
 useScreenSummary(summaryProvider)
 
@@ -402,16 +403,19 @@ const entryItems = computed<SettingItemT[]>(() => [
 const sourceSubtitle = computed(() => {
   const names = inputs.value.map(baseName)
   if (names.length <= 1) return names[0] ?? ''
-  return `${names[0]} · ${t('archive.andMore', { n: names.length })}`
+  return joinMeta([names[0] ?? '', t('archive.andMore', { n: names.length })])
 })
 
 // ── 解压表单（压缩包 / 解压目录 / 加密包密码 / 查看文件） ──
 
 const extractItems = computed<SettingItemT[]>(() => {
   if (!info.value) return []
-  const meta = `${FORMAT_LABELS[info.value.format]} · ${info.value.entries.length} ${t('archive.entries')}${
-    info.value.totalSize ? ` · ${formatBytes(info.value.totalSize)}` : ''
-  }${info.value.truncated ? ` · ${t('archive.truncatedShort')}` : ''}`
+  const meta = joinMeta([
+    FORMAT_LABELS[info.value.format],
+    `${info.value.entries.length} ${t('archive.entries')}`,
+    info.value.totalSize ? formatBytes(info.value.totalSize) : '',
+    info.value.truncated ? t('archive.truncatedShort') : '',
+  ])
   const list: SettingItemT[] = [
     operationsItem.value,
     {
@@ -632,10 +636,13 @@ async function runCompress() {
     })
     if (seq !== jobSeq) return
     appStore.showStatus(
-      `${t('archive.compressDone', {
-        n: result.fileCount,
-        size: formatBytes(result.sizeBytes),
-      })}${result.skippedJunk ? ` · ${t('archive.junkSkipped', { n: result.skippedJunk })}` : ''}`,
+      joinMeta([
+        t('archive.compressDone', {
+          n: result.fileCount,
+          size: formatBytes(result.sizeBytes),
+        }),
+        result.skippedJunk ? t('archive.junkSkipped', { n: result.skippedJunk }) : '',
+      ]),
     )
     await finishJob(result.outputPath, seq)
   } catch (e) {
@@ -676,9 +683,10 @@ async function runExtract() {
     })
     if (seq !== jobSeq) return
     appStore.showStatus(
-      `${t('archive.extractDone', { n: result.fileCount })}${
-        result.skippedUnsafe ? ` · ${t('archive.skippedUnsafe', { n: result.skippedUnsafe })}` : ''
-      }`,
+      joinMeta([
+        t('archive.extractDone', { n: result.fileCount }),
+        result.skippedUnsafe ? t('archive.skippedUnsafe', { n: result.skippedUnsafe }) : '',
+      ]),
     )
     await finishJob(result.outputDir, seq)
   } catch (e) {

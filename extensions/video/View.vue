@@ -5,10 +5,10 @@
            标题对齐），右侧紧凑进度组（进度条 + 紧贴条尾的百分比 + 取消）。
            空闲标题 = 任务名、行尾主按钮（未就绪禁用）；回车执行主按钮动作（取消 / 开始） -->
       <template #title-operations>
-        <span flex items="center" gap="2" min-w="0">
+        <BaseMeta>
           <span shrink="0">{{ taskTitle }}</span>
-          <span v-if="taskSuffix" text="muted" truncate>· {{ taskSuffix }}</span>
-        </span>
+          <span v-if="taskSuffix" text="muted" truncate>{{ taskSuffix }}</span>
+        </BaseMeta>
       </template>
       <template #trailing-operations>
         <div v-if="st.busy || st.doneFlash" flex items="center" gap="3">
@@ -121,7 +121,9 @@ import { useScreenSummary } from '@/composables/useScreenSummary'
 import BaseSettingsList from '@/components/ui/BaseSettingsList.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseProgress from '@/components/ui/BaseProgress.vue'
+import BaseMeta from '@/components/ui/BaseMeta.vue'
 import { t } from '@/runtime/i18n'
+import { joinMeta } from '@/utils/format'
 import type { SettingItem } from '@/types/settings'
 import { config } from './config'
 import { pendingInputPaths } from './index'
@@ -219,7 +221,7 @@ const taskSuffix = computed(() => {
   const parts: string[] = []
   if (st.total > 1) parts.push(t('video.taskCounter', { i: st.index + 1, n: st.total }))
   if (st.percent <= 0) parts.push(t('video.taskPreparing'))
-  return parts.join(' · ')
+  return joinMeta(parts)
 })
 
 /** 0 = 尚未收到首个进度事件（ffmpeg 启动/探测期）：按不定进度呈现，不假装 0% */

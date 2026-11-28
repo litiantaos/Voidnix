@@ -8,6 +8,8 @@ import {
   toErrorMessage,
   providerLabelFromUrl,
   formatShortcutKeys,
+  joinMeta,
+  META_SEP,
 } from './format'
 
 describe('formatShortcutKeys', () => {
@@ -153,5 +155,19 @@ describe('providerLabelFromUrl', () => {
 
   it('单段域名取首段', () => {
     expect(providerLabelFromUrl('https://localhost/v1', 'AI')).toBe('LOCALHOST')
+  })
+})
+
+describe('joinMeta / META_SEP', () => {
+  it('非空片段以规范分隔符连接', () => {
+    expect(joinMeta(['1.2 MB', '12 项'])).toBe(`1.2 MB${META_SEP}12 项`)
+    expect(META_SEP).toBe(' · ')
+  })
+
+  it('过滤空值，不产生前导 / 连续点号', () => {
+    expect(joinMeta([null, '', '  ', 'a', undefined, false, 'b', ''])).toBe('a · b')
+    expect(joinMeta([' a ', ' b '])).toBe('a · b')
+    expect(joinMeta([])).toBe('')
+    expect(joinMeta([null, ''])).toBe('')
   })
 })

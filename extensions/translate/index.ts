@@ -5,7 +5,7 @@ import { makeToggleHandler } from '@/stores/app'
 import { invoke } from '@tauri-apps/api/core'
 import { CMD } from '@/commands'
 import { listen } from '@tauri-apps/api/event'
-import { toErrorMessage } from '@/utils/format'
+import { joinMeta, toErrorMessage } from '@/utils/format'
 import { generateRequestId } from '@/utils/id'
 import { cleanStreamResult, engineLabel } from './logic'
 import './locales'
@@ -142,7 +142,7 @@ export async function translateText(text: string) {
     } else if (config.type === 'ai') {
       const targets = resolveAiTargets(config)
       for (const t of targets) {
-        const engine = `${t.label} · ${t.model}`
+        const engine = joinMeta([t.label, t.model])
         const i = placeholder.length
         placeholder.push({
           source: text,

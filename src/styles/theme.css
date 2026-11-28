@@ -605,6 +605,22 @@ body {
   border: 1px solid transparent !important;
 }
 
+/* ── 多值元信息行（BaseMeta）──
+ * 值 = 直系子元素；片段之间统一生成「 · 」：字形、两侧间距与 joinMeta() 的字符串形态一致
+ * （NBSP 与空格同宽），颜色固定 muted、不随片段语义色变化。业务模板禁止手写点号或用 margin / gap 模拟间距。
+ * 用 NBSP 而非普通空格：生成内容位于每个值片段的行首，普通空格会被行首折白吞掉。
+ * 按钮 / 复制按钮等交互件不是值片段，放在行外。 */
+.meta-line {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  white-space: nowrap;
+}
+.meta-line > * + *::before {
+  content: '\00a0·\00a0';
+  color: var(--color-text-muted);
+}
+
 /* 禁用态：仅内容（文字+图标）降透明，容器边框/背景不动。
  * currentColor 取元素计算后的 color，按 variant 自适应（primary 白字 / ghost 主色字 / default 灰字）。
  * cursor-not-allowed 留在 uno ui-disabled shortcut（纯原子工具类）。 */

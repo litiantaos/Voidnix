@@ -74,9 +74,20 @@
 - 原子组件 `@/components/ui/`；BaseButton default = `ui-ctrl` + `soft-chip`（outline 与 default 同面），其余 variant 走 `.ui-btn-*` 面类（见分层）
 - `ui-field`：大输入；`BaseInput panel`：soft-surface 白边（非 field）
 - 图标井 `fill-mist`；仪表盘卡 `fill-ctrl`
+- `BaseListItem` 行：两行标题间距 `gap-1`（4px）；图标井按右侧两行标题栈定尺寸（42px = 标题 20 + 间距 4 + 副标题 16 + 上下各留 1px），单行行沿用同一井宽保持图标列一致
 - 搜索栏拆层 `search-bar` / `search-bar-surface` / `search-bar-content`
 - 动作面板：`dropdown-panel` + `fixed bottom-3 right-3`（toast 已迁原生 NSPanel 浮窗，不再走 web 层——详见 AGENTS.md「toast 提示」节）
 - `ActionMenuHint`：快捷键键帽，渲染于 BaseList 选中滑层（`.selection-hint`）内随焦点行平滑移动——运动由滑层 transform 承载，切换项零显隐（absolute、`right` 12px、flex 垂直居中，canvas 实底 + divider 细边，底部透明模糊遮罩 backdrop blur + mask 渐变、上下撑满行高、`pointer-events: none`）；显隐只表达「焦点行有无动作」的数据语义（actionHint 谓词），翻转时淡入淡出（无位移无缩放），opacity 落在 scrim/key 子元素自身（祖先 opacity 隔断 backdrop 采样致遮罩突现），退场完成后容器延迟交还 visibility，稳态未显示时整树跳过绘制；经 BaseList `actionHint` prop 供给（boolean / item 谓词），未传零渲染
+
+## 元信息行（多值副标题）
+
+列表行副标题 / 行内多值元信息的唯一规范形式是「值 + 统一圆点」：点号由统一机制生成（`BaseMeta` / `joinMeta`），业务不手写、不用外边距凑间距。
+
+- **富内容**（分段语义色 / 图标 / 可点击 / `title`）：用 `BaseMeta`（`@/components/ui/BaseMeta.vue`）。**直系子元素 = 值片段**，分隔点由 `.meta-line`（theme.css）在片段之间生成：`·`、muted、两侧各一个空格宽（与应用字体栈下字符串 `' · '` 等宽）。条件值用 `v-if` 省略，不会残留前导 / 连续点。按钮、复制入口等非值交互件放行外；图标作为值时包一层值元素（分隔点不能直接挂在图标标签上）。
+- **纯字符串**：用 `joinMeta([...])`（`@/utils/format`，自动过滤空段）或常量 `META_SEP`；与 `BaseMeta` 视觉完全一致，两种写法可混用。
+- **禁止**：手写 `·`、`mx` / `ml` 间距、`opacity-50` 点号、用 `gap` 模拟点号间距。行内纯文本流需要整行 `truncate` 时，分隔符用 `META_SEP` 文本节点（如 ai-providers 用量行）。
+- 截断由消费方按语义指定（`truncate` / `min-w-0`，如 homebrew 描述、proxy 失败标记），组件不猜末段；非值元素不得放进 `BaseMeta`。
+- 说明句 / 图示标签（如 AI 网关链路节点）/ 原生菜单 / Canvas 气泡不属于列表元信息，不套用本规范。
 
 ## 处理态（任务行）
 

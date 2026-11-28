@@ -122,3 +122,24 @@ export function providerLabelFromUrl(url: string, fallback: string): string {
     return fallback
   }
 }
+
+/**
+ * 多值元信息（列表副标题 / 行内 meta）的规范分隔符。
+ * 视觉与 `BaseMeta` 组件里 CSS 生成的圆点完全一致（同一字形 + 两侧空格宽度），
+ * 业务侧禁止再手写点号或自行用 margin 拼间距。
+ */
+export const META_SEP = ' · '
+
+/**
+ * 拼接多值元信息字符串：自动过滤空段，避免前导点 / 连续点。
+ *
+ * - 纯字符串副标题：`joinMeta([formatBytes(n), t('x.entries')])`
+ * - 需分段着色 / 图标 / 点击等富内容时改用 `BaseMeta`，值作为直系子元素传入，
+ *   分隔点由组件样式生成（同样等价于本函数的 `META_SEP`）。
+ */
+export function joinMeta(parts: readonly (string | null | undefined | false)[]): string {
+  return parts
+    .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+    .map((p) => p.trim())
+    .join(META_SEP)
+}

@@ -33,27 +33,22 @@
       </template>
 
       <template #item="{ item }">
-        <!-- 不用 BaseListItem trailing：hasTrailing 对异步 slot 不刷新，曲线永远不挂载 -->
-        <div flex p="3" gap="3" select="none" items="center" text="primary">
-          <div flex="~ col 1" min-w="0" justify="center">
-            <div text="sm" font="medium" class="truncate">{{ itemTitle(item) }}</div>
-            <div text="xs" class="truncate">
+        <BaseListItem :title="itemTitle(item)">
+          <template #subtitle>
+            <!-- 行内文本流（保留整行 truncate）：分隔符取规范 META_SEP，lead 段用空格紧贴成组 -->
+            <div flex-1 min-w-0 truncate text="xs">
               <template v-for="(seg, i) in usageSegments(item)" :key="i">
-                <span v-if="i > 0" :class="{ 'opacity-50': !seg.lead }">{{
-                  seg.lead ? ' ' : ' · '
+                <span v-if="i > 0" :class="{ 'text-muted': !seg.lead }">{{
+                  seg.lead ? ' ' : META_SEP
                 }}</span>
                 <span :style="{ color: TONE_COLOR[seg.tone] }">{{ seg.text }}</span>
               </template>
             </div>
-          </div>
-          <SparkLine
-            v-if="sparkSeries(item).length > 1"
-            :data="sparkSeries(item)"
-            :max="sparkMax"
-            :width="64"
-            :height="28"
-          />
-        </div>
+          </template>
+          <template v-if="sparkSeries(item).length > 1" #trailing>
+            <SparkLine :data="sparkSeries(item)" :max="sparkMax" :width="64" :height="28" />
+          </template>
+        </BaseListItem>
       </template>
     </BaseList>
 
@@ -265,7 +260,7 @@ import {
   getProviderById,
   providerDisplayName,
 } from '@/runtime/ai-providers'
-import { providerLabelFromUrl, toErrorMessage } from '@/utils/format'
+import { META_SEP, joinMeta, providerLabelFromUrl, toErrorMessage } from '@/utils/format'
 import {
   maskKey,
   normalizeZhipuMonitor,
@@ -278,6 +273,7 @@ import {
 } from './logic'
 import { createProviderTick } from './bridge'
 import BaseList from '@/components/ui/BaseList.vue'
+import BaseListItem from '@/components/ui/BaseListItem.vue'
 import BaseSetupState from '@/components/ui/BaseSetupState.vue'
 import BaseDialog from '@/components/ui/BaseDialog.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
@@ -355,7 +351,7 @@ function itemTitle(row: KeyRow): string {
   const m = monitorOf(row)
   // 智谱档位进副标题（MAX · 5h…）；DeepSeek 余额不足仍挂标题
   if (m?.kind === 'deepseek' && !m.error && !m.isAvailable) {
-    return `${label} · ${t('ai-providers.insufficientBalance')}`
+    return joinMeta([label, t('ai-providers.insufficientBalance')])
   }
   return label
 }

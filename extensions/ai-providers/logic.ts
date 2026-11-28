@@ -1,4 +1,5 @@
 import { t } from '@/runtime/i18n'
+import { META_SEP } from '@/utils/format'
 
 /** 副标题用：首尾保留、中间省略。 */
 export function maskKey(key: string): string {
@@ -86,7 +87,7 @@ function joinSegments(segs: UsageSegment[]): string {
   for (let i = 0; i < segs.length; i++) {
     const seg = segs[i]!
     if (i === 0) s += seg.text
-    else s += seg.lead ? ` ${seg.text}` : ` · ${seg.text}`
+    else s += seg.lead ? ` ${seg.text}` : `${META_SEP}${seg.text}`
   }
   return s
 }

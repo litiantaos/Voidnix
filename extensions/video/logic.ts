@@ -1,6 +1,6 @@
 /** 视频扩展纯逻辑：格式白名单、路径展示、元数据行。 */
 
-import { formatBytes as formatBytesShared } from '@/utils/format'
+import { formatBytes as formatBytesShared, joinMeta } from '@/utils/format'
 
 export type VideoMode = 'compress' | 'convert' | 'extract-audio'
 export type Quality = 'high' | 'balanced' | 'small'
@@ -68,7 +68,7 @@ export function formatMetaLine(meta: {
   parts.push(formatDuration(meta.durationSecs))
   if (meta.videoCodec) parts.push(meta.videoCodec)
   parts.push(formatBytes(meta.sizeBytes))
-  return parts.join(' · ')
+  return joinMeta(parts)
 }
 
 /** 多文件汇总副标题：总时长 · 总大小（按已探测项累计；全未探测返回空串）。 */
@@ -77,7 +77,7 @@ export function summarizeMetas(metas: (VideoMeta | null)[]): string {
   if (known.length === 0) return ''
   const totalSecs = known.reduce((s, m) => s + m.durationSecs, 0)
   const totalBytes = known.reduce((s, m) => s + m.sizeBytes, 0)
-  return `${formatDuration(totalSecs)} · ${formatBytes(totalBytes)}`
+  return joinMeta([formatDuration(totalSecs), formatBytes(totalBytes)])
 }
 
 // ─── IPC 边界类型（与 Rust 端 serde 序列化对应）──

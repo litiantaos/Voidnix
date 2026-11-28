@@ -4,6 +4,7 @@ import { copyAndHide } from '@/stores/app'
 import { invoke } from '@tauri-apps/api/core'
 import { CMD } from '@/commands'
 import { t } from '@/runtime/i18n'
+import { joinMeta } from '@/utils/format'
 import {
   CURRENCIES,
   parseCurrencyInput,
@@ -112,11 +113,11 @@ export default defineExtension({
         const converted = convertCurrency(amount, fromCurrency, toCurrency, rates)
         const cnName = CURRENCY_CODE_TO_NAME[toCurrency]
         // 仅在结果被量词格式化时（≥1万）附加，未格式化时与 title 重复不显示
-        const suffix = Math.abs(converted) >= 1e4 ? ` · ${formatWithChineseUnit(converted)}` : ''
+        const suffix = Math.abs(converted) >= 1e4 ? formatWithChineseUnit(converted) : ''
         results.push({
           id: `currency-${toCurrency}`,
           title: converted.toFixed(2),
-          description: `${cnName ? cnName + ' ' : ''}${toCurrency}${suffix}`,
+          description: joinMeta([`${cnName ? cnName + ' ' : ''}${toCurrency}`, suffix]),
           icon: 'i-ri-exchange-cny-line',
           boost: DYNAMIC_BOOST,
           data: { kind: 'extension', value: converted.toFixed(2) },

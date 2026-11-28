@@ -69,12 +69,14 @@
               {{ isDownloading ? t('proxy.downloadingCore') : t('proxy.coreRequired') }}
             </template>
             <template v-else>
-              <span truncate>{{ t('proxy.coreVersion', { version: coreStatus.version }) }}</span>
-              <span v-if="coreError" text="danger" shrink="0" ml="2">{{ coreError }}</span>
-              <span v-else-if="updateInfo?.hasUpdate" text="success" shrink="0" ml="2">{{
-                t('proxy.newCoreAvailable', { version: updateInfo.latest }) +
-                (isEnabled ? t('proxy.disableToUpdate') : t('proxy.clickToDownload'))
-              }}</span>
+              <BaseMeta>
+                <span truncate>{{ t('proxy.coreVersion', { version: coreStatus.version }) }}</span>
+                <span v-if="coreError" text="danger" shrink="0">{{ coreError }}</span>
+                <span v-else-if="updateInfo?.hasUpdate" text="success" shrink="0">{{
+                  t('proxy.newCoreAvailable', { version: updateInfo.latest }) +
+                  (isEnabled ? t('proxy.disableToUpdate') : t('proxy.clickToDownload'))
+                }}</span>
+              </BaseMeta>
             </template>
           </template>
           <template #trailing>
@@ -128,19 +130,18 @@
              完整列表、添加、编辑、更新、激活切换均在 subscriptions 子视图 -->
         <BaseListItem v-else-if="item.type === 'subscriptions'" :title="activeSubscriptionTitle">
           <template v-if="activeSubscription" #subtitle>
-            <span truncate>{{ activeSubscriptionSubtitle }}</span>
-            <!-- 自动更新失败标记（Rust 拉取失败的持久化原因，悬停可见） -->
-            <template v-if="activeSubscription.lastError">
-              <span text="muted" shrink="0" ml="3">·</span>
+            <BaseMeta>
+              <span truncate>{{ activeSubscriptionSubtitle }}</span>
+              <!-- 自动更新失败标记（Rust 拉取失败的持久化原因，悬停可见） -->
               <span
+                v-if="activeSubscription.lastError"
                 text="danger"
                 shrink="0"
-                ml="2"
                 whitespace="nowrap"
                 :title="activeSubscription.lastError"
                 >{{ t('proxy.autoUpdateFailed') }}</span
               >
-            </template>
+            </BaseMeta>
           </template>
           <template #trailing>
             <BaseButton @click.stop="openSubscriptions">
@@ -188,11 +189,13 @@
 <script setup lang="ts">
 import BaseList from '@/components/ui/BaseList.vue'
 import BaseListItem from '@/components/ui/BaseListItem.vue'
+import BaseMeta from '@/components/ui/BaseMeta.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
 import { useProxyPanel } from './useProxyPanel'
 import TrafficSparkline from './TrafficSparkline.vue'
 import { t } from '@/runtime/i18n'
+import { joinMeta } from '@/utils/format'
 import { useScreenSummary } from '@/composables/useScreenSummary'
 
 // 不解构 template ref：解构后 vue-tsc 不识别 ref="" 为使用；整对象绑定模板也更稳
@@ -246,7 +249,7 @@ const summaryProvider = () => {
   if (!sub || (!sub.name && !sub.url)) return ''
   const name = activeSubscriptionTitle.value
   return statusLoaded.value
-    ? `${name} · ${isEnabled.value ? t('common.enabled') : t('common.disabled')}`
+    ? joinMeta([name, isEnabled.value ? t('common.enabled') : t('common.disabled')])
     : name
 }
 useScreenSummary(summaryProvider)

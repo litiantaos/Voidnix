@@ -2,7 +2,7 @@ import { computed } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { defineConfig } from '@/runtime/storage'
 import { generateRequestId } from '@/utils/id'
-import { providerLabelFromUrl } from '@/utils/format'
+import { joinMeta, providerLabelFromUrl } from '@/utils/format'
 import { isTauri } from '@/utils/tauri'
 import { CMD } from '@/commands'
 
@@ -318,7 +318,7 @@ export function selectionDisplayLabel(
   if (!p || (p.keys?.length ?? 0) <= 1) return m
   const slot = keyId ? p.keys.find((k) => k.id === keyId) : undefined
   const tag = (slot?.label || '').trim() || (keyId ? 'Key' : '')
-  return tag ? `${m} · ${tag}` : m
+  return tag ? joinMeta([m, tag]) : m
 }
 
 /** 是否存在任一提供商配置了多把 Key（UI 文案分支）。 */

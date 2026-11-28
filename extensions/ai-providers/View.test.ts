@@ -128,6 +128,15 @@ describe('ai-providers View 每次进入拉最新', () => {
     expect(wrapper.text()).toContain('5h 61%')
   })
 
+  it('行尾 SparkLine 经 BaseListItem trailing 渲染，副标题用规范分隔符', async () => {
+    const { wrapper } = mountHost()
+    await flushPromises()
+
+    const row = wrapper.find('[role="option"]')
+    expect(row.find('svg').exists()).toBe(true)
+    expect(row.text()).toContain('sk-zhi…-key · MAX')
+  })
+
   it('窗口唤起获焦（视图保持激活）补刷拉最新；失活期获焦跳过', async () => {
     const { wrapper, leave } = mountHost()
     await flushPromises()

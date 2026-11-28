@@ -21,38 +21,32 @@
           :tone="item.sub.id === config.activeSubscriptionId ? 'accent' : undefined"
         >
           <template #subtitle>
-            <template v-if="item.sub.proxyCount">
-              <span truncate>{{
+            <BaseMeta>
+              <span v-if="item.sub.proxyCount" truncate>{{
                 t('proxy.subscriptionCount', { count: item.sub.proxyCount })
               }}</span>
+              <span v-else truncate>{{ item.sub.url || t('proxy.notConfigured') }}</span>
               <!-- 到期时间取自订阅响应头 subscription-userinfo；未提供则省略，过期标 danger -->
-              <template v-if="formatSubExpiry(item.sub.expiresAt)">
-                <span text="muted" shrink="0" ml="3">·</span>
-                <span
-                  :text="isSubExpired(item.sub.expiresAt) ? 'danger' : 'muted'"
-                  shrink="0"
-                  ml="2"
-                  whitespace="nowrap"
-                  >{{
-                    t('proxy.subscriptionExpires', { date: formatSubExpiry(item.sub.expiresAt) })
-                  }}</span
-                >
-              </template>
-            </template>
-            <span v-else truncate>{{ item.sub.url || t('proxy.notConfigured') }}</span>
-            <!-- 自动更新失败标记（Rust 拉取失败的持久化原因，悬停可见）：后台静默路径
-                 曾只进 console，用户无从发现订阅已陈旧；成功拉取即清除 -->
-            <template v-if="item.sub.lastError">
-              <span text="muted" shrink="0" ml="3">·</span>
               <span
+                v-if="item.sub.proxyCount && formatSubExpiry(item.sub.expiresAt)"
+                :text="isSubExpired(item.sub.expiresAt) ? 'danger' : 'muted'"
+                shrink="0"
+                whitespace="nowrap"
+                >{{
+                  t('proxy.subscriptionExpires', { date: formatSubExpiry(item.sub.expiresAt) })
+                }}</span
+              >
+              <!-- 自动更新失败标记（Rust 拉取失败的持久化原因，悬停可见）：后台静默路径
+                   曾只进 console，用户无从发现订阅已陈旧；成功拉取即清除 -->
+              <span
+                v-if="item.sub.lastError"
                 text="danger"
                 shrink="0"
-                ml="2"
                 whitespace="nowrap"
                 :title="item.sub.lastError"
                 >{{ t('proxy.autoUpdateFailed') }}</span
               >
-            </template>
+            </BaseMeta>
           </template>
           <!-- 更新动作在面板触发后即关面板：行尾 spinner 承载进行中反馈（原行内按钮） -->
           <template #trailing>
@@ -142,12 +136,14 @@
 <script setup lang="ts">
 import BaseList from '@/components/ui/BaseList.vue'
 import BaseListItem from '@/components/ui/BaseListItem.vue'
+import BaseMeta from '@/components/ui/BaseMeta.vue'
 import BaseDialog from '@/components/ui/BaseDialog.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseEmptyState from '@/components/ui/BaseEmptyState.vue'
 import BaseDropdownItems from '@/components/ui/BaseDropdownItems.vue'
 import { t } from '@/runtime/i18n'
+import { joinMeta } from '@/utils/format'
 import { useScreenSummary } from '@/composables/useScreenSummary'
 import { formatSubExpiry, isSubExpired } from '../logic'
 import { useSubscriptions, type SubscriptionRow } from '../useSubscriptions'
@@ -182,7 +178,7 @@ const groupField = (item: SubscriptionRow) =>
 const summaryProvider = () => {
   const count = t('proxy.subscriptionTotal', { count: config.subscriptions.length })
   const active = config.subscriptions.find((s) => s.id === config.activeSubscriptionId)
-  return active?.name ? `${count} · ${active.name}` : count
+  return active?.name ? joinMeta([count, active.name]) : count
 }
 useScreenSummary(summaryProvider)
 </script>

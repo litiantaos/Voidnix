@@ -22,19 +22,16 @@
             title="Homebrew"
           >
             <template #subtitle>
-              <span v-if="status.version" text="muted" font="mono" shrink="0"
-                >v{{ status.version }}</span
-              >
-              <span text="muted" mx="1">·</span>
-              <span text="secondary">{{ formulaCount }} formula</span>
-              <span text="muted" mx="1">·</span>
-              <span text="secondary">{{ caskCount }} cask</span>
-              <template v-if="outdatedCount > 0">
-                <span text="muted" mx="1">·</span>
-                <span text="warning font-medium">{{
+              <BaseMeta>
+                <span v-if="status.version" text="muted" font="mono" shrink="0"
+                  >v{{ status.version }}</span
+                >
+                <span text="secondary" shrink="0">{{ formulaCount }} formula</span>
+                <span text="secondary" shrink="0">{{ caskCount }} cask</span>
+                <span v-if="outdatedCount > 0" text="warning" font="medium" shrink="0">{{
                   t('homebrew.updates', { count: outdatedCount })
                 }}</span>
-              </template>
+              </BaseMeta>
             </template>
             <!-- 运行中：按钮位滚动显示进度详情（步骤名 / 升级步骤的包名+计数；后台元数据刷新
                  同位显示「刷新列表」），文案切换走纵向滚动 + 宽度渐变（宽度盒锁旧量新） -->
@@ -102,18 +99,19 @@
           <!-- 包行 -->
           <BaseListItem v-else :title="item.name">
             <template #subtitle>
-              <span
-                text="xs"
-                font="mono"
-                shrink="0"
-                :class="item.outdated ? 'text-warning' : 'text-muted'"
-              >
-                {{ item.version }}<span v-if="item.outdated"> -> {{ item.new_version }}</span>
-              </span>
-              <span v-if="item.desc" text="muted" mx="1">·</span>
-              <span v-if="item.desc" text="xs muted" class="flex-1 min-w-0 truncate">{{
-                item.desc
-              }}</span>
+              <BaseMeta class="flex-1 min-w-0">
+                <span
+                  text="xs"
+                  font="mono"
+                  shrink="0"
+                  :class="item.outdated ? 'text-warning' : 'text-muted'"
+                >
+                  {{ item.version }}<span v-if="item.outdated"> -> {{ item.new_version }}</span>
+                </span>
+                <span v-if="item.desc" text="xs muted" class="flex-1 min-w-0 truncate">{{
+                  item.desc
+                }}</span>
+              </BaseMeta>
             </template>
           </BaseListItem>
         </template>
@@ -138,6 +136,7 @@ import { useAppStore } from '@/stores/app'
 import { t } from '@/runtime/i18n'
 import BaseList from '@/components/ui/BaseList.vue'
 import BaseListItem from '@/components/ui/BaseListItem.vue'
+import BaseMeta from '@/components/ui/BaseMeta.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseEmptyState from '@/components/ui/BaseEmptyState.vue'
 

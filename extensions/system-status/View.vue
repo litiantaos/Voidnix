@@ -10,46 +10,42 @@
 
     <template v-else-if="staticInfo && snapshot">
       <!-- 顶部设备概览 -->
-      <section p="3" class="soft-card" flex flex-wrap gap="1.5" items="center">
+      <section p="3" class="soft-card" flex gap="1.5" items="center">
         <span flex shrink="0" gap="2" items="center" mr="2">
           <i class="i-ri-computer-line text-xs text-secondary" />
           <span text="xs secondary" font="medium">{{ t('systemStatus.device') }}</span>
         </span>
-        <span
-          text="xs secondary"
-          font="medium"
-          truncate
-          class="cursor-pointer hover:text-primary"
-          :title="t('systemStatus.clickToCopy')"
-          @click="copyField(resolveModel(staticInfo.model), t('systemStatus.copiedModel'))"
-        >
-          {{ resolveModel(staticInfo.model) }}
-        </span>
-        <span text="muted">·</span>
-        <span text="xs muted" shrink="0">
-          {{ staticInfo.os_name }} {{ staticInfo.os_version }}
-        </span>
-        <span text="muted">·</span>
-        <span
-          text="xs muted"
-          shrink="0"
-          class="cursor-pointer hover:text-primary"
-          :title="t('systemStatus.clickToCopy')"
-          @click="copyField(staticInfo.hostname, t('systemStatus.copiedHostname'))"
-        >
-          {{ staticInfo.hostname }}
-        </span>
-        <span text="muted">·</span>
-        <span text="xs muted" shrink="0">{{
-          t('systemStatus.uptime', { time: formatUptime(snapshot.uptime) })
-        }}</span>
-        <span text="muted">·</span>
-        <span text="xs" shrink="0" tabular-nums :class="loadColor(loadPct)">
-          {{ t('systemStatus.load', { pct: loadPct.toFixed(0) }) }}
-        </span>
-        <template v-if="snapshot.thermal !== 'nominal'">
-          <span text="muted">·</span>
+        <BaseMeta>
           <span
+            text="xs secondary"
+            font="medium"
+            truncate
+            class="cursor-pointer hover:text-primary"
+            :title="t('systemStatus.clickToCopy')"
+            @click="copyField(resolveModel(staticInfo.model), t('systemStatus.copiedModel'))"
+          >
+            {{ resolveModel(staticInfo.model) }}
+          </span>
+          <span text="xs muted" shrink="0">
+            {{ staticInfo.os_name }} {{ staticInfo.os_version }}
+          </span>
+          <span
+            text="xs muted"
+            truncate
+            class="cursor-pointer hover:text-primary"
+            :title="t('systemStatus.clickToCopy')"
+            @click="copyField(staticInfo.hostname, t('systemStatus.copiedHostname'))"
+          >
+            {{ staticInfo.hostname }}
+          </span>
+          <span text="xs muted" shrink="0">{{
+            t('systemStatus.uptime', { time: formatUptime(snapshot.uptime) })
+          }}</span>
+          <span text="xs" shrink="0" tabular-nums :class="loadColor(loadPct)">
+            {{ t('systemStatus.load', { pct: loadPct.toFixed(0) }) }}
+          </span>
+          <span
+            v-if="snapshot.thermal !== 'nominal'"
             text="xs"
             shrink="0"
             :class="thermalClass(snapshot.thermal)"
@@ -57,11 +53,10 @@
           >
             {{ thermalText(snapshot.thermal) }}
           </span>
-        </template>
-        <template v-if="snapshot.low_power_mode">
-          <span text="muted">·</span>
-          <span text="xs warning" shrink="0">{{ t('systemStatus.lowPowerMode') }}</span>
-        </template>
+          <span v-if="snapshot.low_power_mode" text="xs warning" shrink="0">{{
+            t('systemStatus.lowPowerMode')
+          }}</span>
+        </BaseMeta>
       </section>
 
       <!-- 第 1 行：CPU + Memory -->
@@ -107,11 +102,13 @@
               />
             </div>
           </div>
-          <div text="xs muted" truncate tabular-nums>
-            <span v-if="staticInfo.cpu_model">{{ staticInfo.cpu_model }} · </span
-            >{{ t('systemStatus.cpuCores', { cores: staticInfo.cpu_cores })
-            }}<span v-if="gpuLabel"> · {{ gpuLabel }}</span>
-          </div>
+          <BaseMeta text="xs muted" tabular-nums>
+            <span v-if="staticInfo.cpu_model" truncate>{{ staticInfo.cpu_model }}</span>
+            <span shrink="0">{{
+              t('systemStatus.cpuCores', { cores: staticInfo.cpu_cores })
+            }}</span>
+            <span v-if="gpuLabel" shrink="0">{{ gpuLabel }}</span>
+          </BaseMeta>
         </section>
 
         <!-- Memory -->
@@ -165,11 +162,15 @@
           </div>
           <div v-for="d in snapshot.disks_usage" :key="d.mount_point" mb="1.5" mt="2" last:mb="0">
             <div mb="1" flex items="baseline" justify="between">
-              <span text="xs secondary" font="medium" truncate min-w="0">
-                {{ d.name || d.mount_point }}
-                <span v-if="d.kind && d.kind !== 'Unknown'" text="muted"> · {{ d.kind }}</span>
-                <span v-if="d.removable" text="muted"> · {{ t('systemStatus.external') }}</span>
-              </span>
+              <BaseMeta text="xs secondary" font="medium" class="flex-1 min-w-0">
+                <span truncate>{{ d.name || d.mount_point }}</span>
+                <span v-if="d.kind && d.kind !== 'Unknown'" text="muted" shrink="0">{{
+                  d.kind
+                }}</span>
+                <span v-if="d.removable" text="muted" shrink="0">{{
+                  t('systemStatus.external')
+                }}</span>
+              </BaseMeta>
               <span text="xs muted" ml="2" shrink="0" tabular-nums>
                 {{ formatBytes(d.used) }} / {{ formatBytes(d.total) }}
               </span>
@@ -252,9 +253,10 @@
             <div flex-1 min-w="0">
               <div mb="0.5" flex items="baseline" justify="between">
                 <span text="xs secondary" font="medium" truncate>{{ p.name }}</span>
-                <span text="xs muted" ml="2" shrink="0" tabular-nums>
-                  {{ p.cpu.toFixed(1) }}% · {{ formatBytes(p.memory) }}
-                </span>
+                <BaseMeta text="xs muted" ml="2" shrink="0" tabular-nums>
+                  <span>{{ p.cpu.toFixed(1) }}%</span>
+                  <span>{{ formatBytes(p.memory) }}</span>
+                </BaseMeta>
               </div>
               <BaseProgress size="sm" :value="clamp(p.cpu)" :tone="usageTone(p.cpu)" />
             </div>
@@ -337,6 +339,7 @@ import { writeText } from '@/utils/clipboard'
 import { formatBytes, formatRate } from '@/utils/format'
 import { t } from '@/runtime/i18n'
 import BaseEmptyState from '@/components/ui/BaseEmptyState.vue'
+import BaseMeta from '@/components/ui/BaseMeta.vue'
 import BaseProgress from '@/components/ui/BaseProgress.vue'
 
 interface DiskStatic {

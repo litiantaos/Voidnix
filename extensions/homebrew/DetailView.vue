@@ -14,13 +14,14 @@
       <template #item="{ item }">
         <BaseListItem :title="item.title" :icon="item.icon">
           <template v-if="item.subtitle || item.subDesc" #subtitle>
-            <span v-if="item.subtitle" text="xs muted" font="mono" shrink="0">{{
-              item.subtitle
-            }}</span>
-            <span v-if="item.subtitle && item.subDesc" text="muted" mx="1">·</span>
-            <span v-if="item.subDesc" text="xs muted" class="flex-1 min-w-0 truncate">{{
-              item.subDesc
-            }}</span>
+            <BaseMeta class="flex-1 min-w-0">
+              <span v-if="item.subtitle" text="xs muted" font="mono" shrink="0">{{
+                item.subtitle
+              }}</span>
+              <span v-if="item.subDesc" text="xs muted" class="flex-1 min-w-0 truncate">{{
+                item.subDesc
+              }}</span>
+            </BaseMeta>
           </template>
           <template v-if="item.id === 'self'" #trailing>
             <BaseButton
@@ -50,6 +51,7 @@ import { useAppStore } from '@/stores/app'
 import { t } from '@/runtime/i18n'
 import BaseList from '@/components/ui/BaseList.vue'
 import BaseListItem from '@/components/ui/BaseListItem.vue'
+import BaseMeta from '@/components/ui/BaseMeta.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseEmptyState from '@/components/ui/BaseEmptyState.vue'
 

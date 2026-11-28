@@ -352,7 +352,7 @@ import BaseEmptyState from '@/components/ui/BaseEmptyState.vue'
 import BaseProgress from '@/components/ui/BaseProgress.vue'
 import { CMD } from '@/commands'
 import { showToast } from '@/composables/useToast'
-import { formatBytes } from '@/utils/format'
+import { formatBytes, joinMeta } from '@/utils/format'
 import { t } from '@/runtime/i18n'
 import {
   SPEED_PRESETS,
@@ -566,7 +566,11 @@ function sourceMetaText(clip: LoadedClip): string {
   const meta = clip.meta
   const fps = meta.fpsNum / meta.fpsDen
   const fpsText = Number.isInteger(fps) ? `${fps}fps` : `${fps.toFixed(2)}fps`
-  return `${meta.displayWidth}×${meta.displayHeight} · ${fpsText} · ${formatBytes(meta.sizeBytes, { compact: true })}`
+  return joinMeta([
+    `${meta.displayWidth}×${meta.displayHeight}`,
+    fpsText,
+    formatBytes(meta.sizeBytes, { compact: true }),
+  ])
 }
 
 // ---------------------------------------------------------------------------

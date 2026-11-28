@@ -107,10 +107,10 @@
            标题对齐），右侧不定进度条（图片链路无分母）；空闲标题 = 任务名，未就绪时主按钮禁用；
            完成闪 600ms 后换结果操作按钮（复制 / 保存） -->
       <template #title-operations>
-        <span flex items="center" gap="2" min-w="0">
+        <BaseMeta>
           <span shrink="0">{{ taskTitle }}</span>
-          <span v-if="taskSuffix" text="muted" truncate>· {{ taskSuffix }}</span>
-        </span>
+          <span v-if="taskSuffix" text="muted" truncate>{{ taskSuffix }}</span>
+        </BaseMeta>
       </template>
       <template #trailing-operations>
         <div v-if="processing || doneFlash" class="w-40" shrink="0">
@@ -181,8 +181,10 @@ import { CMD } from '@/commands'
 import { useAppStore, withSuppressBlur } from '@/stores/app'
 import { useScreenSummary } from '@/composables/useScreenSummary'
 import { isTauri } from '@/utils/tauri'
+import { joinMeta } from '@/utils/format'
 import BaseSettingsList from '@/components/ui/BaseSettingsList.vue'
 import BaseProgress from '@/components/ui/BaseProgress.vue'
+import BaseMeta from '@/components/ui/BaseMeta.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import { t } from '@/runtime/i18n'
@@ -479,7 +481,11 @@ const resizeOptions = computed(() => RESIZE_PRESETS.map((v) => ({ label: String(
 const removeBgSourceSubtitle = computed(() => {
   if (!inputPath.value) return t('image.formatsHint')
   if (result.value) {
-    return `${result.value.width}×${result.value.height} · ${formatBytes(result.value.sizeBytes)} · PNG`
+    return joinMeta([
+      `${result.value.width}×${result.value.height}`,
+      formatBytes(result.value.sizeBytes),
+      'PNG',
+    ])
   }
   return inputMeta.value || displayPath(inputPath.value)
 })
@@ -647,7 +653,7 @@ async function loadPreview(path: string) {
     const bytes = bytesFromDataUrl(url)
     const dim = await imageSizeOf(url)
     if (token !== previewToken) return
-    inputMeta.value = [dim, bytes !== null ? formatBytes(bytes) : ''].filter(Boolean).join(' · ')
+    inputMeta.value = joinMeta([dim, bytes !== null ? formatBytes(bytes) : ''])
   } catch {
     if (token !== previewToken) return
     originalPreview.value = ''

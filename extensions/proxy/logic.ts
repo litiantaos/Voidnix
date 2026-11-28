@@ -1,6 +1,7 @@
 /// proxy 扩展纯逻辑：延迟着色、节点过滤、模式标签、分组解析。
 import { t } from '@/runtime/i18n'
 import { parseUtcMs } from '@/utils/datetime'
+import { joinMeta } from '@/utils/format'
 
 /// mihomo controller /proxies 响应类型
 export interface ProxyHistory {
@@ -35,7 +36,7 @@ export function nodeSubtitle(d?: NodeDetail): string {
   if (d.plugin) parts.push(d.plugin)
   if (d.tls) parts.push('TLS')
   if (d.udp) parts.push('UDP')
-  return parts.filter(Boolean).join(' · ').toUpperCase()
+  return joinMeta(parts).toUpperCase()
 }
 
 export interface ProxiesResponse {

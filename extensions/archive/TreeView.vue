@@ -104,6 +104,7 @@ import { t } from '@/runtime/i18n'
 import BaseList from '@/components/ui/BaseList.vue'
 import { onKeyStroke } from '@/composables/events'
 import { isModalDialogOpen } from '@/utils/dom'
+import { joinMeta } from '@/utils/format'
 import { archiveInfo, archivePassword } from './index'
 import { baseName, formatBytes, type EntryPreview } from './logic'
 
@@ -113,7 +114,7 @@ const appStore = useAppStore()
 const summaryProvider = () => {
   const i = archiveInfo.value
   if (!i) return ''
-  return `${baseName(i.path)} · ${i.entries.length} ${t('archive.entries')}`
+  return joinMeta([baseName(i.path), `${i.entries.length} ${t('archive.entries')}`])
 }
 useScreenSummary(summaryProvider)
 onMounted(() => {

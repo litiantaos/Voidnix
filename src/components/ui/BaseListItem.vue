@@ -7,9 +7,11 @@
     text="primary"
     :class="{ 'items-start': multilineTitle, 'items-center': !multilineTitle }"
   >
+    <!-- 图标井统一按两行标题栈定尺寸（标题 20 + gap 4 + 副标题 16 = 40，上下各留 1px）；
+         单行行沿用同一井宽，保持列表内图标列一致 -->
     <div
       v-if="icon || $slots.icon"
-      class="radius-ctrl flex-center h-9 w-9"
+      class="radius-ctrl flex-center h-10.5 w-10.5"
       :class="iconWrapperClass || 'fill-mist'"
       shrink="0"
       overflow="hidden"
@@ -27,7 +29,7 @@
         <i v-else-if="icon" :class="icon" text="sm"></i>
       </slot>
     </div>
-    <div flex="~ col 1" min-w="0" justify="center">
+    <div flex="~ col 1" min-w="0" justify="center" gap="1">
       <div text="sm" font="medium" :class="[titleClass, { truncate: !multilineTitle }]">
         <slot name="title">{{ title }}</slot>
       </div>
@@ -47,7 +49,7 @@
     <div
       v-if="hasSlot('trailing')"
       flex="none"
-      :class="{ 'h-9 flex items-center': multilineTitle }"
+      :class="{ 'h-10.5 flex items-center': multilineTitle }"
     >
       <slot name="trailing" />
     </div>
