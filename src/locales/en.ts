@@ -14,6 +14,12 @@ export const enMessages: Msgs = {
   'common.save': { en: 'Save' },
   'common.delete': { en: 'Delete' },
   'common.add': { en: 'Add' },
+  'common.clear': { en: 'Clear' },
+  'common.select': { en: 'Select' },
+  // Output folder row (shared by video / image / archive: title / default subtitle / reset action)
+  'common.outputDir': { en: 'Output Folder' },
+  'common.sameAsSource': { en: 'Same as source' },
+  'common.sameFolder': { en: 'Same Folder' },
   'common.loading': { en: 'Loading' },
   'common.goConfigure': { en: 'Configure' },
   // 拖拽指引浮窗两行说明（独立小窗悬浮于设置窗口底部外侧，三个权限授权会话通用；
@@ -28,7 +34,6 @@ export const enMessages: Msgs = {
   'common.operationFailed': { en: 'Operation failed' },
   'common.networkError': { en: 'Network error, please try again later.' },
   'common.group.general': { en: 'General' },
-  'common.group.task': { en: 'Task' },
 
   // ─── search ──────────────────────────────────
   'search.placeholder': { en: 'Search apps, files, extensions…' },

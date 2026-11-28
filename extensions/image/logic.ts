@@ -21,10 +21,6 @@ export function fileNameFromPath(path: string): string {
   return parts[parts.length - 1] || path
 }
 
-export function displayPath(path: string): string {
-  return path.replace(/^\/Users\/[^/]+/, '~')
-}
-
 /** 字节展示（空值 `—`）。 */
 export function formatBytes(n: number): string {
   return formatBytesShared(n, { empty: '—' })

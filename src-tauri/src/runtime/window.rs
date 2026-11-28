@@ -91,8 +91,9 @@ pub fn kick_webview_render(app: tauri::AppHandle) {
 /// 编排：可见性状态 → 平台 hide（resignKey + alpha=0 + ignoresMouse，**不** orderOut）→
 /// click_monitor 移除 → restore_captured（deactivate + activate 原前台 app，归还 first responder）。
 pub fn hide_main(app: &tauri::AppHandle) {
-    use tauri::Manager;
+    use tauri::{Emitter, Manager};
 
+    let was_visible = crate::runtime::shortcut::is_window_visible();
     crate::runtime::shortcut::set_window_visible(false);
 
     #[cfg(target_os = "macos")]
@@ -112,6 +113,14 @@ pub fn hide_main(app: &tauri::AppHandle) {
     // 再 activate 原 app 完整恢复 first responder(光标回到原输入框)。
     #[cfg(target_os = "macos")]
     crate::platform::focus::restore_captured();
+
+    if was_visible {
+        // 权威「已隐藏」广播：覆盖不经 hide_window 命令的直调路径（video 剪辑交接 /
+        // 剪贴板粘贴 / 截图 / clean-mode / finder-ext）。前端据此收口瞬态浮层
+        // （useFloating 监听 window-hidden）；window-hiding 仍保持前端隐藏前的
+        // 同步编排语义（compositing 释放 / 搜索作废 / 剪贴板归位），两者不合并。
+        let _ = app.emit("window-hidden", ());
+    }
 }
 
 /// 将主窗口设为 key window。
@@ -277,12 +286,14 @@ pub async fn pick_directory(app: tauri::AppHandle) -> Result<String, String> {
 }
 
 /// 打开文件选择器（NSOpenPanel，sheet 挂主窗）。
-/// `allowed_extensions`：扩展名列表（无点号）；空 = 不限制。
+/// `can_choose_directories`：同时允许选择目录（混合多选；如压缩选源）。
+/// `allowed_extensions`：扩展名列表（无点号；空 = 不限制；仅作用于文件）。
 /// 取消返回空数组。
 #[tauri::command]
 pub async fn pick_files(
     app: tauri::AppHandle,
     allows_multiple: bool,
+    can_choose_directories: bool,
     allowed_extensions: Vec<String>,
 ) -> Result<Vec<String>, String> {
     let (tx, rx) = std::sync::mpsc::channel::<Vec<String>>();
@@ -291,7 +302,11 @@ pub async fn pick_files(
         #[cfg(target_os = "macos")]
         crate::platform::window::pick_paths_modal(
             &app_clone,
-            crate::platform::window::PickOptions::files(allows_multiple, allowed_extensions),
+            crate::platform::window::PickOptions::files(
+                allows_multiple,
+                can_choose_directories,
+                allowed_extensions,
+            ),
             move |paths| {
                 let _ = tx.send(paths);
             },

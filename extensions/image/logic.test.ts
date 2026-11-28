@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest'
 import {
   IMAGE_EXTENSIONS,
   fileNameFromPath,
-  displayPath,
   formatBytes,
   buildOutputPath,
   formatMetaColumns,
@@ -13,15 +12,6 @@ describe('image/logic', () => {
     it('从完整路径提取文件名', () => {
       expect(fileNameFromPath('/Users/test/photo.jpg')).toBe('photo.jpg')
       expect(fileNameFromPath('photo.jpg')).toBe('photo.jpg')
-    })
-  })
-
-  describe('displayPath', () => {
-    it('home 路径缩写为 ~', () => {
-      expect(displayPath('/Users/john/Desktop/img.png')).toBe('~/Desktop/img.png')
-    })
-    it('非 home 路径原样', () => {
-      expect(displayPath('/tmp/test.png')).toBe('/tmp/test.png')
     })
   })
 

@@ -4,6 +4,7 @@ import { defineExtension } from '@/runtime/extension-registry'
 import { CMD } from '@/commands'
 import { showToast } from '@/composables/useToast'
 import { t } from '@/runtime/i18n'
+import { hideWindowAsync } from '@/utils/tauri'
 import VideoView from './View.vue'
 import './locales'
 
@@ -59,7 +60,7 @@ export default defineExtension({
             void showToast(t('video.clip.needCore'), { kind: 'error', duration: 5000 })
             return
           }
-          await invoke(CMD.hideWindow)
+          await hideWindowAsync()
           await invoke(CMD.videoClipOpen, { paths })
         } catch (err) {
           console.error('video-clip-open failed:', err)

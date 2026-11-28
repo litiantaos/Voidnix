@@ -7,9 +7,7 @@ registerMessages({
     en: 'Clipping needs FFmpeg — download the core in Video Tools first',
   },
   'video.downloadFFmpeg': { 'zh-CN': '下载 FFmpeg', en: 'Download FFmpeg' },
-  'video.select': { 'zh-CN': '选择', en: 'Select' },
   'video.cancel': { 'zh-CN': '取消', en: 'Cancel' },
-  'video.sameDir': { 'zh-CN': '同目录', en: 'Same Folder' },
 
   // 核心下载
   'video.downloading': { 'zh-CN': '下载中…', en: 'Downloading…' },
@@ -28,7 +26,6 @@ registerMessages({
   'video.videoFile': { 'zh-CN': '视频文件', en: 'Video File' },
   'video.fileCount': { 'zh-CN': '{n}', en: '{n}' },
   'video.selectedFiles': { 'zh-CN': '已选视频', en: 'Selected Videos' },
-  'video.add': { 'zh-CN': '添加', en: 'Add' },
   'video.removeFile': { 'zh-CN': '移除视频', en: 'Remove video' },
 
   // 模式
@@ -54,10 +51,9 @@ registerMessages({
 
   // 输出
   'video.group.output': { 'zh-CN': '输出', en: 'Output' },
-  'video.outputDir': { 'zh-CN': '输出目录', en: 'Output Folder' },
-  'video.sameAsSource': { 'zh-CN': '与源文件相同', en: 'Same as source' },
 
   // 处理态（面板标题 + 视频文件行尾进度，见 docs/design.md「处理态」）
+  'video.taskDone': { 'zh-CN': '处理完成', en: 'Completed' },
   'video.taskCompress': { 'zh-CN': '正在压缩', en: 'Compressing' },
   'video.taskConvert': { 'zh-CN': '正在转换格式', en: 'Converting' },
   'video.taskExtractAudio': { 'zh-CN': '正在提取音频', en: 'Extracting audio' },

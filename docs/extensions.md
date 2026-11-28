@@ -230,7 +230,7 @@ impl Extension for ClipboardExtension {
 
 扩展可消费的框架原语：
 
-- `runtime::window`：主窗口 show/hide/move + panel 转换 + `pick_directory` / `pick_files` / `get_home_dir`
+- `runtime::window`：主窗口 show/hide/move + panel 转换 + `pick_directory` / `pick_files`（`canChooseDirectories` 可让文件面板同时选目录）/ `get_home_dir`
 - `runtime::shortcut`：快捷键注册 + 录制 + `register_shortcut_hook`（扩展钩子）
 - `runtime::storage`：`TempHandle` RAII（new / Drop 自动清理）+ `cleanup_all_voidnix_temps`（lib.rs setup 启动期统一扫 `voidnix_*` / `voidnix-icon-*` / `voidnix/picker.jpg`）+ `ext_data_dir(app, id)`（统一扩展数据目录，替代各 native/ 重复的 `app_data_dir().unwrap_or_else().join(...)` 模式）+ `save_png_safely`（create_dir_all + path_guard + write 共用）
 - `runtime::permission`：系统权限薄壳（含公证状态检测；open_privacy_settings 发起授权会话——设置激活置顶、主窗避让并排钉住至授权完成；perm_drag_hint 录屏手动添加拖拽指引浮窗，授权路径按公证状态分流，见 AGENTS.md 签名一节）

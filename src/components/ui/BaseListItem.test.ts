@@ -9,6 +9,28 @@ import BaseListItem from './BaseListItem.vue'
 // 响应式读取失效后重算为 false，缺席分支依赖集为空，false 永久锁死，slot 再度传入
 // 也不恢复（brew 更新按钮「刷新列表」完成后消失且不回来的根因）。
 describe('BaseListItem 动态 slot 翻转', () => {
+  it('trailingGrow：标题列让出剩余宽度，行尾槽伸展', () => {
+    const wrapper = mount(BaseListItem, {
+      props: { title: '归档名称', trailingGrow: true },
+      slots: { trailing: () => h('div', { class: 'ti' }) },
+    })
+    const [content, trailing] = Array.from(wrapper.element.children) as HTMLElement[]
+    expect(content.className).toContain('flex-initial')
+    expect(trailing.className).toContain('flex-1')
+    wrapper.unmount()
+  })
+
+  it('默认：标题列占满，行尾槽按内容收放', () => {
+    const wrapper = mount(BaseListItem, {
+      props: { title: '归档名称' },
+      slots: { trailing: () => h('div', { class: 'ti' }) },
+    })
+    const [content, trailing] = Array.from(wrapper.element.children) as HTMLElement[]
+    expect(content.className).toContain('flex-1')
+    expect(trailing.className).toContain('flex-none')
+    wrapper.unmount()
+  })
+
   it('trailing slot 消失后再出现，容器与内容必须恢复渲染', async () => {
     // slot 函数内的响应式读取：模拟真实消费（brew 按钮读 running/runningStep），
     // 使 computed 依赖非空、具备失效途径——这是锁死 false 的必要条件

@@ -300,6 +300,15 @@ export function useAppLifecycle(win: Win) {
       })
       track(unlistenFrontmostChanged)
 
+      // 权威「已隐藏」广播：Rust hide_main 覆盖不经前端 hideWindow 的直调隐藏路径
+      // （video 剪辑交接 / 剪贴板粘贴 / 截图 / clean-mode / finder-ext），隐藏后转发为
+      // DOM 事件供瞬态浮层收口。window-hiding 仍是前端隐藏前的同步编排（compositing
+      // 释放 / 搜索作废 / 剪贴板归位），直调路径各有补偿语义，两者不合并。
+      const unlistenWindowHidden = await listen('window-hidden', () => {
+        window.dispatchEvent(new CustomEvent('window-hidden'))
+      })
+      track(unlistenWindowHidden)
+
       // Rust 直发的授权会话（finder-ext 设备控制引导无前端入口置钉）：经事件统一
       // 置 permGrantKind 并显示拖拽指引浮窗，与 startPermGrant 共享钉住/linger
       // 链路；仅空位时置钉，不覆盖更新的前端会话

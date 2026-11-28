@@ -13,7 +13,7 @@ import { computed } from 'vue'
 import BaseProgress from './BaseProgress.vue'
 
 /**
- * 进度条 + 百分比的统一组合（任务行 / 更新弹窗 / 剪辑导出等）。
+ * 进度条 + 百分比的统一组合（文件行 / 更新弹窗 / 剪辑导出等）。
  * 百分比放在固定宽度槽位内：左侧紧贴条尾，槽位宽度恒定，避免百分比出现、
  * 位数变化或无分母时推挤进度条与取消按钮（视觉跳动）。
  */
@@ -22,7 +22,7 @@ const props = withDefaults(
     value?: number | null
     /** 百分比数值；null = 无分母 / 未起步，槽位留空占位 */
     percent?: number | null
-    /** 进度条轨道容器类（默认任务行固定 10rem） */
+    /** 进度条轨道容器类（默认处理态固定 10rem） */
     barClass?: string
     /** 百分比文字类（默认 12px secondary） */
     textClass?: string

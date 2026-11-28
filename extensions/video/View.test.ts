@@ -5,8 +5,9 @@ import { nextTick } from 'vue'
 
 // View 契约：
 // - 「通用」组仅两行（视频文件 / 模式），处理态任务行已撤销；
-// - 视频文件行副标题始终是核心版本（同 proxy），行尾选择/开始/进度 + 取消；
-// - 已选视频面板（soft-card）在列表上方，支持添加/逐项移除。
+// - 视频文件行副标题始终是核心版本（同 proxy），行尾未选「选择」/ 已选「开始」/ 进度 + 取消，
+//   完成后满进度闪现 600ms 再清空；
+// - 已选视频面板（soft-card）在列表上方，支持清空 / 添加 / 逐项移除。
 // 另覆盖终态双投递（Channel + 全局 video-job-event）只弹一次 toast。
 
 const { handlers, jobSnapshot, coreStatus, pickResult } = vi.hoisted(() => ({
@@ -78,6 +79,8 @@ async function setup() {
         return jobSnapshot
       case 'pick_files':
         return pickResult
+      case 'pick_directory':
+        return '/Users/me/Desktop/out'
       default:
         return undefined
     }
@@ -142,6 +145,24 @@ describe('video 已选视频面板与通用组', () => {
     ctx.wrapper.unmount()
   })
 
+  it('剪辑入口未选文件时走 pick_files：只允许文件（canChooseDirectories: false）', async () => {
+    const ctx = await setup()
+    pickResult.push('/tmp/clip.mp4')
+
+    const clipBtn = ctx.wrapper.find('#si-clip button')
+    expect(clipBtn.exists()).toBe(true)
+    await clipBtn.trigger('click')
+    await flush()
+
+    // Tauri 命令参数无默认值：漏传 canChooseDirectories 会在运行期参数校验失败
+    const pick = ctx.invokeMock.mock.calls.find(([c]) => c === 'pick_files')
+    expect(pick?.[1]).toMatchObject({ allowsMultiple: true, canChooseDirectories: false })
+    // 选到文件后先隐藏主窗再开独立剪辑窗
+    expect(ctx.invokeMock.mock.calls.some(([c]) => c === 'hide_window')).toBe(true)
+    expect(ctx.invokeMock.mock.calls.some(([c]) => c === 'video_clip_open')).toBe(true)
+    ctx.wrapper.unmount()
+  })
+
   it('副标题始终显示核心版本（已选文件后也不换成文件元数据）', async () => {
     const ctx = await setup()
     expect(sourceRow(ctx).text()).toContain('核心版本：FFmpeg 7.1')
@@ -197,6 +218,69 @@ describe('video 已选视频面板与通用组', () => {
     ctx.wrapper.unmount()
   })
 
+  it('输出目录行与 image / archive 同表现：输出目录 + 与源文件相同 / 同目录 + 选择', async () => {
+    const ctx = await setup()
+    const { config } = await import('./config')
+    const row = () => ctx.wrapper.find('#si-outputDir')
+
+    expect(row().text()).toContain('输出目录')
+    expect(row().text()).toContain('与源文件相同')
+    expect(
+      row()
+        .findAll('button')
+        .map((b) => b.text()),
+    ).toEqual(['选择'])
+
+    // 自定义目录：路径家目录缩写 + 「同目录」重置
+    await row()
+      .findAll('button')
+      .find((b) => b.text() === '选择')!
+      .trigger('click')
+    await flush()
+    expect(row().text()).toContain('~/Desktop/out')
+    expect(
+      row()
+        .findAll('button')
+        .map((b) => b.text()),
+    ).toEqual(['同目录', '选择'])
+
+    await row()
+      .findAll('button')
+      .find((b) => b.text() === '同目录')!
+      .trigger('click')
+    await flush()
+    expect(row().text()).toContain('与源文件相同')
+    expect(config.outputDir).toBe('')
+    ctx.wrapper.unmount()
+  })
+
+  it('面板「清空」：一次清空全部已选，行尾回到「选择」', async () => {
+    const ctx = await setup()
+    await selectFiles(ctx, ['/tmp/a.mp4', '/tmp/b.mp4'])
+
+    // 已选后追加归面板「添加」，文件行尾只剩主操作「开始」
+    expect(
+      sourceRow(ctx)
+        .findAll('button')
+        .map((b) => b.text()),
+    ).toEqual(['开始'])
+
+    const clear = panel(ctx)
+      .findAll('button')
+      .find((b) => b.text() === '清空')
+    expect(clear).toBeTruthy()
+    await clear!.trigger('click')
+    await flush()
+
+    expect(panel(ctx).exists()).toBe(false)
+    expect(
+      sourceRow(ctx)
+        .findAll('button')
+        .map((b) => b.text()),
+    ).toEqual(['选择'])
+    ctx.wrapper.unmount()
+  })
+
   it('清单限高后追加滚到新增行，替换选择回顶', async () => {
     const ctx = await setup()
     await selectFiles(ctx, [
@@ -233,7 +317,9 @@ describe('video 已选视频面板与通用组', () => {
 
     await sourceRow(ctx).trigger('dblclick')
     await flush()
-    expect(ctx.invokeMock.mock.calls.some(([c]) => c === 'pick_files')).toBe(true)
+    const pick = ctx.invokeMock.mock.calls.find(([c]) => c === 'pick_files')
+    // Tauri 命令参数无默认值：漏传 canChooseDirectories 会在运行期参数校验失败
+    expect(pick?.[1]).toMatchObject({ allowsMultiple: true, canChooseDirectories: false })
     expect(panel(ctx).text()).toContain('a.mp4')
 
     await sourceRow(ctx).trigger('dblclick')
@@ -262,7 +348,7 @@ describe('video 处理态与终态双投递去重', () => {
     ctx.wrapper.unmount()
   })
 
-  it('完成：done 终态双投递只弹一次，成功后清空选择', async () => {
+  it('完成：done 终态双投递只弹一次，满进度闪现 600ms 后清空选择', async () => {
     const ctx = await setup()
     const emitChannel = await startRun(ctx)
     const appStore = useAppStore()
@@ -275,6 +361,14 @@ describe('video 处理态与终态双投递去重', () => {
     await flush()
     expect(spy).toHaveBeenCalledTimes(1)
     expect(spy).toHaveBeenCalledWith('处理完成')
+    // 完成闪现：面板标题切「处理完成」+ 行尾满进度；面板操作与取消全部隐藏
+    expect(panel(ctx).text()).toContain('处理完成')
+    expect(sourceRow(ctx).find('[role="progressbar"]').attributes('aria-valuenow')).toBe('100')
+    expect(sourceRow(ctx).findAll('button')).toHaveLength(0)
+    expect(panel(ctx).findAll('button')).toHaveLength(0)
+
+    await new Promise((r) => setTimeout(r, 700))
+    await flush()
     expect(panel(ctx).exists()).toBe(false)
     expect(
       sourceRow(ctx)

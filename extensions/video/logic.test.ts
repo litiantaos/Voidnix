@@ -1,16 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import {
-  displayPath,
-  fileNameFromPath,
-  formatBytes,
-  formatDuration,
-  formatMetaColumns,
-} from './logic'
+import { fileNameFromPath, formatBytes, formatDuration, formatMetaColumns } from './logic'
 
 describe('video logic', () => {
   it('path helpers', () => {
     expect(fileNameFromPath('/Users/me/Movies/a.mp4')).toBe('a.mp4')
-    expect(displayPath('/Users/me/Movies/a.mp4')).toBe('~/Movies/a.mp4')
   })
 
   it('formatDuration / formatBytes', () => {

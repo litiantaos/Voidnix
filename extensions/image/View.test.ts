@@ -7,8 +7,8 @@ import type { VueWrapper } from '@vue/test-utils'
 // View 契约（与 video 同构，见 docs/design.md「处理态」）：
 // - 「通用」组两项（图片文件 / 模式），处理态任务行已撤销；
 // - 图片文件行副标题 = 移除背景引擎（仅移除背景模式；拼接不占副标题），
-//   行尾 = 选择 / 开始（批量处理未出结果的图）/ 复制·保存（有结果）/ 处理中不定进度；
-// - 已选图片面板（soft-card）：数量 + 行清单（尺寸 / 大小 / 格式 / 结果勾）+ 添加 / 移除
+//   行尾 = 未选「选择」/ 已选「开始」（批量处理未出结果的图）· 复制 / 保存（有结果）/ 处理中不定进度；
+// - 已选图片面板（soft-card）：数量 + 行清单（尺寸 / 大小 / 格式 / 结果勾）+ 清空 / 添加 / 移除
 //   （拼接附上移下移），行点选切换当前张，处理态标题切为任务名 + `i/n` + 阶段后缀；
 // - 移除背景为批量队列（逐张串行），复制当前张结果、保存全部结果。
 
@@ -164,7 +164,7 @@ describe('image 通用组与已选图片面板', () => {
     expect(panel(wrapper).exists()).toBe(false)
   })
 
-  it('投递单张：面板 = 文件名 + 三列元数据，当前行 accent，行尾追加开始', async () => {
+  it('投递单张：面板 = 文件名 + 三列元数据，当前行 accent，行尾切为开始', async () => {
     const wrapper = mountView()
     await deliver(['/tmp/a.png'])
 
@@ -177,12 +177,60 @@ describe('image 通用组与已选图片面板', () => {
         .map((s) => s.text()),
     ).toEqual(['1920×1080', '2 MB', 'PNG'])
     expect(panelRows(wrapper)[0]!.findAll('span')[0]!.classes()).toContain('text-accent')
-    expect(sourceButtons(wrapper)).toEqual(['选择', '开始'])
+    expect(sourceButtons(wrapper)).toEqual(['开始'])
     // 副标题不换成文件元数据
     expect(sourceRow(wrapper).text()).toContain('移除背景引擎')
     expect(sourceRow(wrapper).text()).not.toContain('1920×1080')
     // 预览画布随当前张就位（交叉淡入的当前层 = 原图）
     expect(previewSrc(wrapper)).toContain('/tmp/a.png')
+  })
+
+  it('输出目录行与 video / archive 同表现：输出目录 + 与源文件相同 / 同目录 + 选择', async () => {
+    const wrapper = mountView()
+    await flush()
+    const { config } = await import('./config')
+    const row = () => wrapper.find('#si-outputDir')
+
+    expect(row().text()).toContain('输出目录')
+    expect(row().text()).toContain('与源文件相同')
+    expect(
+      row()
+        .findAll('button')
+        .map((b) => b.text()),
+    ).toEqual(['选择'])
+
+    config.outputDir = '/Users/me/Desktop/out'
+    await flush()
+    expect(row().text()).toContain('~/Desktop/out')
+    expect(
+      row()
+        .findAll('button')
+        .map((b) => b.text()),
+    ).toEqual(['同目录', '选择'])
+
+    await row()
+      .findAll('button')
+      .find((b) => b.text() === '同目录')!
+      .trigger('click')
+    await flush()
+    expect(row().text()).toContain('与源文件相同')
+    expect(config.outputDir).toBe('')
+  })
+
+  it('面板「清空」：清空全部已选与结果，行尾回到选择', async () => {
+    const wrapper = mountView()
+    await deliver(['/tmp/a.png'])
+    await addImages(['/tmp/b.jpg'])
+
+    const clear = panel(wrapper)
+      .findAll('button')
+      .find((b) => b.text() === '清空')
+    expect(clear).toBeTruthy()
+    await clear!.trigger('click')
+    await flush()
+
+    expect(panel(wrapper).exists()).toBe(false)
+    expect(sourceButtons(wrapper)).toEqual(['选择'])
   })
 
   it('移除背景：批量队列逐张处理，面板 i/n + 阶段，完成闪处理完成后换结果操作', async () => {
@@ -228,12 +276,17 @@ describe('image 通用组与已选图片面板', () => {
     expect(panel(wrapper).text()).toContain('处理完成')
     expect(sourceRow(wrapper).find('[role="progressbar"]').attributes('aria-valuenow')).toBe('100')
     expect(spy).toHaveBeenCalledWith('已完成 2 张')
+    // 完成闪现期清单锁定：清空 / 添加 / 移除全隐藏，输出目录按钮禁用
+    expect(panel(wrapper).findAll('button')).toHaveLength(0)
+    const outputButton = wrapper.find('#si-outputDir button')
+    expect(outputButton.attributes('disabled')).toBeDefined()
 
     await new Promise((r) => setTimeout(r, 700))
     await flush()
     expect(panel(wrapper).text()).toContain('已选图片')
-    expect(sourceButtons(wrapper)).toEqual(['选择', '复制', '保存'])
+    expect(sourceButtons(wrapper)).toEqual(['复制', '保存'])
     expect(panel(wrapper).findAll('.i-ri-check-line')).toHaveLength(2)
+    expect(wrapper.find('#si-outputDir button').attributes('disabled')).toBeUndefined()
   })
 
   it('批量失败：跳过失败项继续下一张，结束汇总，未完成项保留开始', async () => {
@@ -259,13 +312,13 @@ describe('image 通用组与已选图片面板', () => {
     await new Promise((r) => setTimeout(r, 700))
     await flush()
     // 仍有未出结果的图 → 开始常驻；已有结果 → 复制 + 保存（当前张 b 有结果）
-    expect(sourceButtons(wrapper)).toEqual(['选择', '开始', '复制', '保存'])
-    expect(sourceRow(wrapper).findAll('button')[2]!.attributes('disabled')).toBeUndefined()
+    expect(sourceButtons(wrapper)).toEqual(['开始', '复制', '保存'])
+    expect(sourceRow(wrapper).findAll('button')[1]!.attributes('disabled')).toBeUndefined()
 
     // 切到失败的 a：无结果 → 复制禁用，预览回到原图
     await panelRows(wrapper)[0]!.trigger('click')
     await flush()
-    expect(sourceRow(wrapper).findAll('button')[2]!.attributes('disabled')).toBeDefined()
+    expect(sourceRow(wrapper).findAll('button')[1]!.attributes('disabled')).toBeDefined()
     expect(previewSrc(wrapper)).toContain('/tmp/a.png')
   })
 
@@ -283,7 +336,7 @@ describe('image 通用组与已选图片面板', () => {
     runs[0]!.reject('模型失败')
     await flush()
     expect(panel(wrapper).text()).toContain('已选图片')
-    expect(sourceButtons(wrapper)).toEqual(['选择', '开始'])
+    expect(sourceButtons(wrapper)).toEqual(['开始'])
     expect(spy).toHaveBeenCalledWith('处理失败：模型失败', expect.anything())
   })
 
@@ -342,11 +395,11 @@ describe('image 通用组与已选图片面板', () => {
     await settleRun(0, 'a')
     await new Promise((r) => setTimeout(r, 700))
     await flush()
-    expect(sourceButtons(wrapper)).toEqual(['选择', '复制', '保存'])
+    expect(sourceButtons(wrapper)).toEqual(['复制', '保存'])
 
     await addImages(['/tmp/c.heic'])
     // 追加项未出结果 → 开始回归
-    expect(sourceButtons(wrapper)).toEqual(['选择', '开始', '复制', '保存'])
+    expect(sourceButtons(wrapper)).toEqual(['开始', '复制', '保存'])
     await sourceRow(wrapper)
       .findAll('button')
       .find((b) => b.text() === '开始')!
@@ -379,7 +432,7 @@ describe('image 通用组与已选图片面板', () => {
 
     expect(spy).toHaveBeenCalledWith('处理期间引擎已变更，结果已作废', expect.anything())
     expect(panel(wrapper).findAll('.i-ri-check-line')).toHaveLength(0)
-    expect(sourceButtons(wrapper)).toEqual(['选择', '开始'])
+    expect(sourceButtons(wrapper)).toEqual(['开始'])
     config.removeBgEngine = 'vision'
     config.briaToken = ''
     await flush()
@@ -453,7 +506,7 @@ describe('image 通用组与已选图片面板', () => {
     expect(panel(wrapper).findAll('button[title="上移"]')).toHaveLength(2)
     expect(panel(wrapper).findAll('button[title="下移"]')).toHaveLength(2)
     expect(panel(wrapper).findAll('button[title="移除图片"]')).toHaveLength(2)
-    expect(sourceButtons(wrapper)).toEqual(['选择', '复制', '保存'])
+    expect(sourceButtons(wrapper)).toEqual(['复制', '保存'])
 
     await sourceRow(wrapper)
       .findAll('button')
@@ -520,6 +573,9 @@ describe('image 通用组与已选图片面板', () => {
     pickResult.push('/tmp/c.heic', '/tmp/a.png', '/tmp/b.jpg')
     await sourceRow(wrapper).findAll('button')[0]!.trigger('click')
     await flush()
+    const pick = invokeMock.mock.calls.find(([c]) => c === 'pick_files')
+    // Tauri 命令参数无默认值：漏传 canChooseDirectories 会在运行期参数校验失败
+    expect(pick?.[1]).toMatchObject({ allowsMultiple: true, canChooseDirectories: false })
     expect(rowTitles(wrapper)).toEqual(['a.png', 'b.jpg', 'c.heic'])
 
     pickResult.length = 0
@@ -544,13 +600,13 @@ describe('image 通用组与已选图片面板', () => {
     await settleRun(0, 'a')
     await new Promise((r) => setTimeout(r, 700))
     await flush()
-    expect(sourceButtons(wrapper)).toEqual(['选择', '复制', '保存'])
+    expect(sourceButtons(wrapper)).toEqual(['复制', '保存'])
 
     config.removeBgEngine = 'bria'
     await flush()
     // 旧引擎结果作废 → 勾消失、开始回归（当前张回到原图预览）
     expect(panel(wrapper).findAll('.i-ri-check-line')).toHaveLength(0)
-    expect(sourceButtons(wrapper)).toEqual(['选择', '开始'])
+    expect(sourceButtons(wrapper)).toEqual(['开始'])
     config.removeBgEngine = 'vision'
     await flush()
   })

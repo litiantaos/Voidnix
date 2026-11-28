@@ -1,26 +1,27 @@
 <template>
   <div class="flex-col-view">
     <!-- 已选视频面板（选文件后出现在列表上方；容器同 proxy 流量面板 / AI 网关拓扑图）：
-         空闲 = 标题 + 数量 + 清单 + 添加；处理中 = 任务名 + 批量后缀（进度条归「视频文件」行尾） -->
+         空闲 = 标题 + 数量 + 清单 + 清空 / 添加；处理中 = 任务名 + 批量后缀；完成闪「处理完成」
+         （进度条归「视频文件」行尾） -->
     <section v-if="st.paths.length > 0" m="x-3" mb="3" p="3" class="soft-card">
-      <!-- min-h-7：处理中「添加」隐藏后头部保持按钮行高，不塌 12px（28px 按钮 → 16px 文本行） -->
+      <!-- min-h-7：处理中「清空 / 添加」隐藏后头部保持按钮行高，不塌 12px（28px 按钮 → 16px 文本行） -->
       <div flex items="center" justify="between" gap="3" min-h="7">
         <div flex items="center" gap="2" min-w="0">
-          <span text="xs secondary" font="medium" shrink="0">{{
-            st.busy ? runningTitle : t('video.selectedFiles')
-          }}</span>
+          <span text="xs secondary" font="medium" shrink="0">{{ panelTitle }}</span>
           <span v-if="st.busy && taskSuffix" text="xs muted" truncate>{{ taskSuffix }}</span>
-          <span v-else-if="!st.busy" text="xs muted" shrink="0">{{
+          <span v-else-if="!st.busy && !st.doneFlash" text="xs muted" shrink="0">{{
             t('video.fileCount', { n: st.paths.length })
           }}</span>
         </div>
-        <BaseButton
-          v-if="!st.busy"
-          icon="i-ri-add-line"
-          :disabled="!statusLoaded || isDownloading || !core.available"
-          @click.stop="pickInput"
-          >{{ t('video.add') }}</BaseButton
-        >
+        <div v-if="!st.busy && !st.doneFlash" flex gap="2">
+          <BaseButton @click.stop="resetSelection">{{ t('common.clear') }}</BaseButton>
+          <BaseButton
+            icon="i-ri-add-line"
+            :disabled="!statusLoaded || isDownloading || !core.available"
+            @click.stop="pickInput"
+            >{{ t('common.add') }}</BaseButton
+          >
+        </div>
       </div>
       <!-- 行区限高：超过 5 个文件时只滚清单，头部固定，面板不把表单顶出首屏 -->
       <div ref="fileListRef" mt="2" class="hide-scrollbar max-h-48 overflow-y-auto">
@@ -43,12 +44,12 @@
             }}</span>
           </div>
           <BaseButton
-            v-if="!st.busy"
+            v-if="!st.busy && !st.doneFlash"
             icon="i-ri-close-line"
             :title="t('video.removeFile')"
             @click.stop="removeInput(i)"
           />
-          <!-- 处理中隐藏删除入口，但保留同宽高占位，清单列与行高不因此跳动 -->
+          <!-- 处理中 / 完成闪现隐藏删除入口，但保留同宽高占位，清单列与行高不因此跳动 -->
           <div v-else class="h-7 w-7" shrink="0" aria-hidden="true" />
         </div>
       </div>
@@ -56,13 +57,15 @@
 
     <BaseSettingsList :items="items" @execute="onSettingsExecute">
       <!-- 视频文件行：副标题 = 核心版本（显示/刷新逻辑同 proxy「开启代理」行）；
-           行尾默认「选择」，已选文件后追加「开始」，处理中 = 紧凑进度组 + 取消 -->
+           行尾未选 = 「选择」，已选 = 「开始」（追加归面板「添加」），处理中 = 紧凑进度组 + 取消 -->
       <template #trailing-source>
         <template v-if="!statusLoaded"></template>
-        <div v-else-if="st.busy" flex items="center" gap="3">
+        <div v-else-if="st.busy || st.doneFlash" flex items="center" gap="3">
           <!-- 进度组：条 + 固定百分比槽位（百分比出现/位数变化不推挤进度条）；与取消留宽一档 -->
           <BaseProgressGroup :value="taskProgress" :percent="taskPercent" />
-          <BaseButton @click.stop="cancelJob">{{ t('video.cancel') }}</BaseButton>
+          <BaseButton v-if="st.busy && !st.doneFlash" @click.stop="cancelJob">{{
+            t('video.cancel')
+          }}</BaseButton>
         </div>
         <BaseButton v-else-if="isDownloading" class="min-w-12 tabular-nums" disabled>{{
           downloadText
@@ -71,14 +74,12 @@
           t('video.downloadFFmpeg')
         }}</BaseButton>
         <div v-else flex gap="2">
-          <BaseButton @click.stop="pickInput">{{ t('video.select') }}</BaseButton>
-          <BaseButton
-            v-if="st.paths.length > 0"
-            variant="primary"
-            :disabled="!canRun"
-            @click.stop="startJob"
-            >{{ t('common.start') }}</BaseButton
-          >
+          <BaseButton v-if="st.paths.length === 0" @click.stop="pickInput">{{
+            t('common.select')
+          }}</BaseButton>
+          <BaseButton v-else variant="primary" :disabled="!canRun" @click.stop="startJob">{{
+            t('common.start')
+          }}</BaseButton>
         </div>
       </template>
       <!-- 「剪辑」入口行：独立剪辑窗口（选文件后直接进入） -->
@@ -87,10 +88,15 @@
       </template>
       <template #trailing-outputDir>
         <div flex gap="2">
-          <BaseButton v-if="outputDir" @click.stop="resetOutputDir">{{
-            t('video.sameDir')
+          <BaseButton
+            v-if="outputDir"
+            :disabled="st.busy || st.doneFlash"
+            @click.stop="resetOutputDir"
+            >{{ t('common.sameFolder') }}</BaseButton
+          >
+          <BaseButton :disabled="st.busy || st.doneFlash" @click.stop="pickOutputDir">{{
+            t('common.select')
           }}</BaseButton>
-          <BaseButton @click.stop="pickOutputDir">{{ t('video.select') }}</BaseButton>
         </div>
       </template>
     </BaseSettingsList>
@@ -110,6 +116,8 @@ const st = reactive({
   metas: [] as (VideoMeta | null)[],
   busy: false,
   percent: 0,
+  /** 完成态闪现：面板标题「处理完成」+ 行尾满进度停留 600ms，再清空选择（统一处理态收尾） */
+  doneFlash: false,
   /** 队列存活：终态推进以本面板 Channel 事件为准，全局 video-job-event 让路（双投递去重） */
   queueActive: false,
   /** 用户请求取消整批 */
@@ -145,6 +153,9 @@ const batchSnapshot: {
 
 /** 最近一次失败详情（单文件批次失败 toast） */
 let lastErrorMessage = ''
+
+/** 完成闪现计时器（与 st 同寿命：组件卸载后仍能收尾，新实例可取消） */
+let doneTimer: ReturnType<typeof setTimeout> | undefined
 </script>
 
 <script setup lang="ts">
@@ -158,12 +169,12 @@ import BaseSettingsList from '@/components/ui/BaseSettingsList.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseProgressGroup from '@/components/ui/BaseProgressGroup.vue'
 import { t } from '@/runtime/i18n'
-import { joinMeta } from '@/utils/format'
+import { formatDisplayPath, joinMeta } from '@/utils/format'
+import { hideWindowAsync } from '@/utils/tauri'
 import type { SettingItem } from '@/types/settings'
 import { config } from './config'
 import { pendingInputPaths } from './index'
 import {
-  displayPath,
   fileNameFromPath,
   formatMetaColumns,
   FORMAT_BY_MODE,
@@ -238,6 +249,7 @@ const canRun = computed(
     core.value.available &&
     st.paths.length > 0 &&
     !st.busy &&
+    !st.doneFlash &&
     !isDownloading.value,
 )
 
@@ -250,6 +262,12 @@ const TASK_TITLE_KEYS: Record<VideoMode, string> = {
 
 const runningTitle = computed(() => (st.busy ? t(TASK_TITLE_KEYS[st.taskMode]) : ''))
 
+/** 面板标题：完成闪现 = 处理完成；处理中 = 任务名；空闲 = 已选视频 */
+const panelTitle = computed(() => {
+  if (st.doneFlash) return t('video.taskDone')
+  return st.busy ? runningTitle.value : t('video.selectedFiles')
+})
+
 /** muted 后缀：批量计数 + 首个 progress 事件前的准备态（百分比归行尾，不塞标题） */
 const taskSuffix = computed(() => {
   if (!st.busy) return ''
@@ -261,12 +279,14 @@ const taskSuffix = computed(() => {
 
 /** 0 = 尚未收到首个进度事件（ffmpeg 启动/探测期）：按不定进度呈现，不假装 0% */
 const taskProgress = computed<number | null | undefined>(() => {
+  if (st.doneFlash) return 100
   if (!st.busy) return undefined
   return st.percent > 0 ? st.percent : null
 })
 
 /** 行尾百分比：未起步/无分母不显示数字（进度条走不定进度） */
 const taskPercent = computed<number | null>(() => {
+  if (st.doneFlash) return 100
   if (!st.busy || st.percent <= 0) return null
   return Math.round(st.percent)
 })
@@ -461,8 +481,8 @@ const items = computed<SettingItem[]>(() => {
 
   list.push({
     id: 'outputDir',
-    title: t('video.outputDir'),
-    subtitle: outputDir.value ? displayPath(outputDir.value) : t('video.sameAsSource'),
+    title: t('common.outputDir'),
+    subtitle: outputDir.value ? formatDisplayPath(outputDir.value) : t('common.sameAsSource'),
     type: 'custom',
     group: t('video.group.output'),
   })
@@ -510,12 +530,13 @@ async function ensureCore() {
   }
 }
 
-/** 选择文件 = 追加（去重）；处理中不重开面板，避免队列索引错位。 */
+/** 选择文件 = 追加（去重）；处理中 / 完成闪现不重开面板，避免队列索引错位或清掉完成态。 */
 async function pickInput() {
-  if (st.busy || isDownloading.value) return
+  if (st.busy || st.doneFlash || isDownloading.value) return
   await withSuppressBlur(async () => {
     const paths = await invoke<string[]>(CMD.pickFiles, {
       allowsMultiple: true,
+      canChooseDirectories: false,
       allowedExtensions: [...VIDEO_EXTENSIONS],
     })
     if (paths.length > 0) {
@@ -538,6 +559,7 @@ async function openClipEditor() {
     const picked = await withSuppressBlur(() =>
       invoke<string[]>(CMD.pickFiles, {
         allowsMultiple: true,
+        canChooseDirectories: false,
         allowedExtensions: [...VIDEO_EXTENSIONS],
       }),
     )
@@ -547,17 +569,27 @@ async function openClipEditor() {
   // 顺序：先隐藏主窗（焦点还给原 app），再创建剪辑窗口接管键盘——
   // 反过来会在剪辑窗口拿到 key 后被主窗 hide 的 restore_captured 抢走焦点。
   try {
-    await invoke(CMD.hideWindow)
+    await hideWindowAsync()
     await invoke(CMD.videoClipOpen, { paths })
   } catch (e) {
     appStore.showStatus(String(e), { kind: 'error', duration: 4000 })
   }
 }
 
-/** 清空选择（探测中的回写按路径存在性自愈，无需代次作废）。 */
+function clearDoneFlash() {
+  if (doneTimer) {
+    clearTimeout(doneTimer)
+    doneTimer = undefined
+  }
+  st.doneFlash = false
+}
+
+/** 清空选择（面板「清空」/ 完成收尾 / 新会话）：探测中的回写按路径存在性自愈，无需代次作废。 */
 function resetSelection() {
+  clearDoneFlash()
   st.paths = []
   st.metas = []
+  st.percent = 0
 }
 
 /** 替换选择（跨扩展投递 / 新会话）：去重后重置列表并逐个探测。 */
@@ -610,14 +642,15 @@ async function probeInputs(paths: string[]) {
   }
 }
 
-/** 面板逐项移除；处理中清单是队列索引基准，禁止变动。 */
+/** 面板逐项移除；处理中 / 完成闪现清单是队列索引基准，禁止变动。 */
 function removeInput(index: number) {
-  if (st.busy) return
+  if (st.busy || st.doneFlash) return
   st.paths.splice(index, 1)
   st.metas.splice(index, 1)
 }
 
 async function pickOutputDir() {
+  if (st.busy || st.doneFlash) return
   const selected = await withSuppressBlur(() => invoke<string>(CMD.pickDirectory))
   if (selected) {
     outputDir.value = selected
@@ -627,6 +660,7 @@ async function pickOutputDir() {
 
 /** 恢复为与源文件同目录（清空 config.outputDir） */
 function resetOutputDir() {
+  if (st.busy || st.doneFlash) return
   outputDir.value = ''
   config.outputDir = ''
 }
@@ -643,7 +677,7 @@ function onSettingsExecute(item: SettingItem) {
   // 「视频文件」行回车 = 行尾主操作（同按钮守卫）：
   // 处理中 → 取消；未就绪 → 下载；已选文件未处理 → 开始；空闲 → 选择文件。
   if (item.id === 'source') {
-    if (!statusLoaded.value) return
+    if (!statusLoaded.value || st.doneFlash) return
     if (st.busy) {
       void cancelJob()
       return
@@ -771,21 +805,35 @@ function advanceQueue() {
   else finishBatch(false)
 }
 
+/** 完成收尾：满进度 + 完成文案停留 600ms（统一处理态）→ 清空选择回到初始态。 */
+function flashDone() {
+  clearDoneFlash()
+  st.doneFlash = true
+  st.percent = 100
+  doneTimer = setTimeout(() => {
+    doneTimer = undefined
+    st.doneFlash = false
+    st.percent = 0
+    resetSelection()
+  }, 600)
+}
+
 /** 收束整批：单文件保持原文案，多文件汇总（取消不区分）。
- *  全部成功 → toast 后清空选择（面板消失、行尾回到「选择」）；失败/取消保留列表便于重试。 */
+ *  全部成功 → toast + 完成闪现 600ms 后清空选择；失败/取消保留列表便于重试。 */
 function finishBatch(cancelled: boolean) {
   st.queueActive = false
   st.busy = false
-  st.percent = 0
   if (cancelled) {
+    st.percent = 0
     appStore.showStatus(t('video.canceled'))
     return
   }
   if (st.total === 1) {
     if (st.failed === 0) {
       appStore.showStatus(t('video.processComplete'))
-      resetSelection()
+      flashDone()
     } else {
+      st.percent = 0
       appStore.showStatus(`${t('video.failed')}：${lastErrorMessage || t('common.unknownError')}`, {
         duration: 5000,
         kind: 'error',
@@ -795,8 +843,9 @@ function finishBatch(cancelled: boolean) {
   }
   if (st.failed === 0) {
     appStore.showStatus(t('video.batchDone', { n: st.done }))
-    resetSelection()
+    flashDone()
   } else {
+    st.percent = 0
     appStore.showStatus(
       t('video.batchDonePartial', { done: st.done, n: st.total, failed: st.failed }),
       {
@@ -841,6 +890,8 @@ watch(
     pendingInputPaths.value = []
     // 队列进行中不接受新投递（paths 是队列索引基准，中途替换会错位；实际不可达——面板互斥，防御）
     if (st.busy) return
+    // 完成闪现期间到达的新选择取代完成态（否则 600ms 后会把新列表清掉）
+    if (st.doneFlash) clearDoneFlash()
     holdSelection = true
     setInputs(paths)
   },

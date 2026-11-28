@@ -751,10 +751,15 @@ impl PickOptions {
         }
     }
 
-    pub fn files(allows_multiple: bool, allowed_extensions: Vec<String>) -> Self {
+    /// 文件选择器；`can_choose_directories` 同时允许选目录（混合多选，如压缩选源）。
+    pub fn files(
+        allows_multiple: bool,
+        can_choose_directories: bool,
+        allowed_extensions: Vec<String>,
+    ) -> Self {
         Self {
             can_choose_files: true,
-            can_choose_directories: false,
+            can_choose_directories,
             allows_multiple,
             allowed_extensions,
         }

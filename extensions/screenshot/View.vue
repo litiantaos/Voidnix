@@ -2,7 +2,7 @@
   <div class="flex-col-view">
     <BaseSettingsList :items="items" shortcut-id="screenshot" @execute="onExecute">
       <template #trailing-savePath>
-        <BaseButton @click.stop="pickSavePath">{{ t('screenshot.select') }}</BaseButton>
+        <BaseButton @click.stop="pickSavePath">{{ t('common.select') }}</BaseButton>
       </template>
     </BaseSettingsList>
   </div>
@@ -13,6 +13,7 @@ import { computed } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { CMD } from '@/commands'
 import { withSuppressBlur } from '@/stores/app'
+import { formatDisplayPath } from '@/utils/format'
 import { t } from '@/runtime/i18n'
 import { config as screenshotConfig } from './config'
 import BaseSettingsList from '@/components/ui/BaseSettingsList.vue'
@@ -33,8 +34,7 @@ async function pickSavePath() {
 }
 
 function savePathDisplay(path: string): string {
-  if (!path) return '~/Downloads'
-  return path.replace(/^\/Users\/[^/]+/, '~')
+  return path ? formatDisplayPath(path) : '~/Downloads'
 }
 
 function onExecute(item: SettingItem) {

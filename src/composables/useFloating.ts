@@ -1,4 +1,4 @@
-import { watch, onUnmounted, nextTick, type Ref } from 'vue'
+import { watch, onMounted, onUnmounted, onDeactivated, nextTick, type Ref } from 'vue'
 import {
   computePosition,
   autoUpdate,
@@ -18,7 +18,7 @@ interface UseFloatingOptions {
 }
 
 /**
- * 定位 + 进出场动画时序内聚。
+ * 定位 + 进出场动画时序内聚 + 瞬态生命周期收口（窗口隐藏 / KeepAlive 停用即收起）。
  *
  * 跳变根因：Transition 的进场动画（rAF 驱动）与 computePosition 的 resolve（microtask）
  * 竞态——元素可能在位置精确前就开始变可见。治本：让进场动画等到定位完成之后才开始。
@@ -120,7 +120,32 @@ export function useFloating(
     }
   })
 
+  /**
+   * 视口/宿主生命周期收口（与 useActionPanel 同一范式）：浮层是瞬态 UI，
+   * KeepAlive 切屏（主快捷键回主界面 / 换扩展 / 进出子视图）或窗口隐藏即收起。
+   *
+   * - window-hiding：前端 hideWindow 隐藏前的同步通知（主流路径）
+   * - window-hidden：Rust hide_main 隐藏后的权威广播（video 剪辑交接 / 剪贴板粘贴 /
+   *   截图 / clean-mode / finder-ext 等不经前端 hideWindow 的直调路径）
+   *
+   * 两者都只做浮层收起，不把 window-hidden 并入 window-hiding——直调路径未做（也不
+   * 应在此补做）前端隐藏前的 compositing 释放 / 搜索作废 / 剪贴板归位等时序敏感编排。
+   * Teleport 到 body 的面板不随宿主 deactivate 移除，isOpen 残留会让它在下一屏出现
+   * ——锚点已随实例移入缓存容器，Floating UI 重算 rect 塌到视口左上角。
+   * 消费者只声明 isOpen，生命周期收口由本 composable 统一承担。
+   */
+  function dismiss() {
+    options.isOpen.value = false
+  }
+
+  onDeactivated(dismiss)
+  onMounted(() => {
+    window.addEventListener('window-hiding', dismiss)
+    window.addEventListener('window-hidden', dismiss)
+  })
   onUnmounted(() => {
+    window.removeEventListener('window-hiding', dismiss)
+    window.removeEventListener('window-hidden', dismiss)
     cleanup?.()
     cleanup = null
   })

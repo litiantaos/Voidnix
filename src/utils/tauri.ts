@@ -15,14 +15,17 @@ export interface RawSearchResult {
   parent: string | null
 }
 
-export function hideWindow(auto = false) {
+/** 隐藏主窗（可等待）：先派发前端预隐藏通知，再 invoke；返回 Rust 隐藏完成 Promise。
+ *  需要「隐藏完成后再继续」的编排（video 剪辑交接）用，调用方负责 catch。 */
+export function hideWindowAsync(auto = false): Promise<void> {
   // 通知 ContentView 释放 KeepAlive 缓存的扩展视图 DOM + compositing layer
   window.dispatchEvent(new CustomEvent('window-hiding'))
-  if (auto) {
-    invoke(CMD.hideWindow, { auto: true }).catch(() => {})
-  } else {
-    invoke(CMD.hideWindow).catch(() => {})
-  }
+  return auto ? invoke<void>(CMD.hideWindow, { auto: true }) : invoke<void>(CMD.hideWindow)
+}
+
+/** 隐藏主窗（fire-and-forget，错误静默）。 */
+export function hideWindow(auto = false) {
+  hideWindowAsync(auto).catch(() => {})
 }
 
 /** 显示主窗口（从隐藏呼出：先切视图再 show，避免渲染旧视图闪现）。

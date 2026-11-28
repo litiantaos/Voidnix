@@ -3,6 +3,7 @@ import '@/locales'
 import {
   getParentPath,
   formatPathParts,
+  formatDisplayPath,
   formatBytes,
   formatRate,
   toErrorMessage,
@@ -52,6 +53,19 @@ describe('getParentPath', () => {
     expect(getParentPath(null)).toBe('')
     expect(getParentPath(undefined)).toBe('')
     expect(getParentPath(123)).toBe('')
+  })
+})
+
+describe('formatDisplayPath', () => {
+  it('家目录缩写，其它路径原样', () => {
+    expect(formatDisplayPath('/Users/john/Desktop/out')).toBe('~/Desktop/out')
+    expect(formatDisplayPath('/tmp/out')).toBe('/tmp/out')
+  })
+
+  it('空值 / 非字符串安全处理', () => {
+    expect(formatDisplayPath('')).toBe('')
+    expect(formatDisplayPath(null)).toBe('')
+    expect(formatDisplayPath(undefined)).toBe('')
   })
 })
 

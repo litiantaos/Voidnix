@@ -11,7 +11,6 @@ registerMessages({
   'screenshot.trimNewlines': { 'zh-CN': '去换行', en: 'Trim Newlines' },
   'screenshot.trimEmptyLines': { 'zh-CN': '去空行', en: 'Trim Empty Lines' },
   'screenshot.savePath': { 'zh-CN': '保存位置', en: 'Save Location' },
-  'screenshot.select': { 'zh-CN': '选择', en: 'Select' },
 
   // ─── 截图独立窗口（AnnotationPalette / PinWindow / Operation） ──
   'screenshot.save': { 'zh-CN': '保存', en: 'Save' },

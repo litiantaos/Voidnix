@@ -60,10 +60,19 @@ export function formatRate(
   return `${formatBytes(bytesPerSec, opts)}/s`
 }
 
+/**
+ * 家目录缩写（列表副标题 / 输出目录 / 保存位置共用）：`/Users/<name>` → `~`。
+ * 空值 / 非字符串返回空串，调用方自行给默认文案。
+ */
+export function formatDisplayPath(path: unknown): string {
+  if (typeof path !== 'string' || !path) return ''
+  return path.replace(/^\/Users\/[^/]+/, '~')
+}
+
 export function formatPathParts(path: unknown): { head: string; tail: string } {
   if (typeof path !== 'string' || !path) return { head: '', tail: '' }
 
-  const displayPath = path.replace(/^\/Users\/[^/]+/, '~')
+  const displayPath = formatDisplayPath(path)
 
   const lastSlashIndex = displayPath.lastIndexOf('/')
 

@@ -37,10 +37,6 @@ export function fileNameFromPath(path: string): string {
   return parts[parts.length - 1] || path
 }
 
-export function displayPath(path: string): string {
-  return path.replace(/^\/Users\/[^/]+/, '~')
-}
-
 export function formatDuration(secs: number): string {
   if (!Number.isFinite(secs) || secs <= 0) return '—'
   const s = Math.round(secs)

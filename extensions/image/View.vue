@@ -68,9 +68,9 @@
     </div>
 
     <!-- 已选图片面板（清单为主信息；主操作与进度归「图片文件」行尾）：
-         空闲 = 标题 + 数量 + 行清单 + 添加；处理中 = 任务名 + 批量计数 / 阶段后缀，行操作锁定 -->
+         空闲 = 标题 + 数量 + 行清单 + 清空 / 添加；处理中 = 任务名 + 批量计数 / 阶段后缀，行操作锁定 -->
     <section v-if="images.length > 0" m="x-3" mb="3" p="3" class="soft-card">
-      <!-- min-h-7：处理中「添加」隐藏后头部保持按钮行高，不塌 12px -->
+      <!-- min-h-7：处理中「清空 / 添加」隐藏后头部保持按钮行高，不塌 12px -->
       <div flex items="center" justify="between" gap="3" min-h="7">
         <div flex items="center" gap="2" min-w="0">
           <span text="xs secondary" font="medium" shrink="0">{{ headerTitle }}</span>
@@ -79,9 +79,12 @@
             t('image.fileCount', { n: images.length })
           }}</span>
         </div>
-        <BaseButton v-if="!processing" icon="i-ri-add-line" @click.stop="pickInput">{{
-          t('image.add')
-        }}</BaseButton>
+        <div v-if="!listLocked" flex gap="2">
+          <BaseButton @click.stop="reset">{{ t('common.clear') }}</BaseButton>
+          <BaseButton icon="i-ri-add-line" @click.stop="pickInput">{{
+            t('common.add')
+          }}</BaseButton>
+        </div>
       </div>
       <!-- 行区限高：超过 5 张时只滚清单，头部固定，面板不把表单顶出首屏 -->
       <div ref="fileListRef" mt="2" class="hide-scrollbar max-h-48 overflow-y-auto">
@@ -118,7 +121,7 @@
               :title="t('image.processed')"
             ></i>
           </div>
-          <template v-if="!processing">
+          <template v-if="!listLocked">
             <template v-if="tool === 'stitch'">
               <BaseButton
                 icon="i-ri-arrow-up-line"
@@ -139,7 +142,7 @@
               @click.stop="removeAt(i)"
             />
           </template>
-          <!-- 处理中隐藏行操作，但保留同宽占位，清单列与行高不因此跳动 -->
+          <!-- 锁定期间隐藏行操作，但保留同宽占位，清单列与行高不因此跳动 -->
           <div v-else flex gap="2" shrink="0">
             <div v-if="tool === 'stitch'" class="h-7 w-7" aria-hidden="true" />
             <div v-if="tool === 'stitch'" class="h-7 w-7" aria-hidden="true" />
@@ -151,14 +154,15 @@
 
     <BaseSettingsList :items="items" @execute="onExecute">
       <!-- 图片文件行：副标题 = 移除背景引擎（仅移除背景模式展示）；
-           行尾默认「选择」，有待处理图追加「开始」（批量处理所有未出结果的图），
-           有结果 = 复制（当前张）+ 保存（全部），处理中 = 不定进度 -->
+           行尾未选 = 「选择」，已选 = 开始 / 复制 + 保存（追加归面板「添加」），处理中 = 不定进度 -->
       <template #trailing-source>
         <div v-if="processing || doneFlash" class="w-40" shrink="0">
           <BaseProgress :value="taskProgress" />
         </div>
         <div v-else flex gap="2">
-          <BaseButton @click.stop="pickInput">{{ t('image.select') }}</BaseButton>
+          <BaseButton v-if="images.length === 0" @click.stop="pickInput">{{
+            t('common.select')
+          }}</BaseButton>
           <template v-if="tool === 'removeBg'">
             <BaseButton v-if="pendingCount > 0" variant="primary" @click.stop="removeBg">{{
               t('common.start')
@@ -202,10 +206,12 @@
 
       <template #trailing-outputDir>
         <div flex gap="2">
-          <BaseButton v-if="config.outputDir" @click.stop="resetOutputDir">{{
-            t('image.sameDir')
+          <BaseButton v-if="config.outputDir" :disabled="listLocked" @click.stop="resetOutputDir">{{
+            t('common.sameFolder')
           }}</BaseButton>
-          <BaseButton @click.stop="pickOutputDir">{{ t('image.select') }}</BaseButton>
+          <BaseButton :disabled="listLocked" @click.stop="pickOutputDir">{{
+            t('common.select')
+          }}</BaseButton>
         </div>
       </template>
     </BaseSettingsList>
@@ -220,7 +226,7 @@ import { CMD } from '@/commands'
 import { useAppStore, withSuppressBlur } from '@/stores/app'
 import { useScreenSummary } from '@/composables/useScreenSummary'
 import { isTauri } from '@/utils/tauri'
-import { joinMeta } from '@/utils/format'
+import { formatDisplayPath, joinMeta } from '@/utils/format'
 import BaseSettingsList from '@/components/ui/BaseSettingsList.vue'
 import BaseProgress from '@/components/ui/BaseProgress.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -233,7 +239,6 @@ import {
   IMAGE_EXTENSIONS,
   RESIZE_PRESETS,
   buildOutputPath,
-  displayPath,
   fileNameFromPath,
   formatMetaColumns,
   type ImageMeta,
@@ -366,6 +371,8 @@ const pendingCount = computed(() => images.value.filter((p) => !bgResults.value.
 const canStitch = computed(() => images.value.length >= 2)
 /** 导出中（批量保存逐张写盘）：防重复点击叠跑 */
 const exporting = ref(false)
+/** 清单锁定：处理中 / 完成闪现 / 保存导出期间（增删 / 排序 / 面板操作锁定；切换当前张不受影响） */
+const listLocked = computed(() => processing.value || doneFlash.value || exporting.value)
 
 /** 引擎参数快照键：批次发起时的引擎 + 云端最长边（处理期间改设置不影响本轮，结束后整批作废）。 */
 function engineKey(): string {
@@ -575,7 +582,7 @@ function setCurrent(path: string) {
 
 /** 面板逐项移除；处理中清单是任务输入基准，禁止变动。 */
 function removeAt(index: number) {
-  if (processing.value) return
+  if (listLocked.value) return
   const removed = images.value[index]
   if (!removed) return
   images.value.splice(index, 1)
@@ -588,12 +595,13 @@ function removeAt(index: number) {
 }
 
 function moveUp(index: number) {
-  if (index <= 0) return
+  if (listLocked.value || index <= 0) return
   const list = images.value
   ;[list[index - 1], list[index]] = [list[index], list[index - 1]]
 }
 
 function moveDown(index: number) {
+  if (listLocked.value) return
   const list = images.value
   if (index >= list.length - 1) return
   ;[list[index + 1], list[index]] = [list[index], list[index + 1]]
@@ -673,6 +681,8 @@ onActivated(() => {
     holdInput = false
     return
   }
+  // 处理中 / 保存导出中保留现场（同 video / archive 的处理上下文语义）；完成闪现期照常重置
+  if (processing.value || exporting.value) return
   reset()
 })
 onMounted(() => window.addEventListener('window-focused', refreshScreenHeightIfActive))
@@ -772,8 +782,8 @@ const items = computed<SettingItem[]>(() => {
 
   list.push({
     id: 'outputDir',
-    title: t('image.outputDir'),
-    subtitle: config.outputDir ? displayPath(config.outputDir) : t('image.sameAsSource'),
+    title: t('common.outputDir'),
+    subtitle: config.outputDir ? formatDisplayPath(config.outputDir) : t('common.sameAsSource'),
     type: 'custom',
     group: t('image.group.output'),
   })
@@ -817,7 +827,7 @@ function sortByFileName(files: string[]): string[] {
 
 /** 选择图片 = 追加（去重）；已选清单是拼接顺序 / 当前张的唯一入口。 */
 async function pickInput() {
-  if (processing.value) return
+  if (listLocked.value) return
   await withSuppressBlur(async () => {
     const paths = await invoke<string[]>(CMD.pickFiles, {
       allowsMultiple: true,
@@ -846,12 +856,13 @@ watch(
   (paths) => {
     if (!paths.length) return
     pendingInputPaths.value = []
+    // 处理中 / 保存导出中不接受替换（清单是任务输入基准；导出侧已锁定面板操作）
+    if (processing.value || exporting.value) return
     holdInput = true
     // 投递未触发激活（本视图已激活）时本帧内即清零，避免残留标记吞掉下一次 fresh 重置
     void nextTick(() => {
       holdInput = false
     })
-    if (processing.value) return
     if (paths.length === 1) {
       tool.value = 'removeBg'
       addInputs(paths)
@@ -1005,11 +1016,13 @@ function stitchFingerprint(): string {
 // ── 输出目录 ──
 
 async function pickOutputDir() {
+  if (listLocked.value) return
   const selected = await withSuppressBlur(() => invoke<string>(CMD.pickDirectory))
   if (selected) config.outputDir = selected
 }
 
 function resetOutputDir() {
+  if (listLocked.value) return
   config.outputDir = ''
 }
 

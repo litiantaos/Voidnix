@@ -19,6 +19,8 @@ interface SettingItemBase {
   group?: string
   /** 标题色调（accent 强调 / danger 危险），透传 BaseListItem.tone */
   tone?: 'accent' | 'danger'
+  /** 行尾槽按可用宽度伸展（可编辑字段行：输入框占满标题外剩余宽度） */
+  trailingGrow?: boolean
 }
 
 export type SettingItem =

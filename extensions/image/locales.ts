@@ -10,9 +10,6 @@ registerMessages({
   'image.result': { 'zh-CN': '处理结果', en: 'Result' },
 
   // 按钮
-  'image.select': { 'zh-CN': '选择', en: 'Select' },
-  'image.add': { 'zh-CN': '添加', en: 'Add' },
-  'image.sameDir': { 'zh-CN': '同目录', en: 'Same Folder' },
   'image.copy': { 'zh-CN': '复制', en: 'Copy' },
   'image.save': { 'zh-CN': '保存', en: 'Save' },
 
@@ -47,8 +44,6 @@ registerMessages({
   'image.gap': { 'zh-CN': '间距', en: 'Gap' },
 
   // 输出
-  'image.outputDir': { 'zh-CN': '输出目录', en: 'Output Folder' },
-  'image.sameAsSource': { 'zh-CN': '与源文件相同', en: 'Same as source' },
   'image.group.output': { 'zh-CN': '输出', en: 'Output' },
 
   // 处理态（面板标题 + 图片文件行尾进度，见 docs/design.md「处理态」）

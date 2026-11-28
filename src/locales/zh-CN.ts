@@ -14,6 +14,12 @@ export const zhCNMessages: Msgs = {
   'common.save': { 'zh-CN': '保存' },
   'common.delete': { 'zh-CN': '删除' },
   'common.add': { 'zh-CN': '添加' },
+  'common.clear': { 'zh-CN': '清空' },
+  'common.select': { 'zh-CN': '选择' },
+  // 输出目录行（video / image / archive 共用表现：标题 / 默认副标题 / 重置按钮）
+  'common.outputDir': { 'zh-CN': '输出目录' },
+  'common.sameAsSource': { 'zh-CN': '与源文件相同' },
+  'common.sameFolder': { 'zh-CN': '同目录' },
   'common.loading': { 'zh-CN': '加载中' },
   // 需 API 配置的扩展未就绪空态（BaseSetupState）的主按钮，跳转目标由各扩展决定
   'common.goConfigure': { 'zh-CN': '去配置' },
@@ -29,8 +35,6 @@ export const zhCNMessages: Msgs = {
   'common.operationFailed': { 'zh-CN': '操作失败' },
   'common.networkError': { 'zh-CN': '网络错误，请稍后重试。' },
   'common.group.general': { 'zh-CN': '通用' },
-  // 处理态任务行独立分组（扩展主操作 + 进度；见 docs/design.md「处理态」）
-  'common.group.task': { 'zh-CN': '任务' },
 
   // ─── search ──────────────────────────────────
   'search.placeholder': { 'zh-CN': '搜索应用、文件、扩展等' },
