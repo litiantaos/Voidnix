@@ -63,7 +63,7 @@ export default defineExtension({
 
 含 native/ 的扩展在 Rust `setup` 内 `menubar::register(MenuBarContribution)` 声明贡献段：
 
-- `title: &'static str`：分组标题（disabled 项渲染，如「保持唤醒」/「代理」）
+- `title: &'static str`：分组标题（disabled 项渲染，如「保持系统唤醒」/「代理」）
 - `build: Arc<dyn Fn(&AppHandle) -> Vec<MenuEntry>>`：返回当前菜单快照。空 `Vec` = 该扩展当前不贡献（不参与菜单、不影响图标可见性）
 - `on_event: Arc<dyn Fn(&AppHandle, &str)>`：收到所有点击的 item id，扩展自行过滤归属项（约定 id 以扩展 id 为前缀避免碰撞，如 `proxy_toggle`）
 

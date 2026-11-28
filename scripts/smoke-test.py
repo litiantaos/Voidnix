@@ -506,7 +506,7 @@ def test_extension_views(rc: ResultCollector):
     mainview_exts = [
         ('clip', '剪贴板', SETTLE_DEFAULT), ('sett', '设置', SETTLE_DEFAULT),
         ('uuid', 'UUID', SETTLE_INSTANT),
-        ('system', '系统状态', SETTLE_NETWORK), ('awake', '保持唤醒', SETTLE_DEFAULT),
+        ('system', '系统状态', SETTLE_NETWORK), ('awake', '保持系统唤醒', SETTLE_DEFAULT),
         ('screenshot', '截屏', SETTLE_INSTANT),
         ('window', '窗口管理', SETTLE_DEFAULT), ('proxy', '代理', SETTLE_NETWORK),
         ('agent', 'Agent', SETTLE_DEFAULT), ('translate', '翻译', SETTLE_DEFAULT),

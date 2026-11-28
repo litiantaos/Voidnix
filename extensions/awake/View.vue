@@ -93,11 +93,10 @@ const items = computed<SettingItem[]>(() => {
     {
       id: 'awake',
       title: t('awake.enable'),
-      subtitle: t('awake.enableHint'),
       type: 'toggle',
       value: isEnabled.value,
       update: toggleAwake,
-      group: t('awake.group.system'),
+      group: t('awake.group.general'),
     },
     {
       id: 'menubar',
@@ -107,7 +106,7 @@ const items = computed<SettingItem[]>(() => {
       update: (visible: boolean | string | number) => {
         awakeConfig.menubarToggleVisible = visible as boolean
       },
-      group: t('awake.group.system'),
+      group: t('awake.group.general'),
     },
   ]
   // 屏幕项依赖保持系统唤醒；未开启时不展示，避免“设置了但无效”的歧义。
@@ -117,7 +116,6 @@ const items = computed<SettingItem[]>(() => {
     {
       id: 'screenOpen',
       title: t('awake.screenOpen'),
-      subtitle: t('awake.screenOpenHint'),
       type: 'select',
       value: isPrivacy.value ? 'zero' : 'auto',
       options: [
@@ -132,7 +130,6 @@ const items = computed<SettingItem[]>(() => {
     {
       id: 'screenClosed',
       title: t('awake.screenClosed'),
-      subtitle: t('awake.screenClosedHint'),
       type: 'select',
       value: awakeConfig.screenPolicy,
       options: [

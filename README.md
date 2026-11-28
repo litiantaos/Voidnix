@@ -111,7 +111,7 @@ Once enabled, zsh shows frecency-ranked suggestions from your history as you typ
 
 ### Keep Awake
 
-A virtual external display keeps a MacBook awake with the lid closed and the display off. Available only on AC power.
+Keeps the system from sleeping with the lid closed and the display off; disables itself when the battery drops below 20%.
 
 ### System Status
 

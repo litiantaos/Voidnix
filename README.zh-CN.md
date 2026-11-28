@@ -111,7 +111,7 @@ Tauri + Rust | Vue 3 + Vite + Bun | UnoCSS | Pinia | SQLite
 
 ### 保持系统唤醒
 
-通过外接虚拟显示器实现 MacBook 合盖熄屏不休眠，仅在接入电源时可用。
+合盖后系统不睡眠、屏幕熄灭；电池低于 20% 时自动关闭。
 
 ### 系统状态
 

@@ -133,7 +133,7 @@ pub async fn is_awake_enabled(state: State<'_, AwakeState>) -> Result<bool, Stri
 async fn apply_privacy(app: &AppHandle, enabled: bool) -> Result<bool, String> {
     if enabled {
         if !app.state::<AwakeState>().enabled.load(Ordering::Relaxed) {
-            return Err("请先开启「系统唤醒」；开盖零亮度依赖它保持远控".into());
+            return Err("请先开启「保持系统唤醒」；开盖零亮度依赖它保持远控".into());
         }
         if sleep::has_external_display() {
             return Err("检测到外接显示器，零亮度模式无法遮挡外接屏".into());
@@ -541,7 +541,7 @@ impl Extension for AwakeExtension {
 
 /// 菜单快照：`menubar_visible` 开启时按扩展分组常驻贡献「保持系统唤醒」段。
 /// 未开启保持系统唤醒时只给总开关；开启后再追加开盖时屏幕 / 合盖时屏幕
-/// 二级菜单（勾选态分别反映 enabled / privacy / 当前策略）。关闭时返回空段。
+/// 二级菜单（父项标签带当前档位，子项勾选态反映 privacy / 当前策略）。关闭时返回空段。
 /// 文案与界面 View.vue 保持一致。
 fn build_awake(app: &AppHandle) -> Vec<MenuEntry> {
     let state = app.state::<AwakeState>();
@@ -549,43 +549,56 @@ fn build_awake(app: &AppHandle) -> Vec<MenuEntry> {
         return vec![];
     }
     let enabled = state.enabled.load(Ordering::Relaxed);
+    let privacy = state.privacy.load(Ordering::Relaxed);
     let dim = state.screen_policy.load(Ordering::Relaxed) == 1;
     let mut items = vec![MenuEntry::CheckItem {
         id: "awake_toggle".into(),
-        label: "开启系统唤醒".into(),
+        label: "开启唤醒".into(),
         checked: enabled,
     }];
     // 屏幕项依赖保持系统唤醒；未开启时只显示总开关，避免“设置了但无效”。
     if !enabled {
         return items;
     }
+    // 二级菜单父项不可勾选，标签直接带当前档位（收起状态可见）；
+    // 档位文案与子项共用同一份常量，防两处漂移。
+    const OPEN_AUTO: &str = "跟随系统";
+    const OPEN_ZERO: &str = "零亮度（隐私/远控）";
+    const CLOSED_SLEEP: &str = "睡眠";
+    const CLOSED_DIM: &str = "零亮度（远控）";
     items.extend([
         MenuEntry::Submenu {
-            label: "开盖时屏幕".into(),
+            label: format!(
+                "开盖时屏幕：{}",
+                if privacy { OPEN_ZERO } else { OPEN_AUTO }
+            ),
             items: vec![
                 MenuEntry::CheckItem {
                     id: "awake_open_auto".into(),
-                    label: "跟随系统".into(),
-                    checked: !state.privacy.load(Ordering::Relaxed),
+                    label: OPEN_AUTO.into(),
+                    checked: !privacy,
                 },
                 MenuEntry::CheckItem {
                     id: "awake_open_zero".into(),
-                    label: "零亮度（隐私/远控）".into(),
-                    checked: state.privacy.load(Ordering::Relaxed),
+                    label: OPEN_ZERO.into(),
+                    checked: privacy,
                 },
             ],
         },
         MenuEntry::Submenu {
-            label: "合盖时屏幕".into(),
+            label: format!(
+                "合盖时屏幕：{}",
+                if dim { CLOSED_DIM } else { CLOSED_SLEEP }
+            ),
             items: vec![
                 MenuEntry::CheckItem {
                     id: "awake_policy_sleep".into(),
-                    label: "显示睡眠（更省电）".into(),
+                    label: CLOSED_SLEEP.into(),
                     checked: !dim,
                 },
                 MenuEntry::CheckItem {
                     id: "awake_policy_dim".into(),
-                    label: "零亮度（远程可用）".into(),
+                    label: CLOSED_DIM.into(),
                     checked: dim,
                 },
             ],
