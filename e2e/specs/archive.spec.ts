@@ -100,11 +100,11 @@ test.describe('archive', () => {
     await expect(panel).toContainText('ZIP · 5 个条目 · 105 KB')
     await expect(panel.getByRole('button', { name: '移除文件' })).toBeVisible()
 
-    // 表单四行：模式 / 文件（自带主操作）/ 输出目录 / 查看压缩包（高级组末位）
+    // 表单四行：模式 / 文件（标题=当前模式，自带主操作）/ 输出目录 / 查看压缩包（高级组末位）
     const options = page.locator('.archive-view [role="option"]')
     await expect(options).toHaveCount(4, { timeout: 5000 })
     const sourceRow = page.locator('#si-source')
-    await expect(sourceRow).toContainText('单个压缩包')
+    await expect(sourceRow).toContainText('解压')
     // 已选后追加 / 替换归面板，文件行尾只留「开始」
     await expect(sourceRow.getByRole('button', { name: '选择', exact: true })).toHaveCount(0)
     await expect(sourceRow.getByRole('button', { name: '开始', exact: true })).toBeVisible()
@@ -115,7 +115,7 @@ test.describe('archive', () => {
     await expect(destRow).toContainText('与源文件相同')
     await expect(page.locator('.archive-view .group-header')).toHaveText(['通用', '输出', '高级'])
     // 选完压缩包焦点落在文件行（回车即主操作，同 video 源行语义）
-    await expect(page.locator('.archive-view .list-focus-row')).toContainText('文件')
+    await expect(page.locator('.archive-view .list-focus-row')).toContainText('解压')
 
     // 回车进入二级文件树：文件(1) → 输出目录(2) → 查看压缩包(3)
     await page.keyboard.press('ArrowDown')
@@ -149,11 +149,13 @@ test.describe('archive', () => {
   })
 
   test('空态：通用组内模式 + 文件行（压缩可选文件夹）', async ({ page }) => {
-    // 主界面搜索进入（无访达上下文）：单「通用」组 = 模式行 + 文件行（标题「文件」+ 右侧「选择」）
-    await expect(page.getByText('模式', { exact: true })).toBeVisible()
-    await expect(page.getByText('解压', { exact: true })).toBeVisible()
-    await expect(page.getByText('文件', { exact: true })).toBeVisible()
-    await expect(page.getByRole('button', { name: '选择' })).toBeVisible()
+    // 主界面搜索进入（无访达上下文）：单「通用」组 = 模式行（选中解压）+ 文件行（标题=当前模式 + 行尾「选择文件」）
+    const modeRow = page.locator('#si-mode')
+    await expect(modeRow).toContainText('模式')
+    await expect(modeRow).toContainText('解压')
+    const sourceRow = page.locator('#si-source')
+    await expect(sourceRow).toContainText('解压')
+    await expect(sourceRow.getByRole('button', { name: '选择文件', exact: true })).toBeVisible()
     // 文件组已并入通用组：整表只有一个分组标题；空态无已选清单面板
     await expect(page.locator('.archive-view .group-header')).toHaveCount(1)
     await expect(page.locator('.archive-view .group-header')).toHaveText('通用')
@@ -161,13 +163,13 @@ test.describe('archive', () => {
     await expect(page.getByRole('button', { name: '开始' })).toHaveCount(0)
 
     // 解压选源：只允许文件（压缩包），不允许目录
-    await page.getByRole('button', { name: '选择' }).click()
+    await page.getByRole('button', { name: '选择文件', exact: true }).click()
     expect(await lastPickerArgs(page)).toMatchObject({ allowsMultiple: false })
     expect((await lastPickerArgs(page)).canChooseDirectories).toBe(false)
 
     // 切「压缩」：多选 + 允许选文件夹（源可以是目录）
     await selectMode(page, '压缩')
-    await page.getByRole('button', { name: '选择' }).click()
+    await page.getByRole('button', { name: '选择文件', exact: true }).click()
     expect(await lastPickerArgs(page)).toMatchObject({ allowsMultiple: true })
     expect((await lastPickerArgs(page)).canChooseDirectories).toBe(true)
 
@@ -175,7 +177,7 @@ test.describe('archive', () => {
     await page.evaluate(() => (document.activeElement ?? {}).blur?.())
     await page.keyboard.press('ArrowDown')
     await page.keyboard.press('Enter')
-    await expect(page.getByRole('button', { name: '选择' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '选择文件', exact: true })).toBeVisible()
     expect((await lastPickerArgs(page)).canChooseDirectories).toBe(true)
   })
 
@@ -204,7 +206,7 @@ test.describe('archive', () => {
       '过滤',
     ])
     const sourceRow = page.locator('#si-source')
-    await expect(sourceRow).toContainText('可多选文件或文件夹')
+    await expect(sourceRow).toContainText('压缩')
     await expect(sourceRow.getByRole('button', { name: '选择', exact: true })).toHaveCount(0)
     await expect(sourceRow.getByRole('button', { name: '开始', exact: true })).toBeVisible()
     const destRow = page.locator('#si-destDir')
