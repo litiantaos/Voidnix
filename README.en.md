@@ -1,6 +1,6 @@
 # Voidnix
 
-**English** | [简体中文](./README.md)
+[简体中文](./README.md) | **English**
 
 > The Chinese [README](./README.md) is the primary documentation.
 

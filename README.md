@@ -1,6 +1,6 @@
 # Voidnix
 
-[English](./README.en.md) | **简体中文**
+**简体中文** | [English](./README.en.md)
 
 macOS 效率启动器。模块化架构，极简设计，原生性能。
 
