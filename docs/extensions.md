@@ -39,7 +39,7 @@ export default defineExtension({
 ### 能力槽（按需声明，均有真实消费者）
 
 - `search`：SearchProvider.dynamic 单通道召回（消费者见下「搜索集成」）
-- `onExecute`：搜索结果回车动作，扩展私有（无消费者）
+- `onExecute`：搜索结果回车动作，扩展私有语义（框架只负责分派调用）
 - `mainView`：主视图组件（19 扩展；直接传组件，静态 import）
 - `searchBarAccessory`：搜索栏右侧配件（9：clipboard/agent/translate/proxy/ai-providers/notes/system-status/image/ai-gateway）
 - `subviews`：扩展私有命名子视图：`id → { view, title, height? }`，三者同属一屏、合并声明（11：screenshot{ocr}、clipboard{config}、agent{config}、translate{config}、proxy{subscriptions/config/connections/rules/logs}、homebrew{detail}、notes{config}、system-status{config}、finder-ext{openWith}、archive{entries}、image{config}）。`view` 直接传组件；`title` 是搜索栏 placeholder「搜索{title}」+ 最近使用行标题「扩展名 · {title}」的单一来源（必填，`check:extension-subviews` 校验非空且同扩展内唯一）；`height` 覆盖扩展 `windowHeight`（语义同下，可省略）。**子视图（二级/三级）内点击搜索栏扩展标签直接回该扩展 mainView（一级）**，悬停标签出现的 × 仍是关闭扩展（清过滤词 / 退出，与标签点击语义分离）
@@ -67,7 +67,7 @@ export default defineExtension({
 - `build: Arc<dyn Fn(&AppHandle) -> Vec<MenuEntry>>`：返回当前菜单快照。空 `Vec` = 该扩展当前不贡献（不参与菜单、不影响图标可见性）
 - `on_event: Arc<dyn Fn(&AppHandle, &str)>`：收到所有点击的 item id，扩展自行过滤归属项（约定 id 以扩展 id 为前缀避免碰撞，如 `proxy_toggle`）
 
-`MenuEntry` 四态：`Item{id,label,enabled}` / `CheckItem{id,label,checked}` / `Submenu{label,items}` / `Separator`。状态变更后调 `menubar::refresh(&app)` 触发重建。菜单渲染规则、托盘图标可见性开关与现有消费者（awake / proxy）见 [AGENTS.md](../AGENTS.md)「菜单栏」节。
+`MenuEntry` 四态：`Item{id,label,enabled}` / `CheckItem{id,label,checked}` / `Submenu{label,items}` / `Separator`。状态变更后调 `menubar::refresh(&app)` 触发重建。菜单渲染规则与托盘图标可见性开关见 [AGENTS.md](../AGENTS.md)「菜单栏」节；Rust 侧现有消费者：awake / proxy / system-status / screenshot。
 
 ### UI 规约补充
 
@@ -129,20 +129,22 @@ interface SearchContext {
 }
 ```
 
-- `kind` 严格枚举：`application | folder | file | extension | clipboard | web`（folder/file 同组）。扩展须正确设置，否则分组错乱。
+- `kind` 严格枚举：`application | folder | file | extension | clipboard | web | recent`（folder/file 同组；`recent` 仅框架合成的最近使用行，扩展禁止产出）。扩展须正确设置，否则分组错乱。
 - `boost?`：扩展可选组内优先级提示（默认 0），`finalScore = fuzzy(title,query) + boost`。调整相关性**只能**通过 boost（score 框架独占）。
 - 扩展返回 `ProviderResult`（Omit extId/source），框架注入 extId 与 source（全局模式 + kind=extension 时自动注入来源扩展显示名，UI 右侧标注）。
 
 ### 执行分派（框架内置契约）
 
-搜索结果回车由 `data.kind` 分派：
+搜索结果回车由 `data.kind` 与框架合成 id 分派：
 
-- `data.kind === 'extension' && data.extId` → **框架内置激活**（setActiveExtension），不走 onExecute（扩展入口结果，由 keywordSearchAll 产出）
+- `id === SEARCH.TOOLS_HINT_ID`（默认列表尾部提示行）→ 打开 `/` 工具列表
+- `data.kind === 'recent' && data.extId`（框架合成的最近使用行）→ `resumeScreen` 恢复该屏现场，不走 onExecute
+- `data.kind === 'extension' && data.extId` → **框架内置激活**（activateExtension → setActiveExtension），不走 onExecute（扩展入口结果由 keywordSearchAll 产出，dynamic 也可产出同形态结果触发激活）
 - 其余 → 扩展 `onExecute` 槽，执行后框架回全局模式 + 隐藏窗口
 
 ### 管道层次（不可破坏）
 
-去重 → 分组（带过滤）→ 组间定序 → 组内排序 → 组内限流。组间序由 `constants.GROUP_ORDER` 锁死（`application → extension → file → clipboard → web`），不开放给扩展调整。扩展调整相关性的唯一通道：`data.kind` 归组（组间位）+ `boost`（组内位）。
+去重 → 分组（带过滤）→ 组间定序 → 组内排序 → 组内限流。组间序由 `constants.GROUP_ORDER` 锁死（`recent → application → extension → file → clipboard → web`，recent 仅默认列表），不开放给扩展调整。扩展调整相关性的唯一通道：`data.kind` 归组（组间位）+ `boost`（组内位）。
 
 ## 扩展配置（defineConfig）
 
@@ -157,11 +159,11 @@ config.maxDays = 60 // 自动写盘
 ```
 
 - 第一参数为完整 plugin-store path（不含 `.json` 后缀），扩展用 `extensions/<id>/config`，框架级用 `config/settings`。
-- backfill 类型守卫：磁盘值类型与 default 不符则丢弃；`isStillDefault` 走递归 deepEqual（顺序无关）。
-- 写盘深克隆 + race 保护：序列化与并发变更互不竞争；启动期 `isLoading` 抑制 watch 冗余写；退出 `onCloseRequested` flush 防抖窗口内变更。
+- backfill 类型守卫：磁盘值类型与 default 不符则丢弃；写入前经递归 deepEqual 判定「当前值是否仍为 default」（顺序无关），用户已改则跳过覆盖。
+- 写盘防抖（300ms）+ 持续变更防饿死（pending 超 2s 强制 flush）；启动期 `isLoading` 抑制 watch 冗余写；退出 `onCloseRequested` flush 防抖窗口内变更。
 - 不订阅 plugin-store `onChange`：其 `set` 会向本进程回放 `store://change`（无来源标识），回灌会以旧快照覆盖 emit 到达前已 mutate 的新值（实测复现）；所有 config 仅在 main 窗口持有（子窗口纯内存 reactive），无跨窗口同步需求。
 - schema 变更：优先第三参 `onLoad` 迁移钩子（backfill 后、`resolveReady` 前同步执行，全部 `whenConfigReady` 等待者读到迁移后形态；幂等，样板 `ai-providers.ts`）；无法迁移的破坏性变更直接删磁盘 config.json 按 defaults 重建。
-- store 实例缓存（文件级 `Map<storePath, Store>`），watch 回调复用，禁止每次保存重新 `load()`。
+- store 实例缓存（文件级 `Map<storePath, Promise<Store>>`，并发 getStore 共享同一 in-flight load），watch 回调复用，禁止每次保存重新 `load()`。
 - 加载异步竞态：`load()` 异步，扩展 setup 早期可能读 defaults。安全参数由 Rust clamp 兜底。
 - 资源上限（agent 专属）：plain `BOUNDS` const 表达 floor/cap，**权威在 Rust `native/policy.rs`**，TS 仅 UI 镜像，详见 [agent.md](./extensions/agent.md)。
 - 含 Rust 命令同步的配置按**数据位置**分两类同步规约：
@@ -191,7 +193,7 @@ config.maxDays = 60 // 自动写盘
 扩展命令与生命周期分离注册：
 
 1. **命令**：`#[tauri::command]` 函数由 `sync-extensions` 扫描，生成 `extensions.rs` 的 `configure_app!` 宏（单一全局 `generate_handler!`），前端裸名 `invoke('cmd')` 路由。Tauri 2 插件命令需 `plugin:name|cmd` 格式，裸名只路由全局 `invoke_handler`，故扩展命令必须全局注册。
-2. **生命周期**：`Extension` trait（`runtime/registry.rs`），在 `lib.rs` 的 `ExtensionRegistry` 注册，提供 `setup` 钩子（并行 bootstrap via `join_all`）。命令执行依赖的 State（DB 等）在 `setup` 内 `app.manage`。
+2. **生命周期**：`Extension` trait（`runtime/registry.rs`），由 `sync-extensions` 扫描各 native/mod.rs 的 `*Extension` 结构体生成 `extensions.rs::register_all`，在 `lib.rs` bootstrap 前注册进 `ExtensionRegistry`，提供 `setup` 钩子（并行 bootstrap via `join_all`）。命令执行依赖的 State（DB 等）在 `setup` 内 `app.manage`。
 
 > 扩展无需声明 `init()` / plugin 空壳——纯 `Builder::new().build()` 对运行时零贡献（不注册命令/state/setup），已消除。
 
@@ -207,12 +209,9 @@ impl Extension for ClipboardExtension {
         Ok(())
     }
 }
-``
+```
 
-**双 setup 职责**（按副作用可见性）：
-
-- plugin `.setup`：`invoke_handler` 注册已移除（全局注册），这里只管命令执行依赖的 State（`app.manage(DB)` 等）。
-- Extension trait `setup`：跨扩展可见副作用（快捷键钩子、窗口配置、扩展级共享 State）。
+**setup 职责**：命令执行依赖的 State（`app.manage(DB)` 等）与跨扩展可见副作用（快捷键钩子、窗口配置、扩展级共享 State）统一在 Extension trait `setup` 内完成——plugin 空壳已消除，不存在第二个 setup 入口。
 
 **并行 bootstrap 约束**：setup 在 `join_all` 并行执行，A.setup 不应依赖 B.setup 产物（禁跨扩展调用 + 禁框架级共享资源初始化）。框架级共享资源（如 AX timeout）在 lib.rs pre-bootstrap 串行执行。
 
@@ -233,7 +232,7 @@ impl Extension for ClipboardExtension {
 - `runtime::window`：主窗口 show/hide/move + panel 转换 + `pick_directory` / `pick_files`（`canChooseDirectories` 可让文件面板同时选目录）/ `get_home_dir`
 - `runtime::shortcut`：快捷键注册 + 录制 + `register_shortcut_hook`（扩展钩子）
 - `runtime::storage`：`TempHandle` RAII（new / Drop 自动清理）+ `cleanup_all_voidnix_temps`（lib.rs setup 启动期统一扫 `voidnix_*` / `voidnix-icon-*` / `voidnix/picker.jpg`）+ `ext_data_dir(app, id)`（统一扩展数据目录，替代各 native/ 重复的 `app_data_dir().unwrap_or_else().join(...)` 模式）+ `save_png_safely`（create_dir_all + path_guard + write 共用）
-- `runtime::permission`：系统权限薄壳（含公证状态检测；open_privacy_settings 发起授权会话——设置激活置顶、主窗避让并排钉住至授权完成；perm_drag_hint 录屏手动添加拖拽指引浮窗，授权路径按公证状态分流，见 AGENTS.md 签名一节）
+- `runtime::permission`：系统权限薄壳（含公证状态检测；open_privacy_settings 发起授权会话——设置激活置顶、主窗避让并排钉住至授权完成；perm_drag_hint 授权会话的拖拽指引浮窗（三权限通用），授权路径按公证状态分流，见 AGENTS.md 签名一节）
 - `runtime::llm`：LLM 基础设施（`stream_openai_request` / `validate_ai_request` / `LlmMessage`），agent + translate 共享（`trim_conversation` 在 agent engine 内）
 - `runtime::pasteboard`：框架命令薄壳（`pasteboard_write_text`；原语在 `platform::pasteboard`）
 - `platform::focus`：焦点管理（`capture_frontmost` / `restore_captured` / `captured_pid`，PREV_FRONT_PID 唯一源）
@@ -251,4 +250,3 @@ impl Extension for ClipboardExtension {
 ## 测试
 
 纯逻辑提取至 `logic.ts`，co-location 写 `logic.test.ts`（vitest 自动扫描）；Rust 用 `#[cfg(test)]` 内联。运行命令见 [AGENTS.md](../AGENTS.md)。abort cleanup 按资源型分流：持有非自动释放资源（事件订阅/子进程/连接池）的 provider 须补 abort 测试，纯 fetch+signal 透传型随 abort 自动释放免测试。
-```

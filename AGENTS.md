@@ -21,7 +21,7 @@ bun run dev                  # 仅启动 Vite dev server（前端独立调试，
 bun run tauri:dev            # 开发模式（build:zsh-bin → sync:extensions → check:drift → 启动）
 bun run build                # 生产构建（check:drift → lint → typecheck → vite build）
 ./deploy.sh                  # 打包部署
-bun run build:zsh-bin        # 单独编译 zsh-autosuggestions binary（产物 target/debug/）
+bun run build:zsh-bin        # 单独编译 zsh-autosuggestions binary（产物 extensions/zsh-autosuggestions/native/target/debug/）
 bun run lint                 # Prettier + ESLint（含 UnoCSS class 排序）
 bun run lint:check           # 只读校验（CI 用，不写）
 bun run typecheck            # vue-tsc 严格类型检查
@@ -48,7 +48,7 @@ cargo clippy --manifest-path extensions/zsh-autosuggestions/native/Cargo.toml --
 
 编译产物清理：`target/` 只增不减——依赖更新（rustc 升级 / `cargo update`）后旧 hash 产物永不删除（cargo 自动 GC 只清 incremental 旧会话、不碰 deps），deps 出现同 crate 多 hash 副本即堆积信号。依赖全量更新后或 target 明显膨胀（>15GB）时主动 `cargo clean --manifest-path src-tauri/Cargo.toml` 重建（1098 依赖全量约 1 分钟，改一行增量约 5s，重建代价远低于堆积代价）；zsh crate 独立 target 小，不随动。lib 仅 `rlib` 一种 crate-type（纯 macOS 桌面，staticlib/cdylib 是移动端模板遗留，勿加回）。
 
-内部命令（tauri.conf.json 自动调用）：`bun run dev`（Vite）、`bun run build`（check:drift → lint → typecheck → vite build）。
+内部命令（tauri.conf.json 自动调用）：`bun run dev`（Vite）、`bun run prebuild:zsh && bun run build`（zsh binary release 构建 → check:drift → lint → typecheck → vite build）。
 
 `bun run tauri:dev` 前置 `build:zsh-bin + sync:extensions + check:drift`，命令名/安全边界漂移在 dev 即暴露（风格校验由 CI `lint:check` 门禁，dev 不写盘）。
 
@@ -213,7 +213,7 @@ LaunchAgent 常驻方案，监控 release 构建主进程 + 扩展子进程的 R
 
 **样式**：`platform/window.rs::apply_main_window_style`（setup 内一次性）= `apply_mica_material(ns, 16)` + `setHasShadow(true)` + `convert_to_panel`。即 Mica + contentView 圆角 16（`radius-window`）+ 原生阴影 + 冷雾 tint（见 [设计系统](docs/design.md)）。snap-panel 经 `apply_mica_material(ns, 10)` 对齐 `radius-panel`。appearance 跟随主题（`apply_window_appearance`：auto=None 跟随系统并驱动 WKWebView prefers-color-scheme，light/dark 强制覆盖）。**跨窗口**：`set_window_appearance` 是全局副作用命令（一次应用所有窗口），仅由 main 的 `theme.ts` 驱动；invisible 创建的子窗口（screenshot/snap-panel）由 Rust 经 `apply_cached_appearance` 设原生 appearance；pin 窗口 visible 创建不可设（setAppearance 在刚 build 的 WKWebView 上触发 prefers-color-scheme 重算死锁主线程），改由前端读 `get_cached_appearance` 命令拿 main 缓存值直接设 DOM data-theme。
 
-**panel 转换**：`platform/panel::convert_to_panel` 转 `NonactivatePanel`（点击/makeKey 不自动激活）。
+**panel 转换**：`platform/panel::convert_to_panel` 置 `NSWindowStyleMaskNonactivatingPanel`（点击/makeKey 不自动激活）。
 
 **show 策略**：
 
@@ -294,9 +294,9 @@ LaunchAgent 常驻方案，监控 release 构建主进程 + 扩展子进程的 R
 - **激活策略**（MainView 策略 watch，机制与策略唯一粘合点）：`settingsReady && isTauri && !selfTestMode && !onboarded && !activeExtId` → 激活 `WelcomeView`——扩展激活自动让位，退出回主界面再现；纯浏览器预览不展示。`settingsReady` 是 `whenConfigReady('config/settings')` 落定标志：backfill 前 onboarded 仍是默认 false，策略据此静默（防老用户每次启动瞬时挂载引导再撤除）；selfTestMode 置位是独立异步链、不保证先于回填落定，自测 + 全新数据目录下可能瞬时激活后自愈（窗口隐藏由脚本驱动，零后果）。自测模式下整窗接管会让搜索输入不可聚焦、CGEvent 打字进不去，故一并跳过
 - **完结**：按键导航（Enter / → 展开、展开态 Enter 完结、Esc 随时完结、← 收起，状态机见 [docs/welcome.md](docs/welcome.md)）经视图内 `requestDone`（双重守卫：一次性——重复按键不二次 emit；槽已让位不落盘不 emit——done 会被框架入口守卫忽略，先行落盘会让引导未经确认即永久跳过）自持落盘 `onboarded` 后 emit done → MainView `onFullscreenDone` 通用收尾（有 `fullscreenReturnExtId` 恢复目标则回该扩展，否则重载默认列表 + 搜索栏重现回焦输入框；入口守卫 `activeExtId`——槽被扩展让位后到达的 done 已过期，忽略防覆盖 results / 抢扩展焦点）→ onboarded 变化经策略 watch 自动清槽（完结语义归供给方，框架层零业务泄漏）
 - **剪贴板自动填充**：fullscreen 期直接跳过（搜索栏仅 v-show 隐藏、元素仍在 DOM，readonly 守卫拦不住程序化填充，须查 `appStore.fullscreenView`）；`ResultActionPanel` canOpen 同查 fullscreenView（防 Cmd+Enter 在整窗视图上开面板）
-- 设置页「引导与权限」可重看（权限入口收敛于此——设置页不再有独立权限行，权限面板由引导承载）：置回 `onboarded=false` + 回主界面 + 写入 `fullscreenReturnExtId='settings'`，复用同一显示条件；引导 Esc/Enter 完结后回设置页（首启路径无恢复目标，回主界面）
+- 设置页「新手引导」可重看（权限入口收敛于此——设置页不再有独立权限行，权限面板由引导承载）：置回 `onboarded=false` + 回主界面 + 写入 `fullscreenReturnExtId='settings'`，复用同一显示条件；引导 Esc/Enter 完结后回设置页（首启路径无恢复目标，回主界面）
 
-视图实现（键盘图纸等距几何、投影展开动画、权限面板布局）详见 [docs/welcome.md](docs/welcome.md)。改键盘几何/默认键位须同步移植 `scripts/gen-og-keyboard.mjs`（OG 分享图生成，见官网节）。
+视图实现（键盘图纸等距几何、投影展开动画、权限面板布局）详见 [docs/welcome.md](docs/welcome.md)。改键盘几何/默认键位须同步移植 `site/scripts/gen-og-keyboard.mjs`（OG 分享图生成，见官网节）。
 
 ### 菜单栏
 
@@ -320,10 +320,11 @@ LaunchAgent 常驻方案，监控 release 构建主进程 + 扩展子进程的 R
 
 **实现范式**：镜像 `shortcut.rs`（`LazyLock<Mutex<Vec>>` + free function，`Arc<dyn Fn>` 锁外调用防 `on_event→refresh` 重入死锁）。Rust 侧能力（非 TS `Extension` 槽——菜单构建依赖 Rust State，纯 TS 扩展无此需求）。
 
-**消费者**（3 个）：
+**消费者**（4 个）：
 
 - **awake**：按扩展分组，段标题「保持系统唤醒」；未开启时只显示「开启唤醒」CheckItem，开启后才追加开盖时屏幕二级菜单（跟随系统 / 零亮度）+ 合盖时屏幕二级菜单（睡眠 / 零亮度）（父项标签带当前档位，如「合盖时屏幕：睡眠」；设置项 `menubarToggleVisible` 控制是否常驻显示，勾选态分别反映 enabled / privacy / 当前策略；开启路径仅 daemon 首次安装经授权弹窗，之后零弹窗）
-- **proxy**：设置项 `menubarVisible` 控制贡献段常显（替代「已连接才显示」）；段内「打开扩展」+ 连接状态 CheckItem（勾选态反映连接、可点切换，已连接显示当前节点；未过首启流程时连接回退打开扩展）（详见 [proxy.md](docs/extensions/proxy.md)）
+- **proxy**：设置项 `menubarVisible` 控制贡献段常显（替代「已连接才显示」）；段内「打开扩展」（核心有新版时追加「更新内核（vX）」）+ 连接状态 CheckItem（已连接 / 开启代理，勾选态反映连接、可点切换）+「订阅：<当前订阅名>」子菜单（有节点的订阅 ≥2 时）+「节点：<当前节点名>」子菜单（已连接且节点列表非空时，当前节点由标签承载）；未过首启流程时连接回退打开扩展（详见 [proxy.md](docs/extensions/proxy.md)）
+- **screenshot**：录制中动态贡献段（order 110），标题「录屏」；仅 `Recording` / `Stopping` 阶段 build 返回一项——`停止录屏  mm:ss`（收尾态「正在保存录屏…」禁用），点击即 `record::stop`；录制期间 1s ticker 调 `refresh` 刷新计时（图标隐藏时跳过），开始/结束由 start 命令与 finish 回调各自重建
 - **system-status**：下拉菜单「系统状态」段（order 30 置顶），单个可点击状态行「CPU x% · 内存 x% · x°C」（百分比两项带标识、温度靠单位自表意；温度缺失省段；点击 emit `open-extension` 打开扩展界面，与 proxy「打开扩展」同路径）；显隐由扩展设置页 `menubarVisible` 控制（config subview，搜索栏 Actions 齿轮进入，proxy/agent 同款；config watch 经 `set_system_status_menubar_visible` 同步 AtomicBool，初始 false 防启动闪现，关闭时采样一并挂起）；setup 内常驻采样任务（镜像 awake 电池巡检范式）：CPU/内存每 5s、温度每 30s（结果缓存，阻塞采集走 spawn_blocking），每轮写 `menu_line` 缓存并 `refresh` 重建菜单（build 读缓存零阻塞），图标隐藏时跳过采样
 
 ### Agent 引擎
@@ -363,8 +364,8 @@ LaunchAgent 常驻方案，监控 release 构建主进程 + 扩展子进程的 R
 
 **文案组织**：
 
-- **框架文案**：`src/locales/zh-CN.ts` + `en.ts`（搜索/设置/对话框/通用 toast/空态/更新弹窗等 ~90 条），`index.ts` 启动注册
-- **扩展文案**：每个扩展目录 `locales.ts`，`index.ts` 顶部 `import './locales'` 注册（import side-effect，与扩展注册同范式）
+- **框架文案**：`src/locales/zh-CN.ts` + `en.ts`（搜索/设置/对话框/通用 toast/空态/更新弹窗等 ~120 条），`index.ts` 启动注册
+- **扩展文案**：有文案的扩展目录 `locales.ts`，`index.ts` 顶部 `import './locales'` 注册（import side-effect，与扩展注册同范式）
 - **扩展元数据**：`meta.name` / `meta.description` / `placeholder` 类型为 `LocalizedText`（纯 string 向后兼容）
 
 **语言切换**：`settings.ts` 的 `language: Locale` 字段（默认 zh-CN），设置页 select 切换。切换即生效——所有 `t()` 调用点响应式重渲染。
@@ -398,8 +399,8 @@ LaunchAgent 常驻方案，监控 release 构建主进程 + 扩展子进程的 R
 ### 扩展视图加载（切换性能 + 内存）
 
 - 扩展 View（mainView/subviews/searchBarAccessory）**静态 import** 进主 bundle（用户高频、固定集合，首次进入零卡顿）
-- **独立窗口多入口**：screenshot / snap-panel / pin 窗口各自有独立 HTML 入口（`screenshot.html` / `snap-panel.html` / `pin.html`）+ 轻量 TS 入口（`src/entries/`），只加载自身组件 + vendor + 主题 CSS，**不加载**扩展注册表 / pinyin / markdown / 搜索引擎。每个 WebContent 进程 JS 从 ~700K 降至 ~86-142K
-- **窗口按需创建**：screenshot 窗口首次截图时懒创建（`setup` 内 `WebviewWindowBuilder`，WKWebView 预加载页面）；snap-panel 窗口在 `set_window_manager_enabled(true)` 时懒创建，分两步避免主线程死锁：`build_snap_panel`（仅 `WebviewWindowBuilder::build`）在 worker 线程调用（build 内部 dispatch 到空闲主线程；**禁止**放进 `run_on_main_thread` 同步闭包——build 的 dispatch + 同步等待与执行闭包的主线程死锁，导致 UI 不响应），`configure_snap_panel`（`apply_mica_material` 需 `MainThreadMarker`）在 `run_on_main_thread` 闭包内调用；`false` 时**不销毁窗口**——WKWebView teardown 抛 C++ foreign exception（非 ObjC NSException，`objc2::exception::catch` 无法拦截），前端 `close()`/`destroy()` 均 abort 进程，改为仅停 drag monitor + 隐藏窗口（alpha=0），窗口保持存活，重新启用时 `build_snap_panel` 幂等跳过 + `configure_snap_panel` 重配置）；pin 窗口每次钉图创建、关闭时销毁
+- **独立窗口多入口**：screenshot / snap-panel / pin / clip 窗口各自有独立 HTML 入口（`screenshot.html` / `snap-panel.html` / `pin.html` / `clip.html`）+ 轻量 TS 入口（`src/entries/`），只加载自身组件 + vendor + 主题 CSS，**不加载**扩展注册表 / pinyin / markdown / 搜索引擎。每个 WebContent 进程 JS 从 ~700K 降至 ~86-142K
+- **窗口按需创建**：screenshot 窗口由扩展 setup 创建（spawn_blocking 后台执行、不阻塞 bootstrap，`WebviewWindowBuilder`，WKWebView 预加载页面，快捷键触发即时响应）；snap-panel 窗口在 `set_window_manager_enabled(true)` 时懒创建，分两步避免主线程死锁：`build_snap_panel`（仅 `WebviewWindowBuilder::build`）在 worker 线程调用（build 内部 dispatch 到空闲主线程；**禁止**放进 `run_on_main_thread` 同步闭包——build 的 dispatch + 同步等待与执行闭包的主线程死锁，导致 UI 不响应），`configure_snap_panel`（`apply_mica_material` 需 `MainThreadMarker`）在 `run_on_main_thread` 闭包内调用；`false` 时**不销毁窗口**——WKWebView teardown 抛 C++ foreign exception（非 ObjC NSException，`objc2::exception::catch` 无法拦截），前端 `close()`/`destroy()` 均 abort 进程，改为仅停 drag monitor + 隐藏窗口（alpha=0），窗口保持存活，重新启用时 `build_snap_panel` 幂等跳过 + `configure_snap_panel` 重配置）；pin 窗口每次钉图创建、关闭时销毁
 - **子窗口主题**：独立入口窗口用 `runtime/child-theme.ts::initChildTheme`（无 Pinia 依赖，读 `get_cached_appearance` + 监听 `appearance-changed`），不初始化扩展系统
 - **vendor 分包 + pinyin 延迟加载**：`manualChunks` 拆 vendor(vue) / markdown(marked+dompurify) / pinyin 独立 chunk；pinyin-pro（拼音字典 289KB）改为首次 CJK 查询时 `import()` 异步加载，首屏零开销
 - **KeepAlive 状态保留**（`ContentView` 用 `KeepAlive`，`max=LIMITS.maxCachedViews`（12）、LRU 驱逐——覆盖最近使用 5 屏 + 当前 + 主/子视图父级余量；缓存实例 DOM 在内部存储容器内、不参与合成）：已访问扩展切换走 activate/deactivate 而非重挂载；KeepAlive 常驻（`v-if` 下沉到动态组件上），经主界面往返（如设置页重看引导的进出）与窗口隐藏唤起一律保留视图状态（选中/滚动位），仅 LRU 超限驱逐时清缓存。最近使用恢复直接命中同一实例（见窗口节「最近使用」）。列表选中语义（fresh 激活归首项 / 挂起、resume、subview 往返与窗口唤起保留）由 BaseList 组件层统一承载，规范见 [docs/extensions.md](docs/extensions.md)「UI 规约补充」——归零仅作用于 KeepAlive 树内自管列表（v-if 空态切换的 View 须保持 BaseList 常挂防归零旁路），标准列表受控于 MainView 不参与；动态置顶列表（clipboard）按 View 语义覆盖「窗口唤起保留」为会话结束即归位（`window-hiding` + 粘贴成功双锚，瞬时归零用 BaseList `reset()` 契约），完整语义见 [docs/extensions/clipboard.md](docs/extensions/clipboard.md)
@@ -507,7 +508,7 @@ src-tauri/src/
 ```
 src/
 ├── main.ts             # 入口（import.meta.glob eager 扫描扩展 + 注册文案 + 并行 setup）
-├── entries/            # 子窗口独立入口（screenshot/snap-panel/pin，只加载自身组件，不经扩展系统）
+├── entries/            # 子窗口独立入口（screenshot/snap-panel/pin/clip，只加载自身组件，不经扩展系统）
 ├── commands.ts         # 命令名常量（CMD.xxx，禁止裸 invoke）
 ├── locales/            # 框架级文案（zh-CN.ts + en.ts + index.ts 注册）
 ├── runtime/            # 前端运行时
@@ -544,7 +545,7 @@ src/
 独立 Astro 子项目（单页落地页），中英双语（`/` 中文 / `/en/` 英文，URL 前缀路由），token 自动同步产品 `theme.css` 全量 `:root`。
 
 - 首页 Hero 内嵌实时动画演示（`DemoStage.astro`，非视频——JS 驱动的拟物 macOS 桌面舞台，启动器窗口忠实复刻真实应用界面 720×480；首页与 `/demo` 预览页共用）
-- OG 分享图背景为首启引导三维键盘图纸；`scripts/gen-og-keyboard.mjs` 逐函数移植 `WelcomeView.vue` 等距几何（见 [docs/welcome.md](docs/welcome.md)）生成 `og-keyboard.svg`，`bun run generate:og` 一键重生成——**改键盘几何/默认键位须同步移植**
+- OG 分享图背景为首启引导三维键盘图纸；`site/scripts/gen-og-keyboard.mjs` 逐函数移植 `WelcomeView.vue` 等距几何（见 [docs/welcome.md](docs/welcome.md)）生成 `og-keyboard.svg`，`cd site && bun run generate:og` 一键重生成——**改键盘几何/默认键位须同步移植**
 - i18n 架构、开发、部署与 OG 重建详见 [site/README.md](site/README.md)；Demo 分段架构见 [site/demo.md](site/demo.md)
 
 ## 存储结构

@@ -7,7 +7,7 @@ export type Lang = 'zh' | 'en'
 const zh = {
   layout: {
     title: 'Voidnix - macOS 效率启动器',
-    description: '模块化的 macOS 效率启动器。Rust + 原生原语，24 个一等公民扩展，常驻低占用。',
+    description: '模块化的 macOS 效率启动器。Rust + 原生原语，26 个一等公民扩展，常驻低占用。',
     htmlLang: 'zh-CN',
     ogLocale: 'zh_CN',
     demoTitle: 'Voidnix Demo',
@@ -44,7 +44,7 @@ const zh = {
       {
         icon: 'ri-leaf-line',
         title: 'Mica 玻璃',
-        desc: '仅浅色，克制圆角与中性墨阴影。',
+        desc: '浅深双轨跟随系统，克制圆角与中性墨阴影。',
       },
     ],
   },
@@ -59,7 +59,7 @@ const zh = {
         title: '全局搜索',
         tag: 'Option + Space',
         desc: '一次按键召回一切，快结果不等慢结果。',
-        bullets: ['流式增量召回', '拼音 / 全拼 / 缩写', '即时答案：计算 / 汇率 / 时间戳'],
+        bullets: ['流式增量召回', '拼音 / 全拼 / 缩写', '即时答案：计算 / 汇率'],
       },
       {
         id: 'clipboard',
@@ -83,7 +83,7 @@ const zh = {
         title: '截屏',
         tag: 'Option + S',
         desc: '截屏即标注、识别、钉图，存盘路径可配。',
-        bullets: ['标注 / OCR / 二维码', '钉图常驻', '滚动长截图'],
+        bullets: ['标注 / OCR / 二维码', '钉图常驻', '滚动长截图', '区域录屏'],
       },
       {
         id: 'window',
@@ -106,7 +106,7 @@ const zh = {
     scenes: {
       groupFile: '文件',
       agentUser: '列出 extensions 目录里的 ts 文件',
-      agentToolOut: '24 个 index.ts，含 native 的 16 个',
+      agentToolOut: '26 个 index.ts，含 native 的 18 个',
       agentAction: '复制路径',
       snapLabel: '右半屏',
     },
@@ -161,8 +161,14 @@ const zh = {
           {
             id: 'ai-providers',
             name: 'AI 提供商',
-            desc: '统一管理 Key，供应用与外部工具共用',
+            desc: '统一管理端点与 Key，供应用与网关共用',
             icon: 'ri-key-2-line',
+          },
+          {
+            id: 'ai-gateway',
+            name: 'AI 网关',
+            desc: '本地统一入口，兼容多协议与 Key 轮换',
+            icon: 'ri-shuffle-line',
           },
         ],
       },
@@ -178,13 +184,13 @@ const zh = {
           {
             id: 'screenshot',
             name: '截屏',
-            desc: '全屏 / 标注 / OCR / 二维码 / 钉图 / 滚动长截图 / 取色',
+            desc: '全屏 / 标注 / OCR / 二维码 / 钉图 / 滚动长截图 / 取色 / 录屏',
             icon: 'ri-screenshot-line',
           },
           {
             id: 'video',
             name: '视频处理',
-            desc: '压缩 / 转格式 / 抽音频，按需下载核心',
+            desc: '压缩 / 转格式 / 抽音频 / 剪辑，按需下载核心',
             icon: 'ri-video-line',
           },
           {
@@ -207,8 +213,14 @@ const zh = {
           {
             id: 'finder-ext',
             name: '访达工具',
-            desc: '拷贝路径 / 终端打开 / 新建文件 / 隐藏文件',
+            desc: '拷贝路径 / 终端打开 / 新建文件 / 隐藏文件 / 用 App 打开',
             icon: 'ri-folder-add-line',
+          },
+          {
+            id: 'archive',
+            name: '解压缩',
+            desc: 'zip / 7z 压缩与多格式解压，支持包内预览',
+            icon: 'ri-file-zip-line',
           },
           {
             id: 'notes',
@@ -219,7 +231,7 @@ const zh = {
           {
             id: 'system-status',
             name: '系统状态',
-            desc: 'CPU / 内存 / 磁盘 / 网络概览',
+            desc: 'CPU / 内存 / 磁盘 / 电池 / 网络概览',
             icon: 'ri-pulse-line',
           },
           {
@@ -275,7 +287,7 @@ const zh = {
       {
         icon: 'ri-global-line',
         title: '大陆网络',
-        desc: '安装包与部分扩展依赖（代理核心 mihomo、视频处理 ffmpeg 等）首次启用时从 GitHub 下载，请注意网络环境。',
+        desc: '安装包托管在 GitHub Releases；部分扩展依赖（代理核心 mihomo、视频处理 ffmpeg 等）首次启用时从 GitHub 下载，请注意网络环境。',
       },
     ],
   },
@@ -287,7 +299,7 @@ const en: Dict = {
   layout: {
     title: 'Voidnix - macOS Productivity Launcher',
     description:
-      'A modular macOS productivity launcher. Rust + native primitives, 24 first-class extensions, minimal footprint.',
+      'A modular macOS productivity launcher. Rust + native primitives, 26 first-class extensions, minimal footprint.',
     htmlLang: 'en',
     ogLocale: 'en_US',
     demoTitle: 'Voidnix Demo',
@@ -325,7 +337,7 @@ const en: Dict = {
       {
         icon: 'ri-leaf-line',
         title: 'Mica Glass',
-        desc: 'Light-only, restrained radii and neutral ink shadows.',
+        desc: 'Light and dark modes follow the system, restrained radii and neutral ink shadows.',
       },
     ],
   },
@@ -343,7 +355,7 @@ const en: Dict = {
         bullets: [
           'Streaming incremental recall',
           'Pinyin / full / abbreviation',
-          'Instant answers: math / currency / time',
+          'Instant answers: math / currency',
         ],
       },
       {
@@ -372,7 +384,12 @@ const en: Dict = {
         title: 'Screenshot',
         tag: 'Option + S',
         desc: 'Capture, annotate, OCR, pin — configurable save path.',
-        bullets: ['Annotate / OCR / QR code', 'Pin to screen', 'Scrolling capture'],
+        bullets: [
+          'Annotate / OCR / QR code',
+          'Pin to screen',
+          'Scrolling capture',
+          'Region recording',
+        ],
       },
       {
         id: 'window',
@@ -394,7 +411,7 @@ const en: Dict = {
     scenes: {
       groupFile: 'Files',
       agentUser: 'List the .ts files in the extensions directory',
-      agentToolOut: '24 index.ts files, 16 with native code',
+      agentToolOut: '26 index.ts files, 18 with native code',
       agentAction: 'Copy path',
       snapLabel: 'Right half',
     },
@@ -464,8 +481,14 @@ const en: Dict = {
           {
             id: 'ai-providers',
             name: 'AI Providers',
-            desc: 'Unified key management for apps & external tools',
+            desc: 'Unified endpoint & key management for apps and the gateway',
             icon: 'ri-key-2-line',
+          },
+          {
+            id: 'ai-gateway',
+            name: 'AI Gateway',
+            desc: 'One local entry point, multi-protocol and key rotation',
+            icon: 'ri-shuffle-line',
           },
         ],
       },
@@ -481,13 +504,13 @@ const en: Dict = {
           {
             id: 'screenshot',
             name: 'Screenshot',
-            desc: 'Fullscreen / annotate / OCR / QR code / pin / scrolling capture / pick color',
+            desc: 'Fullscreen / annotate / OCR / QR code / pin / scrolling capture / pick color / recording',
             icon: 'ri-screenshot-line',
           },
           {
             id: 'video',
             name: 'Video',
-            desc: 'Compress / convert / extract audio, on-demand core download',
+            desc: 'Compress / convert / extract audio / clip, on-demand core download',
             icon: 'ri-video-line',
           },
           {
@@ -510,8 +533,14 @@ const en: Dict = {
           {
             id: 'finder-ext',
             name: 'Finder Tools',
-            desc: 'Copy path / open terminal / new file / toggle hidden',
+            desc: 'Copy path / open terminal / new file / toggle hidden / open with app',
             icon: 'ri-folder-add-line',
+          },
+          {
+            id: 'archive',
+            name: 'Archive',
+            desc: 'zip / 7z compression and multi-format extraction with preview',
+            icon: 'ri-file-zip-line',
           },
           {
             id: 'notes',
@@ -522,7 +551,7 @@ const en: Dict = {
           {
             id: 'system-status',
             name: 'System Status',
-            desc: 'CPU / memory / disk / network overview',
+            desc: 'CPU / memory / disk / battery / network overview',
             icon: 'ri-pulse-line',
           },
           {
@@ -583,7 +612,7 @@ const en: Dict = {
       {
         icon: 'ri-global-line',
         title: 'Mainland network',
-        desc: 'The installer and some extension dependencies (proxy core mihomo, video ffmpeg, etc.) download from GitHub on first use; mind your network environment.',
+        desc: 'The DMG is hosted on GitHub Releases; some extension dependencies (proxy core mihomo, video ffmpeg, etc.) download from GitHub on first use — mind your network environment.',
       },
     ],
   },

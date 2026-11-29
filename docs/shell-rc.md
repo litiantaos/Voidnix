@@ -64,7 +64,7 @@ shell_rc::filter_all_voidnix(&content);
 ## 现有消费者
 
 - `zsh-autosuggestions`（补全）：`export ZSH_AS_DIR=…; eval "$(… init)"`
-- `ai-providers` 的历史 ai.env source 钩子已随网关接管外部工具而移除——扩展 setup 对存量注入块与 `~/.config/voidnix[/dev]/ai.env` 做幂等自清（见 [ai-providers.md](../extensions/ai-providers.md)）
+- `ai-providers` 的历史 ai.env source 钩子已随网关接管外部工具而移除——扩展 setup 对存量注入块与 `~/.config/voidnix/ai.env`、`~/.config/voidnix.dev/ai.env` 做幂等自清（见 [ai-providers.md](extensions/ai-providers.md)）
 
 ## 禁止
 
@@ -75,10 +75,10 @@ shell_rc::filter_all_voidnix(&content);
 
 ## 用户侧摘除
 
-设置页「清除系统注入」（高级组，框架命令 `clear_voidnix_injections`）：摘除 `~/.zshrc` / `~/.zprofile` 中全部 `# voidnix` 块 + 旧版成对 marker，删 `*.voidnix-bak` 备份，并删除历史遗留的 `~/.config/voidnix[/dev]/ai.env`。卸载导向入口。
+设置页「清理系统残留」（高级组，框架命令 `clear_voidnix_injections`）：摘除 `~/.zshrc` / `~/.zprofile` 中全部 `# voidnix` 块 + 旧版成对 marker，删 `*.voidnix-bak` 备份，并删除历史遗留的 `~/.config/voidnix/ai.env`、`~/.config/voidnix.dev/ai.env`。卸载导向入口。
 
 ```bash
 # 手动搜 marker
 grep -n 'voidnix' ~/.zshrc
-# 或关扩展（zsh-as 会 remove_block）；ai 钩子随 upsert 自愈
+# 或关扩展（zsh-as 会 remove_block）；ai-providers 存量钩子由扩展 setup 自清
 ```

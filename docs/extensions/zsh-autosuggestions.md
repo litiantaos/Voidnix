@@ -58,7 +58,7 @@ binary 是独立 `[[bin]]` target（`Cargo.toml` 声明，path 指向 `native/sr
 
 **版本号部署**：
 
-- **比较逻辑**：`install_bin` 比较 `bin.version` 与编译期常量 `BIN_VERSION`（`mod.rs`），相等即跳过复制；缺失视为 0（位置见「文件布局」）
+- **比较逻辑**：`install_bin` 比较 `bin.version` 与编译期常量 `BIN_VERSION`（`mod.rs`），相等且目标 binary 非空才跳过复制（0 字节占位强制重复制）；缺失视为 0（位置见「文件布局」）
 - **必须 bump**：每改 binary 内容（`native/src/*.rs` 或 `include_str!` 嵌入的 `init.zsh`）必须 bump `BIN_VERSION`——开发期迭代亦然。同一版本号只在首次部署时复制产物，共用版本号会导致改动不部署
 - **手动生效**：手动改 init.zsh 后立即生效可重启 `tauri:dev`，或手动复制 `extensions/zsh-autosuggestions/native/target/debug/zsh-autosuggestions` + 写 `bin.version`（`build:zsh-bin` 未设 `CARGO_TARGET_DIR`，debug 产物在独立 crate 的 target；`src-tauri/target/` 下仅 `prebuild:zsh` 的 release binary）
 
@@ -70,7 +70,7 @@ binary 是独立 `[[bin]]` target（`Cargo.toml` 声明，path 指向 `native/sr
 - **子路径**：bin/cache/signals 由 init.zsh 从 `ZSH_AS_DIR` derive
 - **关闭扩展**：`remove_block` + 清理 `index.zsh` / `signals.log` / `.zshrc.voidnix-bak`（保留 binary）
 
-`View.vue` toggle **显式 invoke** `set_zsh_autosuggestions_enabled`，成功才更新 `config.enabled`，失败 `showStatus` 提示（避免 config 与 `enabled_flag` 不一致）。
+`View.vue` toggle **显式 invoke** `set_zsh_autosuggestions_enabled`，成功才更新 `config.enabled`，失败 `showStatus` 提示（避免 config 与 `.zshrc` marker 判据不一致）。
 
 ## history 路径解析
 

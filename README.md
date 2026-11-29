@@ -1,133 +1,141 @@
 # Voidnix
 
-**English** | [简体中文](./README.zh-CN.md)
+[English](./README.en.md) | **简体中文**
 
-A launcher for macOS. Modular architecture, minimal design, native performance.
+macOS 效率启动器。模块化架构，极简设计，原生性能。
 
-Website: <https://voidnix.app>
+官网：<https://voidnix.app>
 
-![Voidnix](site/public/og-image-en.png)
+![Voidnix](site/public/og-image.png)
 
-## Tech Stack
+## 技术栈
 
 Tauri + Rust | Vue 3 + Vite + Bun | UnoCSS | Pinia | SQLite
 
-## User Guide
+## 使用说明
 
-### Installation
+### 首次安装
 
-- Requires Apple Silicon and macOS 26 or later
-- Download the `.dmg` from the [latest Release](https://github.com/litiantaos/Voidnix/releases/latest), open it and drag `Voidnix` into the `/Applications` folder
-- The app is signed but not notarized, so Gatekeeper blocks the first launch by design: open **System Settings → Privacy & Security** and click **Open Anyway** — once is enough
-- The installer and some extension dependencies (proxy core mihomo, video ffmpeg, etc.) download from GitHub on first use; mind your network environment
+- 系统要求：Apple Silicon，macOS 26 及以上
+- 从 [最新 Release](https://github.com/litiantaos/Voidnix/releases/latest) 下载 `.dmg`，打开后将 `Voidnix` 拖入「应用程序」文件夹
+- 应用已签名但未做 Apple 公证，首次打开被 Gatekeeper 拦截属预期：前往「系统设置 → 隐私与安全性」点击「仍要打开」，仅需一次
+- 安装包托管在 GitHub Releases，部分扩展依赖（代理核心 mihomo、视频处理 ffmpeg 等）首次启用时从 GitHub 下载，请注意网络环境
 
-### Basics
+### 基本
 
-- Runs in the background after launch, no Dock icon
-- No menu bar icon by default; one appears while the proxy is connected or keep-awake is on
-- `Option+Space` toggles the main window; it hides automatically on focus loss
-- `↑↓` move through the list, `Enter` run, `Escape` back out one level (subview → module → hide window)
-- `Cmd+Enter` shows the result action menu (apps, files/folders)
-- When a right-side accessory area is present, `Tab` moves focus between the search bar and its controls
+- 启动后常驻后台，无 Dock 图标
+- 常驻菜单栏，图标默认显示、可在设置中关闭；菜单聚合应用操作与扩展段落——系统状态段默认显示，代理与保持唤醒段落需在各自设置中开启
+- `Option+Space` 唤起 / 隐藏主窗口，失焦自动隐藏
+- `↑↓` 选择列表项，`Enter` 执行，`Escape` 逐层退回：子视图 → 模块 → 主界面 → 隐藏窗口（跨扩展跳转先回来源扩展）
+- `Cmd+Enter` 显示结果菜单（应用、文件/文件夹）
+- 有右侧操作区时，`Tab` 在搜索栏与操作区控件间切换
 
-### Global Search
+### 全局搜索
 
-- The default list shows apps ranked by usage frequency
-- As you type, apps, files/folders and extensions are searched; results are grouped apps → extensions → files → clipboard → quick actions
-- Type `/` to list extensions
-- `//query` searches Google, `//b query` Bing, `//example.com` opens a link
+- 默认列表显示按使用频率排序的应用、最近使用的界面，以及进入全部工具列表的提示行
+- 输入关键字搜索应用、文件/夹、扩展等，结果按 应用 → 扩展 → 文件 → 剪贴板 → 网页搜索 分组
+- 输入 `/` 浏览全部工具
+- 输入 `//关键词` Google、`//b 关键词` Bing、`//example.com` 打开链接
 
-### Calculator
+### 计算器
 
-Type a math expression anywhere for an instant answer (e.g. `1+2*3`); `Enter` copies the result; open the module for history.
+全局输入算式即时计算（如 `1+2*3`），回车复制结果，模块内查看历史。
 
-### Currency
+### 汇率
 
-Type an amount and currency for instant conversion (e.g. `100 USD`, `20000 JPY`); the module shows all currencies and reference rates.
+全局输入金额与币种即时换算（如 `100 USD`、`1万美元`），模块内查看全部币种与参考汇率。
 
 ### IP
 
-Inside the module: an empty query shows your public IP; type an IP to look up its location.
+进入模块后：空查本机公网，输入 IP 查归属。
 
-### Timestamp
+### 时间戳
 
-Inside the module: an empty query shows the current time; enter a Unix timestamp or a date to convert both ways.
+进入模块后：空显示当前时间，输入 Unix / 日期互转。
 
 ### UUID
 
-Generates UUID v4 / NanoID inside the module.
+进入模块后生成 UUID v4 / NanoID。
 
 ### Base64
 
-Encode and decode text inside the module.
+进入模块后文本编解码。
 
-### Notes
+### 记事本
 
-`Option+N` opens a scratchpad. Content is saved as you type and restored on relaunch; it can be cleared in Settings. Every character is animated — typed characters pop in, deleted ones drift away, reflows slide into place, and the cursor trails elastically — including during IME composition.
+`Option+N` 呼出记事本，随手记录，内容自动暂存，重启后恢复，设置中可清空。字符级动效：落字弹入、删除飘散、重排滑移、光标弹滑拖尾，中文输入法组合同样逐字呈现。
 
-### Clipboard
+### 剪贴板
 
-Text, images and files are recorded automatically in the background. `Option+C` opens the history with search, favorites, multi-select and editing; `Enter` pastes; retention is configurable in days.
+后台自动记录文本、图片、文件；`Option+C` 打开历史，支持搜索、收藏、多选与编辑，回车粘贴，可配置保留天数。
 
-### AI Providers
+### AI 提供商
 
-Manage OpenAI-compatible URL / key / model entries in one place, shared by Translate, Agent and external tools (OpenCode, Grok Build, etc.). Multiple keys per provider; Zhipu shows its 5h / 7d / 30d quota curves, DeepSeek shows the account balance. Saving writes `ai.env` and idempotently injects it into your shell rc files under a fully private namespace (`VOIDNIX_ZHIPU_*` / `VOIDNIX_DEEPSEEK_*`), never taking over the generic variable names other tools rely on.
+统一管理 AI 端点、Key 与模型。每个提供商必须配置 OpenAI Chat Completions 端点，可再选配 OpenAI Responses 与 Anthropic Messages 端点；同一提供商支持多 Key。智谱显示 5h / 7d 配额与 30 天用量曲线，DeepSeek 显示账户余额。翻译、Agent 与 AI 网关均从中枢读取凭证，不再向 shell 环境导出变量。
 
-### Translate
+### 翻译
 
-`Option+T` grabs the current selection and translates it, or you can type directly inside the module. Chinese↔English direction flips automatically; results can be spoken aloud; Youdao or AI engines can be configured, with multiple engines side by side.
+`Option+T` 抓取当前选中文本翻译，或模块内直接输入，中英方向自动反转，结果可朗读，可配置有道或 AI 引擎（多引擎并排）。需辅助功能权限读取选中文本（聚焦元素未暴露选区时改用模拟复制兜底）。
+
+### AI 网关
+
+所有 AI 工具共用的本地入口（默认关闭，需在 AI 网关设置中开启）：运行后把已配置的提供商与模型统一暴露在 `http://127.0.0.1:8788`，兼容 Anthropic Messages、OpenAI Responses 与 OpenAI Chat Completions；Key 额度耗尽或被拒时自动轮换，同一会话固定在一把 Key 上以保住上游 prompt 缓存。任何兼容工具把地址指向该端口、Key 随便填即可；Key 按 `voidnix-<工具名>` 约定填写可在活跃链路图中显示工具真名。Claude Code 可一键接管（改写 `~/.claude/settings.json`，关闭即还原）。
 
 ### AI Agent
 
-`Option+A` opens chat with tool calling (web search, command execution). Sessions are saved and restored across restarts; provider and model are configurable; commands run without confirmation by default.
+`Option+A` 支持对话与工具调用（联网搜索需配置 Tavily Key、执行命令），会话自动保存、重启恢复，可配置提供商与模型，命令默认逐条请求审批（可在 Agent 设置中关闭）。
 
-### Screenshot
+### 截屏
 
-`Option+S` captures a region, then annotate, run OCR and QR recognition, pin to screen, or take a scrolling screenshot. In the selection stage, press `F` for full screen or `C` to pick and copy a color. Saves to Downloads by default; the path is configurable. Requires Screen Recording permission.
+`Option+S` 区域截屏后支持标注、OCR 与二维码识别、钉图、滚动长截图，或录制选区（系统声音 / 麦克风、帧率；截屏快捷键或菜单栏停止）。选区阶段按 `F` 全屏、`C` 取色复制色值、`R` 恢复上次选区；开启「录制后打开剪辑」时（默认开）录制结束自动进入剪辑台。默认保存到下载目录，路径可配置。需屏幕录制权限。
 
-### Finder Tools
+### 访达工具
 
-`Option+F` copies paths, opens in Terminal, creates new files, and toggles hidden files — inside Finder. Requires Accessibility permission.
+`Option+F` 在访达中拷贝路径、终端打开、新建文件、切换隐藏文件、用 App 打开。有选中文件时可交给视频 / 图片 / 解压缩处理。需自动化权限控制访达（切换隐藏文件另需辅助功能权限）。
 
-### Window Management
+### 窗口管理
 
-Once enabled, moving the pointer to the top center of any screen summons the snap panel with custom sizes; in multi-screen setups the last group of the panel migrates windows across screens, with layouts computed relative to the window's screen.
+启用后，鼠标移至任意屏顶部中心唤起分屏面板，支持自定义尺寸；多屏环境下面板末组提供跨屏迁移，布局相对窗口所在屏计算。需设备控制（辅助功能）权限；未授权时回退自动化（Apple Events）。
 
-### Proxy
+### 代理
 
-Download the mihomo core → add subscriptions → enable (TUN mode by default; the first enable asks for the admin password, after which it runs without re-prompting). Switch nodes, test latency, and pick rule modes; connections / rules / logs are available from the search-bar accessory; while connected, the menu bar offers a quick disconnect.
+下载 mihomo 核心 → 添加订阅 → 开启（TUN 模式，首次需管理员密码，之后日常开关免提权）。支持节点切换、测速、规则模式，搜索栏右侧查看连接 / 规则 / 日志。可在设置中开启菜单栏段落，显示当前节点并切换连接。
 
-### Video Processing
+### 视频处理
 
-Compress, convert, or extract audio; a static FFmpeg core is downloaded on demand when the system has none.
+压缩 / 转格式 / 抽音频；内置剪辑器支持入点 / 出点、多片段与多素材、倍速、停顿检测与导出。无系统 FFmpeg 时按需下载静态核心。
 
-### Image Processing
+### 图片处理
 
-Remove backgrounds (macOS Vision foreground segmentation — the same engine behind Photos' Lift Subject) and stitch images into long strips (horizontal / vertical, with spacing and overlap, unified sizing); copy, save, or reveal results in Finder.
+移除背景（macOS Vision 前景分割，与「照片」抬起主体同引擎；可选 Bria 云端模型处理毛发与复杂边缘）与拼接长图（横向 / 纵向、支持间距与重叠、统一尺寸），结果可复制或保存。
 
-### Terminal Autosuggestions
+### 解压缩
 
-Once enabled, zsh shows frecency-ranked suggestions from your history as you type: `→` accepts, `Tab` cycles alternatives, `Ctrl+X` toggles, `Ctrl+C` clears.
+压缩文件 / 文件夹为 zip 或 7z（可选 AES-256 加密），解压 zip / 7z / rar / tar / tar.gz / tar.bz2 / tar.xz / tar.zst / iso；支持不解压直接浏览包内文件，并可过滤系统垃圾与隐藏文件。
 
-### Keep Awake
+### 终端自动建议
 
-Keeps the system from sleeping with the lid closed and the display off; disables itself when the battery drops below 20%.
+开启后，zsh 输入时显示历史 frecency 建议，`→` 接受、`Tab` 切换备选、`Ctrl+X` 开关、`Ctrl+C` 清空。
 
-### System Status
+### 保持系统唤醒
 
-An overview of CPU / memory / disk / network.
+合盖后系统不睡眠；首次开启会安装特权小助手并弹一次管理员密码。开盖屏幕可跟随系统或保持零亮度，合盖屏幕可睡眠或零亮度（远控）；开盖零亮度可长按鼠标左键 2 秒退出（或经菜单 / 设置）。电池低于 20% 时自动关闭。
 
-### Clean Mode
+### 系统状态
 
-Blanks the screen and locks keyboard and mouse. **Press and hold the left mouse button for 2 seconds** to exit.
+设备、CPU、内存、磁盘、电池、热状态、进程与网络概览；默认在菜单栏显示 CPU / 内存 / 温度。
+
+### 清洁模式
+
+开启后，全屏黑屏并锁定键鼠（需辅助功能权限安装输入拦截），**长按鼠标左键 2 秒**退出。
 
 ### Homebrew
 
-A package panel: browse installed formulae / casks and available upgrades, update with one click and automatic cleanup, start/stop services, view package details (dependencies / dependents), and uninstall.
+包管理面板：查看已安装的 formula / cask 与可升级列表，一键更新升级并自动清理，支持服务启停 / 重启、包详情（依赖 / 被依赖）与卸载。
 
-### Settings
+### 设置
 
-Appearance and UI language, launch shortcut, launch at login, check for updates, quit; "Guide & Permissions" replays the onboarding guide with its privacy permission panel (Screen Recording, Accessibility, Full Disk Access).
+外观与界面语言、启动快捷键、开机自启、菜单栏图标、检查更新、退出，「新手引导」入口重看首启引导（含隐私权限面板：屏幕录制、辅助功能、完全磁盘访问），高级组「清理系统残留」可清除全部 Voidnix shell 注入与历史遗留。
 
 ## License
 

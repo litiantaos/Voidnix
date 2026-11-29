@@ -50,11 +50,11 @@ Vision 模型内置于系统，GPU 加速，通常 <1s；Bria 走网络，耗时
 ### 移除背景（remove_bg.rs / bria.rs）
 
 - **Vision**：NSImage 加载 → CGImage → `VNImageRequestHandler` → `VNGenerateForegroundInstanceMaskRequest` → `VNInstanceMaskObservation` → `generateMaskedImageOfInstances`（背景已置透明黑 CVPixelBuffer）→ CIImage 渲染 → PNG 编码。alloc+init 对象在返回前逐一 release，错误路径交 autoreleasepool 回收
-- **Bria**：路径校验 → NSImage 解码取尺寸 → 按 `maxEdge`（0 = 原始，2048 / 4096 / 1024）与 20MP 上限算缩放比 → JPEG/PNG/WEBP 且无需缩放/未超 2MB 直接透传，其余等比缩放到目标尺寸、白底绘制后 ImageIO 转 JPEG（q0.9；未缩放且重编码反而更大则回退原始字节）→ base64 → `POST /v2/image/edit/remove_background`（`api_token` 头，`sync: true`，`preserve_alpha: true`）→ 校验结果 URL（https + 公网，防 SSRF）→ 下载 PNG → 解析 IHDR 取尺寸 → 临时文件（结果）。HTTP 错误按 401/402/403/406/413/415/429/5xx 映射为可读文案。`Channel<String>` 推送 `preparing / uploading / downloading`，前端映射为处理中副标题
+- **Bria**：路径校验 → NSImage 解码取尺寸 → 按 `maxEdge`（0 = 原始，2048 / 4096 / 1024）与 20MP 上限算缩放比 → JPEG/PNG/WEBP 且无需缩放/未超 2MB 直接透传，其余等比缩放到目标尺寸、白底绘制后 ImageIO 转 JPEG（q0.9；未缩放且重编码反而更大则回退原始字节）→ base64 → `POST /v2/image/edit/remove_background`（`api_token` 头，`sync: true`，`preserve_alpha: true`）→ 校验结果 URL（https + 公网，防 SSRF）→ 下载 PNG → 解析 IHDR 取尺寸 → 临时文件（结果）。HTTP 错误按 401/402/403/406/413/415/429/5xx 映射为可读文案。`Channel<String>` 推送 `preparing / uploading / downloading`，前端映射为面板标题的处理中阶段后缀
 
 ### 拼接（stitch.rs）
 
-逐张加载 →（可选）统一尺寸等比缩放 → 计算布局（纵向宽度取最大值水平居中，横向高度取最大值垂直居中）→ RGBA 位图上下文逐张绘制 → PNG。`gap` 正值=间距、负值=重叠。**逆序绘制**（painter's algorithm 后绘制者覆盖先绘制者——首张图最后绘制 = 最上层，重叠时后续图仅露出底部台词）。
+逐张加载 → 统一尺寸等比缩放 → 计算布局（纵向宽度取最大值水平居中，横向高度取最大值垂直居中）→ RGBA 位图上下文逐张绘制 → PNG。`gap` 正值=间距、负值=重叠。**逆序绘制**（painter's algorithm 后绘制者覆盖先绘制者——首张图最后绘制 = 最上层，重叠时后续图仅露出底部台词）。
 
 ### 共用（shared.rs）
 

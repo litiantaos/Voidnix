@@ -28,7 +28,7 @@ tap 注册到 **main run loop + `kCFRunLoopCommonModes`**（参照 Hammerspoon /
 
 macOS 安全模型固有约束——Apple 未提供禁用键盘的官方 API，CGEventTap 本意是给输入法 / 无障碍 / 重映射用的：
 
-- **系统级多指手势**（三/四指滑动切 Space、四指捏合 Launchpad / Mission Control）由 Dock / WindowServer 在底层处理，mask 未含手势位（加入会触发权限弹窗 / 破坏系统手势），可能不被屏蔽
+- **系统级多指手势**（三/四指滑动切 Space、四指捏合 Launchpad / Mission Control）由 Dock / WindowServer 在底层处理（CGEventTap mask 已是全量 `kCGEventMaskForAllEvents`，手势位已包含），可能不被屏蔽
 - **固件级按键**（fn 切换功能键行 / 语音听写键 / Caps Lock LED）由键盘固件直接处理，不经过 HID 事件系统，CGEventTap 拦不住：
   - 功能键（F1-F12）本身已被 tap 吞掉，fn 切换解释方式不产生实际效果
   - Caps Lock 输入法切换功能已被 `CGEventSetFlags` 清零拦截，仅 LED 灯亮（固件控制）

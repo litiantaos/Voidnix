@@ -8,9 +8,9 @@
 - 再按一次同快捷键：已在本模块则隐藏窗口（`makeToggleHandler`）
 - **两种进入模式**（按进入方式区分，不看访达前台状态）：
   - **访达快捷键进入**（上下文面板）：操作目录（用 App 打开（副标题显示选区文件名）→ 选区入口（视频 / 图片 / 压缩解压，按选区出现）→ 其余动作）+ 启动快捷键配置；↑↓ 选中、回车执行（open_with 进入二级界面，见下）；成功后隐藏窗口（有 toast 则短延迟）
-  - **应用界面进入**（浏览模式：搜索 / 工具列表 / 扩展切换）：无访达上下文，不探测选区，显示全量操作目录（用 App 打开 → 视频处理 → 图片处理 → 压缩 / 解压 → 其余动作，序与上下文面板一致）+ 启动快捷键配置；回车任意操作仅 toast「该操作仅在访达中生效」，不执行不隐藏
+  - **应用界面进入**（浏览模式：搜索 / 工具列表 / 扩展切换）：无访达上下文，不探测选区，显示全量操作目录（用 App 打开 → 视频处理 → 图片处理 → 压缩 / 解压 → 其余动作，序与上下文面板一致）+ 启动快捷键配置；回车任意操作仅 toast「请先切换到访达」，不执行不隐藏
 - 搜索框启用（query 即过滤参数）：面板按标题/副标题过滤操作目录，「用 App 打开」二级界面按应用名/路径过滤 App 列表
-- 模式判定：`entryViaShortcut`（makeToggleHandler 回调同步置位，先于 View 挂载 / onActivated 到达）+ `reactivateTick`（快捷键重入驱动重新探测）。进入意图的生命周期 = 本次视图激活——`onActivated` 消费判模式（true = 快捷键 → 访达上下文面板并探测；false = 应用界面 → 浏览模式，不探测），`onDeactivated` 复位；已激活态重呼（窗口隐藏，无 onActivated 跟进）不消费意图、由 tick watch 切上下文 + 重探，靠停用复位；tick watch 若提前消费会让随后到达的 onActivated 读到 false 误判浏览模式——从主界面 / 其它扩展进入时首次按快捷键识别不到访达选区与媒体入口的根因（未挂载时 tick watch 尚不存在，意图同样留给 onActivated）；`contextResumable` 二级返回分支同样读意图：快捷键进入恒重读访达（二级 / 跨扩展期间选区可能已变，沿用旧快照会显示过期入口与副标题），纯返回（Esc 关二级 / 跨扩展返回）保留快照不重探防闪烁。快捷键在 openWith 二级界面期间重呼：makeToggleHandler 的 setActiveExtension 清 subview 回面板根（`contextResumable` 消费保持上下文）。**二级路径返回不重判模式（`contextResumable`）**：openWith subview 关闭、跨扩展跳转（视频 / 图片 / 压缩，带 from 记忆返回目标）Esc 返回都会重激活 mainView 的 onActivated，且均无 entryViaShortcut 跟进——不标记会被误判为应用界面进入清空选区上下文。各二级入口（openOpenWith / jumpTo*）置位，onActivated 消费即保持访达上下文；`activeExtId` watch 在「离开本扩展且不再是返回目标」（切扩展不带 from / 退出主界面——setActiveExtension 先写 activeExtId 再写 extensionReturnExtId，pre-flush watcher 在两者落定后读到目标已换）时清除，防过期残留误恢复
+- 模式判定：`entryViaShortcut`（makeToggleHandler 回调同步置位，先于 View 挂载 / onActivated 到达）+ `reactivateTick`（快捷键重入驱动重新探测）。进入意图的生命周期 = 本次视图激活——`onActivated` 消费判模式（true = 快捷键 → 访达上下文面板并探测；false = 应用界面 → 浏览模式，不探测），`onDeactivated` 复位；最近使用恢复 / 子视图往返（`entryIntent` 非 fresh）不重判模式，保留原模式与现场（首次激活含重载后的重挂载，没有现场可保留、照常判定）；已激活态重呼（窗口隐藏，无 onActivated 跟进）不消费意图、由 tick watch 切上下文 + 重探，靠停用复位；tick watch 若提前消费会让随后到达的 onActivated 读到 false 误判浏览模式——从主界面 / 其它扩展进入时首次按快捷键识别不到访达选区与媒体入口的根因（未挂载时 tick watch 尚不存在，意图同样留给 onActivated）；`contextResumable` 二级返回分支同样读意图：快捷键进入恒重读访达（二级 / 跨扩展期间选区可能已变，沿用旧快照会显示过期入口与副标题），纯返回（Esc 关二级 / 跨扩展返回）保留快照不重探防闪烁。快捷键在 openWith 二级界面期间重呼：makeToggleHandler 的 setActiveExtension 清 subview 回面板根（`contextResumable` 消费保持上下文）。**二级路径返回不重判模式（`contextResumable`）**：openWith subview 关闭、跨扩展跳转（视频 / 图片 / 压缩，带 from 记忆返回目标）Esc 返回都会重激活 mainView 的 onActivated，且均无 entryViaShortcut 跟进——不标记会被误判为应用界面进入清空选区上下文。各二级入口（openOpenWith / jumpTo*）置位，onActivated 消费即保持访达上下文；`activeExtId` watch 在「离开本扩展且不再是返回目标」（切扩展不带 from / 退出主界面——setActiveExtension 先写 activeExtId 再写 extensionReturnExtId，pre-flush watcher 在两者落定后读到目标已换）时清除，防过期残留误恢复
 
 ## 动作
 
@@ -34,7 +34,7 @@
 - 压缩 / 解压：不设白名单，任意选区（文件或文件夹、单个或多个）出现；archive 侧按 `isArchivePath` 路由（全部为归档 → 解压第一个，否则压缩全部）
 - 跨扩展通信：`window.dispatchEvent(new CustomEvent('video-pending-input-path', { detail: paths[] }))` / `window.dispatchEvent(new CustomEvent('image-pending-input-path', { detail: paths[] }))` / `window.dispatchEvent(new CustomEvent('archive-pending-input-path', { detail: paths[] }))`（均数组，多选区全量）+ `setActiveExtension`；对应扩展 setup 监听事件写入各自 `pendingInputPaths`，View watch（immediate）后加载（与 screenshot→translate 同一模式；image 按张数分流——单张直达 removeBg、多张自动切拼接）。**同步投递先于跳转首帧**：经 IPC 往返会晚一拍，期间目标列表形状未定型，快速 ↓+Enter 会误中「选择文件」行弹系统文件选择器
 - 访达非前台 / 权限缺失 / 无选区 → 入口不出现（静默，不报错）；视频 / 图片另需扩展名命中
-- 浏览模式（应用界面进入）：入口以目录行形式恒显（无副标题、不探测选区），回车仅提示「该操作仅在访达中生效」（不跳转扩展）
+- 浏览模式（应用界面进入）：入口以目录行形式恒显（无副标题、不探测选区），回车仅提示「请先切换到访达」（不跳转扩展）
 
 ## 用 App 打开
 

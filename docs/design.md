@@ -21,8 +21,8 @@
 - **soft-card**：抬升卡 = soft-surface + `radius-panel` + `--shadow-card`（助手消息 / system-status）
 - **soft-chip**：控件 — 实白 + 1px 冷灰 solid border，无 elevation；focus 改边框色 `--focus-ring-color`
 - **ext-tag**：搜索栏扩展名（悬停 × 关闭扩展；子视图内点击回该扩展一级界面）
-- **ui-active**：列表选中色块 + 轻 blur；按钮选中（`soft-chip.ui-active`）以透明 1px 边占位保持盒模型恒定——防切换时内容盒 ±2px、同行按钮平移跳动。BaseList 行的色块由组件内脱流滑块承载（同 `--ui-active-fill`，选中切换 translateY 滑动，见 docs/extensions.md「选中高亮滑块」）
-- **ui-btn-***：BaseButton variant 面类（primary 实心主钮 / ghost 透明 / danger 淡红底 + 红字 + 红边，hover 加深边色、active 加深底与边）。**加载态**统一走 BaseButton `loading` prop：前置 `i-ri-loader-4-line animate-spin` spinner（`text-sm`，与 icon 槽同大——loading ↔ idle 切换零尺寸跳变优先于环径视觉；与文字的间距同 icon 槽统一 `gap-2`）+ 禁交互（同 disabled），主钮面色降级（`.ui-btn-primary.ui-loading`：accent 实底降至 60% 透明，与「不可用」的纯 disabled 面色不动相区分）；文案可随进度切换（homebrew 滚动段范式）；处理任务的完成落位由面板标题「完成」文案 + 满进度条承担（见处理态），不占用按钮；禁止业务侧手写 spinner icon 三元（`loading ? 'i-ri-loader-4-line…' : …`）。**图标尺寸单源**：icon/spinner 统一 `text-sm`（14px 配 12px 字的光学配对，与 BaseSelect 箭头同惯例）；覆盖须走 `!text-xs`（!important 确定胜出；裸尺寸类与组件类同 specificity，胜负取决于 UnoCSS 生成顺序，禁用）。**尺寸变体** `size="inline"`（`ui-btn-inline` shortcut）：表单内联图标钮（输入框行内眼睛钮等）随文字行高、贴边内距、muted 色，禁止业务侧手写 `!h-auto !px-1 …` 覆盖串。**无障碍**：icon-only 且传 `title` 时组件自动透传为 `aria-label`，icon-only 按钮必须传 `title`
+- **ui-active**：列表选中色块（无边、无阴影、无 blur）；按钮选中（`soft-chip.ui-active`）以透明 1px 边占位保持盒模型恒定——防切换时内容盒 ±2px、同行按钮平移跳动。BaseList 行的色块由组件内脱流滑块承载（同 `--ui-active-fill`，选中切换 translateY 滑动，见 docs/extensions.md「选中滑层（BaseList）」）
+- **ui-btn-***：BaseButton variant 面类（primary 实心主钮 / ghost 透明 / danger 淡红底 + 红字 + 红边，hover 加深边色、active 加深底与边）。**加载态**统一走 BaseButton `loading` prop：前置 `i-ri-loader-4-line animate-spin` spinner（`text-sm`，与 icon 槽同大——loading ↔ idle 切换零尺寸跳变优先于环径视觉；与文字的间距同 icon 槽统一 `gap-2`）+ 禁交互（同 disabled），主钮面色降级（`.ui-btn-primary.ui-loading`：accent 实底降至 60% 透明，与「不可用」的纯 disabled 面色不动相区分）；文案可随进度切换（homebrew 滚动段范式）；处理任务的完成落位由面板标题完成文案（「处理完成」等）+ 满进度条承担（见处理态），不占用按钮；禁止业务侧手写 spinner icon 三元（`loading ? 'i-ri-loader-4-line…' : …`）。**图标尺寸单源**：icon/spinner 统一 `text-sm`（14px 配 12px 字的光学配对，与 BaseSelect 箭头同惯例）；覆盖须走 `!text-xs`（!important 确定胜出；裸尺寸类与组件类同 specificity，胜负取决于 UnoCSS 生成顺序，禁用）。**尺寸变体** `size="inline"`（`ui-btn-inline` shortcut）：表单内联图标钮（输入框行内眼睛钮等）随文字行高、贴边内距、muted 色，禁止业务侧手写 `!h-auto !px-1 …` 覆盖串。**无障碍**：icon-only 且传 `title` 时组件自动透传为 `aria-label`，icon-only 按钮必须传 `title`
 - **dialog-\***：弹窗近实白（非 soft-surface）；标题/底栏为浮层 + 透明渐变，内容可滚入；高度随内容形态切换平滑重排（JS FLIP + `transition: height`）
 - **fill-ctrl**：实底填充（kbd 等底材，非卡片壳）；进度轨用 `fill-active`（见处理态）
 
@@ -47,7 +47,7 @@
 
 - canvas = surface `#f8f8f9`
 - accent `#3d82f0`（theme + uno 字面同值）
-- mist / bubble / 文本阶 / fill-4…18（均派生 `--cool`）
+- mist / bubble / 文本阶 / fill-4…18（mist 与 fill 档派生 `--cool`；文本阶为冷相字面阶，bubble 为 accent 浅染）
 - border / divider / smoke / dialog-\*
 
 ### 语义色
@@ -71,9 +71,9 @@
 
 ## 组件
 
-- 原子组件 `@/components/ui/`；BaseButton default = `ui-ctrl` + `soft-chip`（outline 与 default 同面），其余 variant 走 `.ui-btn-*` 面类（见分层）
+- 原子组件 `@/components/ui/`；BaseButton default = `ui-ctrl` + `soft-chip`（danger 与 default 同面），其余 variant 走 `.ui-btn-*` 面类（见分层）
 - `ui-field`：大输入；`BaseInput panel`：soft-surface 白边（非 field）
-- 图标井 `fill-mist`；仪表盘卡 `fill-ctrl`
+- 图标井 `fill-mist`；仪表盘卡 `soft-card`（`fill-ctrl` 仅作 kbd / 预览 / 计数等实底底材）
 - `BaseListItem` 行：两行标题间距 `gap-1`（4px）；图标井按右侧两行标题栈定尺寸（42px = 标题 20 + 间距 4 + 副标题 16 + 上下各留 1px），单行行沿用同一井宽保持图标列一致；行尾默认按内容收放，可编辑字段行（archive 归档名称）经 `trailingGrow` 让标题列退出伸展、行尾控件占满剩余宽度，并在行内 `gap-3` 之外再留 `pl-4` 呼吸间距（标签不贴输入框边框，标签→输入框 28px）
 - 搜索栏拆层 `search-bar` / `search-bar-surface` / `search-bar-content`
 - 动作面板：`dropdown-panel` + `fixed bottom-3 right-3`（toast 已迁原生 NSPanel 浮窗，不再走 web 层——详见 AGENTS.md「toast 提示」节）
@@ -117,7 +117,8 @@
   追加选择归面板「添加」（archive 解压单包为「选择」替换）；处理中 = 进度组（可取消时 + 取消；
   image 不可取消且无分母，用 `BaseProgress` 不定进度）。进度仍属整个视图、**不得写进副标题**。
 - **处理态任务名移到面板标题** + muted 阶段后缀（video / image 批量 `i/n`；image 另接
-  `正在抠图…` / Bria 三段）；完成收尾 = 面板标题「完成」文案 + 行尾满进度 600ms
+  `正在抠图…` / Bria 三段）；完成收尾 = 面板标题完成文案（video / image「处理完成」、
+  archive「压缩完成」/「解压完成」）+ 行尾满进度 600ms
   （有失败不闪，直接复位空闲态）。
 - **面板只放次要操作**（清空 / 追加 / 移除 / 排序 / 当前张点选），主操作留在列表行；面板操作保持可 Tab
   到达；处理期间行操作锁定（清单是任务输入基准），以同宽占位防列跳动。
@@ -137,7 +138,7 @@ video / image / archive 统一表现（同一套文案与控件，不按模式�
 
 - **不定进度**：后端无分母（bsdtar 解压、Vision 推理、Bria 三段）时进度值传 `null`，
   30% 宽填充 1.4s 循环（`prefers-reduced-motion` 停用），**绝不伪造百分比**（0 亦按不定进度处理）。
-- **完成收尾**：满进度 + 「完成」文案停留 600ms，再执行扩展自身收尾
+- **完成收尾**：满进度 + 完成文案停留 600ms，再执行扩展自身收尾
   （toast / 结果操作按钮 / 揭晓并关窗）。
 - **失败**：处理态复位空闲态 + toast，不落常驻错误行（错误详情不塞列表）。
 
@@ -150,6 +151,7 @@ video / image / archive 统一表现（同一套文案与控件，不按模式�
 | 场景                                        | 载体                                                                   | 消费者                                        |
 | ------------------------------------------- | ---------------------------------------------------------------------- | --------------------------------------------- |
 | 可取消处理（批量 / 单任务，可能有分母）     | 文件行尾：`BaseProgressGroup`（条 + 百分比槽位）+ 取消（清单在面板）   | video、archive                                |
+| 独立窗口内操作（剪辑台导出）                | 窗口状态栏：`BaseProgressGroup`（条 + 百分比槽位）+ 阶段文案 + 取消    | video 剪辑窗口                                |
 | image 批量（无分母 / 不可取消）             | 「图片文件」行尾：`BaseProgress` 不定进度（已选清单在面板）            | image                                         |
 | 控件拥有的长操作（依赖下载 / 包管理器命令） | 触发按钮内文案（百分比 / 步骤滚动），不占文件行                        | video FFmpeg、proxy 核心、homebrew 更新与服务 |
 | 弹窗内全局操作（检查更新 / 下载安装）       | 弹窗内 `BaseProgressGroup`                                             | UpdateDialog                                  |

@@ -6,14 +6,14 @@
 
 - `APP_CACHE` / `FILE_CACHE` 进程内全局 `RwLock`，双检锁懒加载；`prewarm_cache` 启动并发预热两者与 usage 索引（`usage::ensure_loaded`）
 - 应用先返回无图标列表，后台提取图标后替换 cache 并 emit `app-icons-updated`；重建时按 `.app` bundle mtime 增量复用旧图标（未变则跳过 NSWorkspace 提取）
-- 事件分工：`app-cache-updated` 仅在 metadata 就绪与 watcher 重建后发出，前端失效 metadata 缓存；`app-icons-updated` 仅在图标替换 cache 后发出，前端只失效图标缓存；`search-usage-updated` 在 `launch_app` 写入使用记录或 usage TTL 刷新检测到变化后发出（payload `{ app }`），前端仅对应用失效 metadata 缓存，同时结果排序置脏（下次获焦重跑落规范序）
+- 事件分工：`app-cache-updated` 在 metadata 就绪、watcher 重建与 Spotlight 自愈重建后发出，前端失效 metadata 缓存；`app-icons-updated` 仅在图标替换 cache 后发出，前端只失效图标缓存；`search-usage-updated` 在 `launch_app` 写入使用记录或 usage TTL 刷新检测到变化后发出（payload `{ app }`），前端仅对应用失效 metadata 缓存，同时结果排序置脏（下次获焦重跑落规范序）
 - `notify` 监听应用目录与文件目录**分离**（两个独立 watcher，各 5s 防抖 + 60s 最小重建间隔）：应用目录变更仅重建 app 缓存，文件目录变更仅重建文件索引——避免 ~/Downloads 等频繁变更触发不必要的 app 图标重提取。文件 watcher 额外做事件路径预过滤（变更全在 `FILE_IGNORE_DIRS` 内则跳过重建，消除 cargo build / npm install 写入 target/node_modules 的空转）
 
 ## usage 索引
 
 `usage.rs`，路径 → (次数, 最近使用 epoch 秒)，两个来源合并（次数取 max、时间取较新，避免同一次打开重复计数）：
 
-- **Spotlight**：文件走 `mdfind "kMDItemUseCount > 0"`（`-onlyin` 目录与文件扫描共用 `scan_dir_names`，含全磁盘权限就绪后的 TCC 管辖目录）；应用走同一 predicate 的应用目录查询。首次搜索 `ensure_loaded` 等待一次加载，之后每 60s TTL 在搜索热路径（含窗口获焦 `search_usage_tick`）后台刷新（单飞守卫 + 失败保留旧快照），不再绑定文件索引重建——外部 Finder 打开也能在会话内进入排序
+- **Spotlight**：文件走 `mdfind "kMDItemUseCount > 0"`（`-onlyin` 目录与文件扫描共用 `scan_dir_names`，含全磁盘权限就绪后的 TCC 管辖目录）；应用走 `kMDItemContentType == 'com.apple.application-bundle'` 的应用目录查询（`-attr` 拉 `kMDItemUseCount` / `kMDItemLastUsedDate`，查询后仅保留 `use_count > 0` 或 `last_used` 非空的条目）。首次搜索 `ensure_loaded` 等待一次加载，之后每 60s TTL 在搜索热路径（含窗口获焦 `search_usage_tick`）后台刷新（单飞守卫 + 失败保留旧快照），普通文件索引重建不再触发刷新（应用目录 watcher 与全磁盘授权自愈分支仍会顺带刷新）——外部 Finder 打开也能在会话内进入排序
 - **本地记录**：`launch_app` 打开成功后写 `app_data/extensions/search/usage.json`（原子写，0600），跨重启保留；刚打开的条目下一次搜索立即可见地升位，不依赖 Spotlight 回写
 - 查询用 `usage::snapshot()` 一次读锁覆盖整轮候选打分，返回有效次数 + 最近使用（ISO 字符串交前端 `parseUtcMs` 解析，消除 JSC 不认 Spotlight「YYYY-MM-DD HH:MM:SS +0000」格式的坑）
 

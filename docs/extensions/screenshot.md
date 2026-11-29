@@ -18,7 +18,7 @@
 - 提示条与标注工具栏进出场：`Transition` + 浮层范式（进 150ms `ease-out` opacity/translate-y/scale，出 100ms `ease-in` 反向；`appear` 首次挂载亦进场）
 - 工具栏位置 = `f(选区, 实测尺寸)`：尺寸由根节点 `ResizeObserver` 单一维护（不维护估算值）；尺寸未就绪时只渲染 `visibility:hidden` 占位，首次可见帧即正确 gap；工具切换/字体/语言等布局变化自动重算。`watch` 只消费结果（scroll 工具栏矩形 + 已打开子面板锚点），不再触发测量
 - crop 两条路径（PNG / CGImage）均整体包 `objc2::rc::autoreleasepool`——compose 与编码链上的便捷构造对象（NSGraphicsContext/NSDictionary/NSData/rep.CGImage）均 autoreleased，worker 线程无 pool 时 autorelease 永不执行，实测每次 OCR 泄漏约 12MB（40 次累计 475MB）；pool 修复后零增长。autoreleased（+0）对象一律交 pool 释放、禁止手动 release——`representationUsingType:properties:` 返回的 PNG NSData 曾被手动 release，加 pool 后变成过度释放，pool drain 二次释放已析构对象，走 PNG 路径的复制/保存/钉图即 SIGSEGV 崩溃（alloc+init 自持有的 rep/NSImage 除外，仍配对手动 release；OCR 走 CGImage 路径不受影响）。`compose_annotated_rep` 与 `detect_text_regions` 借用会话 CGImage 期间均 `CGImageRetain` 防合成/识别中 `store_cg_image` 换图释放旧图（use-after-free），出口配对 Release
-- `native/` 按职责分：session（截图会话）、ocr（Vision 进程内识别）、pin（钉图窗口）、scroll_capture/（滚动长截图：state / encode / stitch / mouse / 命令）、crop（裁剪 + 标注合成：`compose_annotated_rep` 统一合成，PNG 路径供 copy/save、CGImage 路径供 OCR）、record（录屏：SCK 桥 + 状态机 + 菜单栏计时）、ffi（ObjC++ 桥）、setup（启动钩子/快捷键）
+- `native/` 按职责分：session（截图会话）、ocr（Vision 进程内识别）、pin（钉图窗口）、scroll_capture/（滚动长截图：state / encode / stitch / mouse / 命令）、crop（裁剪 + 标注合成：`compose_annotated_rep` 统一合成，PNG 路径供 copy/save/pin、CGImage 路径供 OCR）、record（录屏：SCK 桥 + 状态机 + 菜单栏计时）、ffi（ObjC++ 桥）、setup（启动钩子/快捷键）
 
 ## 约束
 
@@ -59,7 +59,7 @@
 
 ### OCR / 跨 Space
 
-- Vision OCR 经 `objc2-vision` 进程内调用 `VNRecognizeTextRequest` + `VNDetectBarcodesRequest`（zh-Hans/Hant/en/ja 文字 + QR/条码），一次请求同时返回文字和二维码内容（`OcrResult { text, qr }`）。原实现 `swift -e` 子进程每次要启动 Swift 解释器 + 编译脚本 + 冷加载 Vision/AppKit（实测 0.3s 起步）叠加 PNG 编码落盘/解码往返；进程内 `crop_cg_with_annotation` 直接产出合成标注的 CGImage 喂 `VNImageRequestHandler`，零子进程零落盘。`detect_text_regions` 直接消费截屏会话的原始 CGImage（不再绕道 picker.jpg 磁盘解码——原落盘仅为跨进程传图）
+- Vision OCR 经 `objc2-vision` 进程内调用 `VNRecognizeTextRequest` + `VNDetectBarcodesRequest`（zh-Hans / zh-Hant / en-US / ja 文字 + QR/条码），一次请求同时返回文字和二维码内容（`OcrResult { text, qr }`）。原实现 `swift -e` 子进程每次要启动 Swift 解释器 + 编译脚本 + 冷加载 Vision/AppKit（实测 0.3s 起步）叠加 PNG 编码落盘/解码往返；进程内 `crop_cg_with_annotation` 直接产出合成标注的 CGImage 喂 `VNImageRequestHandler`，零子进程零落盘。`detect_text_regions` 直接消费截屏会话的原始 CGImage（不再绕道 picker.jpg 磁盘解码——原落盘仅为跨进程传图）
 - OCR 会话状态（预览图/识别文本/错误/加载态）存模块级 `ocrSession`（index.ts 导出，OcrView 绑定而非组件局部）：KeepAlive 缓存超限 LRU 驱逐会销毁视图，重挂载直接从会话恢复现场（识别进行中被驱逐亦然，invoke 回调写会话；窗口隐藏走 content-visibility 冻结，状态原样保留）；新 OCR 数据注入（`pendingOcrData`）时经视图 watch 重置。跨 navigate 重载不存活（重载后 `activeSubview` 已丢，无恢复入口）
 - 结果窗口高度封顶（subview `auto` 高度）：输入框高度弹性——内容自然撑高、超限框内滚动；上限从 `get_window_max_height` 命令推导（placement/光标屏 visibleFrame × 0.9，与 `set_main_frame` 的 Rust clamp 同源）− 固定部分（chrome + 预览 h-44 + 操作按钮行 ≈ 318）− 余量，内容恒不超窗，窗口级零滚动
 - 识别期间预览区覆磨砂加载遮罩（浅色磨砂底 `--mica-shell-fill` + `backdrop-blur-xs` + `BaseEmptyState` loading 居中，进出场 opacity 过渡；`ocrSession.loading` 驱动，识别中被 LRU 驱逐重挂载遮罩仍在）：预览图即时显示（注入 `pendingOcrData` 即写 `ocrSession.imageUrl`），结果到达即卸载遮罩渲染文本与操作按钮行。预览区滚动层与遮罩分层（同为外层容器直接子级）——滚动容器内的 absolute 遮罩只覆盖初始视口且随长图滚走，分层后遮罩钉住视口不参与滚动（e2e `screenshot.spec.ts` 回归锁）；外层 `overflow-hidden` + `radius-panel` 把图片与遮罩四角裁进圆角（分层后圆角与滚动不在同一元素，须显式裁剪防直角溢出）
@@ -117,12 +117,12 @@ excludingApplications:)` 排除本应用（overlay 淡出、toast、菜单栏都
 - 音频：默认录系统声音（`capturesAudio` + `excludesCurrentProcessAudio`），麦克风可选
   （`captureMicrophone`，需 `NSMicrophoneUsageDescription` 与 TCC）。两者同时开启时
   系统混为一条 AAC 音轨（`mixesAudioWithMicrophone` 默认 YES）。
-- 帧率：设置里 30 / 60（Rust clamp 15–60）。SCK 按内容变化出帧，**产物是 VFR**
+- 帧率：录屏弹出菜单 30 / 60（Rust clamp 15–60）。SCK 按内容变化出帧，**产物是 VFR**
   （静态画面帧少、平均帧率可能低于设定值），剪辑台按 ffprobe `avg_frame_rate`
   量化时间线，属已知边界。
 - 状态机 `Idle → Starting → Recording → Stopping → Idle`（Starting 可被取消到
-  `Cancelling → Idle`）：启动/停止都是异步
-  completion，桥内信号量同步后由 `spawn_blocking` 承接（不占 tokio worker）；
+  `Cancelling → Idle`）：启动是异步 completion（桥内信号量同步后由 `spawn_blocking`
+  承接，不占 tokio worker），停止为异步收尾（结果经 finish 回调回报）；
   终态收束统一走 `finish()`（delegate / 双端看门狗 / 启动失败），CAS 幂等。
 - 停止入口两处：截屏快捷键（录制中语义变为停止，`setup::register_shortcut_hook`）、
   菜单栏贡献段（`menubar::register`，录制中才非空，1s ticker 刷新计时）。**停止时
@@ -147,9 +147,19 @@ excludingApplications:)` 排除本应用（overlay 淡出、toast、菜单栏都
 - 命令：`start_screen_recording`（工具栏按钮 → 选区 + scale + 本次 prefs，返回启动结果）、
   `set_screenshot_record_config`。停止由 Rust 内部（截屏快捷键/菜单栏）触发，不暴露 IPC。
 
+## 钉图
+
+- **多窗**：每次钉图创建独立 `WebviewWindow`（`pin.html`，label 取毫秒时间戳），可同时钉多张；`NSStatusWindowLevel` + `always_on_top` + `CanJoinAllSpaces | FullScreenAuxiliary | Stationary`，`setHidesOnDeactivate:false`，切应用/切 Space 常驻，圆角 10（对齐 `radius-panel`）。
+- **渲染**：截图经 `crop_with_annotation` 合成标注后直接装 `CALayer` 背景（`kCAGravityResize`），不走 `<img>`；每窗一个临时 PNG（`TempHandle` guard），窗口 `Destroyed` 时移除注册并自动删文件。
+- **拖动**：无装饰窗口整面 `mousedown` → 全局 `mousemove` 按屏幕坐标差 `setPosition`（rAF 合帧，工具栏 `stop` 不接管），不用原生 drag region。
+- **缩放**：滚轮累积经 rAF 转绝对 scale（前端 clamp 0.2–8 倍；Rust 侧 0.01–100 硬 clamp），以窗口中心为锚，尺寸由 `orig × scale` 一次算出（不读当前 frame 迭代相乘，避免系统规整 origin 造成的比例漂移）；缩放期间底部控件淡出，停滚 220ms 后恢复。
+- **透明度**：悬停工具栏滑杆 20%–100%（Rust clamp 0.1–1.0）实时 `setAlphaValue`；窗口窄于 180px 时滑杆隐藏、只留关闭按钮。
+- **悬停**：失焦 NSWindow 的 WKWebView 不派发 `mouseenter/leave`，前端每 80ms 轮询 `pin_global_mouse` 与窗口 frame 比较驱动工具栏显隐。
+- **关闭**：`Esc`（exact）或工具栏关闭按钮 → `restore_pin_focus` 把焦点还给钉图前的应用 PID → `close()`；钉图不占用主窗，也不改变主窗显隐。
+
 ## 数据存储
 
-`last-selection.json`（屏内本地坐标，上次确认选区）：动作执行（copy/save/pin/ocr/scroll）时经 `save_last_selection` 命令落盘到 ext_data_dir，启动时回灌内存，供下次截图 `R` 键恢复（跨屏/分辨率变化时 clamp 到当前屏）。其余临时文件落 `$TMPDIR/voidnix*`（picker.jpg 预览、ocr/clip/pin/scroll 中间 PNG、voidnix-icon- 图标缓存），由 `runtime::storage::cleanup_all_voidnix_temps()` 在 `lib.rs` setup 启动期统一清理（覆盖 `voidnix_*` / `voidnix-icon-*` / `voidnix/picker.jpg` 三个前缀族）。`save_png_safely()` 提供 create_dir_all + path_guard + write 统一接口，供 save_screenshot / save_scroll_result 共用。配置通过 `extensions/screenshot/config.ts`（defineConfig 自管 `savePath`）。
+`last-selection.json`（屏内本地坐标，上次确认选区）：动作执行（copy/save/pin/ocr/scroll/record）时经 `save_last_selection` 命令落盘到 ext_data_dir，启动时回灌内存，供下次截图 `R` 键恢复（跨屏/分辨率变化时 clamp 到当前屏）。其余临时文件落 `$TMPDIR/voidnix*`（picker.jpg 预览、clip/pin/scroll 中间 PNG、voidnix-icon- 图标缓存），由 `runtime::storage::cleanup_all_voidnix_temps()` 在 `lib.rs` setup 启动期统一清理（覆盖 `voidnix_*` / `voidnix-icon-*` / `voidnix/picker.jpg` 三个前缀族，另清 `voidnix/clip/` 剪辑台中间产物）。`save_png_safely()` 提供 create_dir_all + path_guard + write 统一接口，供 save_screenshot / save_scroll_result 共用。配置通过 `extensions/screenshot/config.ts`（defineConfig 自管 `savePath` 与录屏参数）。
 
 ## 滚动截屏拼接算法
 

@@ -33,7 +33,7 @@ loop 结束（含 error）时 `SessionRegistry::unregister` 清会话；用户 a
 - `ToolCallStart { id, name }`：工具调用开始
 - `ToolCallArgs { id, args }`：完整参数（JSON）
 - `ApprovalRequest { id }`：工具执行前等待用户审批（仅审批开启且工具声明需审批时发，如 run_command；前端放行/拒绝经 `agent_approve` 命令回填）
-- `ToolResult { id, ok, output }`：工具结果（已净化；`run_command` 非 0 退出 `ok=false`，output 仍为完整命令输出）
+- `ToolResult { id, ok, output }`：工具结果（已净化；`run_command` 非 0 退出 `ok=false`，output 仍为命令输出，过长时按上限截断）
 - `ToolTurnsExhausted { rounds }`：工具轮次预算耗尽（收尾轮开始前发；前端渲染为中性状态行，随后是无工具收尾回答与 `Completed`）
 - `Completed`：本轮结束
 - `Error { message }`：错误终止（前端写入当前 assistant 气泡，保留已流出的 partial 文本；含服务端错误负载上抛——GLM 内容审查 1301 等中断会显示真实原因；以及 SSE 无信号断流——无 `[DONE]` 无 `finish_reason` 时截断输出以错误收尾而非静默完成）
@@ -95,7 +95,7 @@ defineConfig(AGENT_CONFIG_PATH, {
 
 ### 工具调用轮次上限
 
-`maxTurns` 约束一次 run 的工具调用轮数：一轮 = 一次返回 `tool_calls` 的 LLM 响应（同一轮可并行多个调用；收尾的回答轮不计）。默认 50，floor 1 / cap 100（权威在 `policy.rs`，`agent_run` 入口强制 clamp）。
+`maxTurns` 约束一次 run 的工具调用轮数：一轮 = 一次返回 `tool_calls` 的 LLM 响应（同一轮可含多个调用；收尾的回答轮不计）。默认 50，floor 1 / cap 100（权威在 `policy.rs`，`agent_run` 入口强制 clamp）。
 
 **预算耗尽不按错误终止**：这一批新的 `tool_calls` 直接丢弃（不执行、不落历史），先发 `ToolTurnsExhausted`（前端渲染为中性状态行，同时隔开已流出的前言文本），再追加一条仅本次请求可见的收尾指令、`tools = None` 请求一轮，让模型基于已有结果直接作答，随后正常 `Completed`。历史保留，回复「继续」即开新 run、预算重置。
 
@@ -161,7 +161,7 @@ defineConfig(AGENT_CONFIG_PATH, {
 
 ### 命令审批
 
-- 审批开启（默认）时 run_command 执行前，工具步骤转 `awaitApproval` 态：步骤行保持原布局（标签 shimmer + 三点等待），同时弹全局 `showConfirm` 确认弹窗（App.vue Teleport，BaseDialog confirm 模式）：标题「执行命令确认」+ 命令明细，聚焦放行钮
+- 审批开启（默认）时 run_command 执行前，工具步骤转 `awaitApproval` 态：步骤行保持原布局（标签 shimmer + 三点等待），同时弹全局 `showConfirm` 确认弹窗（App.vue Teleport，BaseDialog confirm 模式）：标题「确认执行命令」+ 命令明细，聚焦放行钮
 - 键盘：Enter 放行 / Esc·遮罩·取消钮拒绝（BaseDialog confirm 模式自带）；切换扩展由 `setActiveExtension` 按拒绝收束
 - 放行乐观转执行中（命令极快时 ToolResult 先到由 guard 防回退）；拒绝由 Rust `ToolResult(ok=false)` 收尾——步骤标 failed、输出含拒绝说明，结果回灌 LLM 并告知不要原样重试
 - 决策经 `agent_approve` 回填 `SessionRegistry` 上的 per-call oneshot（仅精确 true 视为送达，默认拒绝）；abort / 会话移除时 sender drop 即拒绝，等待审批的工具随中止标 failed；中止/完成清空等待项时同步收掉残留弹窗（不回填）
@@ -171,7 +171,7 @@ defineConfig(AGENT_CONFIG_PATH, {
 `AgentPart.type = 'notice'`，不进 LLM：
 
 - **error**：气泡 danger 底 + toast
-- **aborted**：muted「已中止」（用户中止 / 重载恢复收尾共用）
+- **aborted**：muted「已停止」（用户中止 / 重载恢复收尾共用）
 - **副作用**：中止/错误时进行中工具标 `failed`
 
 ### 会话恢复（跨 WebContent 重载）
@@ -203,15 +203,15 @@ defineConfig(AGENT_CONFIG_PATH, {
 
 ### 输入
 
-- placeholder 固定「聊点什么...」（不随生成态切换）
+- placeholder 固定「聊点什么…」（不随生成态切换）
 
 ### 历史跳转
 
 - **入口**：搜索栏 accessory 内历史按钮（`Actions.vue`，`i-ri-chat-history-line`，置于新会话钮左侧）
 - **浮层**：点击弹 `dropdown-panel` 浮层（`useFloating` `bottom-end` + Teleport body），列出本会话所有 user 消息（折叠空白 + 截断 60 字 + 空消息回退序号）
-- **跳转**：点击列表项 → 关浮层 → `document.querySelector('[data-msg-id]')` `scrollIntoView({ block: 'center' })`（View.vue 的 user 行带 `data-msg-id`）
+- **跳转**：点击列表项 → 关浮层 → `document.querySelector('[data-msg-id="<id>"]')` `scrollIntoView({ behavior: 'smooth', block: 'start' })`（View.vue 的 user 行带 `data-msg-id`）
 - **滚动联动**：跳转触发滚动 → View.vue `onScroll` 自然更新 `stickToBottom=false`，无需跨组件协调
-- **禁用态**：有 user 消息前 disabled
+- **渲染条件**：有 user 消息时才渲染（无 disabled 态）
 - **注销**：模块切换 accessory unmount 时监听器随 `onUnmounted` 注销
 
 ## 文件结构

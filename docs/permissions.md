@@ -41,7 +41,7 @@ AGENTS.md「发布管道与代码签名」节记录公证分流结论与防弹�
 - 会话起点 emit `perm-session`（kind，前端据此置钉——Rust 直发的会话如 finder-ext 设备控制引导与 `startPermGrant` 前端入口共享同一钉住/linger 链路）
 - 前端（`systemStore.startPermGrant`）会话期间钉住主窗（失焦/点击外部/前台切换均不隐藏），事件到达即刷新
 - 授权后钉住转入 linger：完全访问/录屏会弹系统重启确认，弹窗失焦与其关闭后的 frontmost-changed 藏窗路径须继续让位；**滑动续期**——被让位事件每次续 15s，静默 15s 解除，不随 focus 事件解除（弹窗期点击主窗/自动聚焦都会产生 focus、误解除会复活藏窗路径）
-- 会话结束 Rust 复位主窗浮动层级并前置：设备控制同时 makeKey 取键盘聚焦（panel 语义不激活 NSApp）；完全访问/录屏在弹窗存续期不夺 key（否则弹窗降为非激活、双击才点到按钮），取消后补聚焦
+- 会话结束 Rust 复位主窗浮动层级并前置：设备控制授权命中时同时 makeKey 取键盘聚焦（panel 语义不激活 NSApp）；完全访问/录屏在弹窗存续期不夺 key（否则弹窗降为非激活、双击才点到按钮），取消后补聚焦
 
 ## 拖拽指引浮窗（perm_drag.rs）
 

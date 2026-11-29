@@ -4,7 +4,7 @@
 
 ## 职责边界
 
-- **本扩展**：CRUD 提供商与 Key、粘贴出去、智谱额度展示
+- **本扩展**：CRUD 提供商与 Key、粘贴出去、智谱额度 / DeepSeek 余额展示
 - **消费者**：自行持久化选用（如 Agent 的 `providerModelKey`，翻译 AI 的 `selections`）
 - **解析**：`resolveCredentials({ providerId, keyId?, model? })` 按传入选用取值，中枢不猜默认提供商；Agent 无显式选用时自行默认首个可用提供商
 
@@ -23,7 +23,7 @@
   - 副标题 = `sk-… · MAX · 5h 12% (2.3h) · 7d 34% (2.3d) · 30d 1.2B`（重置缺失为 `—`）
   - 右侧 = **30d 曲线**（智谱）
 - **回车**：打开编辑 Key 弹窗
-- **Cmd+Enter / 右键**：统一「粘贴 Key / 粘贴 OpenAI Chat URL / 粘贴 OpenAI Responses URL / 粘贴 Anthropic Messages URL（各自声明了对应端点才出现）/ 粘贴 {模型}」、删除 Key（经 `useActionPanel` 统一 `toggleOpen`，二次触发关闭）
+- **Cmd+Enter / 右键**：统一「粘贴 Key / 粘贴 OpenAI Chat URL / 粘贴 OpenAI Responses URL / 粘贴 Anthropic Messages URL（Responses / Anthropic 声明了对应端点才出现；Chat URL 无端点时置灰）/ 粘贴 {模型}」、删除 Key（仅多 Key 时；经 `useActionPanel` 统一 `toggleOpen`，二次触发关闭）
 - **分组标题右侧**：编辑提供商 · 添加 Key
 - **添加提供商**：搜索栏右侧 `+`（`searchBarAccessory`）；列表空态（`BaseSetupState`，按钮文案覆盖为「添加提供商」）同款直达创建弹窗
 
@@ -71,7 +71,7 @@
 
 ### 架构边界
 
-- 无 deep watch 中枢、无变更事件扇出
+- 选用同步不 deep watch 中枢、无变更事件扇出（ai-gateway 路由表同步另行 deep watch 中枢以热更新，见 [ai-gateway](ai-gateway.md)）
 - 改名模型 = 删旧加新 → 读时视为未选，冷 prune 后落盘清空，需用户重选
 
 ## 额度 / 余额监控
@@ -95,6 +95,6 @@
 ## 命令
 
 - `ai_providers_zhipu_quota` / `ai_providers_deepseek_balance`
-- 框架 `pasteboard_paste_text`：隐藏主窗后按目标位置分流——聚焦目标是文本输入区则注入 Cmd+V（返回 `pasted`），明确非输入区回退纯复制（返回 `copied`，前端 toast 按此分流已粘贴/已复制）；判定与 clipboard 扩展粘贴路径共用 `runtime::pasteboard::paste_target_is_input_area`。**粘贴后密钥仍留在系统剪贴板**（与 clipboard 扩展粘贴路径一致，不自动清）
+- 框架 `pasteboard_paste_text`：隐藏主窗前判定目标位置（`restore_captured` 会消费 captured_pid），再隐藏主窗并按判定分流——聚焦目标是文本输入区则注入 Cmd+V（返回 `pasted`），明确非输入区回退纯复制（返回 `copied`，前端 toast 按此分流已粘贴/已复制）；判定与 clipboard 扩展粘贴路径共用 `runtime::pasteboard::paste_target_is_input_area`。**粘贴后密钥仍留在系统剪贴板**（与 clipboard 扩展粘贴路径一致，不自动清）
 
 DeepSeek 余额请求对推导出的 URL 走 `http::validate_url` SSRF 门禁（首跳）。
