@@ -14,7 +14,10 @@ registerMessages({
   'image.save': { 'zh-CN': '保存', en: 'Save' },
 
   // 输入 / 已选图片面板
-  'image.imageFile': { 'zh-CN': '图片文件', en: 'Image File' },
+  'image.stitchNeedsTwo': {
+    'zh-CN': '至少需要两张图片',
+    en: 'At least two images required',
+  },
   'image.selectedImages': { 'zh-CN': '已选图片', en: 'Selected Images' },
   'image.fileCount': { 'zh-CN': '{n}', en: '{n}' },
   'image.removeImage': { 'zh-CN': '移除图片', en: 'Remove image' },
@@ -46,7 +49,7 @@ registerMessages({
   // 输出
   'image.group.output': { 'zh-CN': '输出', en: 'Output' },
 
-  // 处理态（面板标题 + 图片文件行尾进度，见 docs/design.md「处理态」）
+  // 处理态（面板标题 + 文件行尾进度，见 docs/design.md「处理态」）
   'image.taskRemoveBg': { 'zh-CN': '正在移除背景', en: 'Removing background' },
   'image.taskStitch': { 'zh-CN': '正在拼接长图', en: 'Stitching images' },
   'image.taskDone': { 'zh-CN': '处理完成', en: 'Completed' },

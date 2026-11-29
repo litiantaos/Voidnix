@@ -2,7 +2,7 @@
   <div class="flex-col-view">
     <!-- 已选视频面板（选文件后出现在列表上方；容器同 proxy 流量面板 / AI 网关拓扑图）：
          空闲 = 标题 + 数量 + 清单 + 清空 / 添加；处理中 = 任务名 + 批量后缀；完成闪「处理完成」
-         （进度条归「视频文件」行尾） -->
+         （进度条归文件行尾） -->
     <section v-if="st.paths.length > 0" m="x-3" mb="3" p="3" class="soft-card">
       <!-- min-h-7：处理中「清空 / 添加」隐藏后头部保持按钮行高，不塌 12px（28px 按钮 → 16px 文本行） -->
       <div flex items="center" justify="between" gap="3" min-h="7">
@@ -55,9 +55,13 @@
       </div>
     </section>
 
-    <BaseSettingsList :items="items" @execute="onSettingsExecute">
-      <!-- 视频文件行：副标题 = 核心版本（显示/刷新逻辑同 proxy「开启代理」行）；
-           行尾未选 = 「选择」，已选 = 「开始」（追加归面板「添加」），处理中 = 紧凑进度组 + 取消 -->
+    <BaseSettingsList
+      v-model:selected-index="selectedIndex"
+      :items="items"
+      @execute="onSettingsExecute"
+    >
+      <!-- 视频文件行（标题 = 当前模式）：副标题 = 核心版本（显示/刷新逻辑同 proxy「开启代理」行）；
+           行尾未选 = 「选择文件」，已选 = 「开始」（追加归面板「添加」），处理中 = 紧凑进度组 + 取消 -->
       <template #trailing-source>
         <template v-if="!statusLoaded"></template>
         <div v-else-if="st.busy || st.doneFlash" flex items="center" gap="3">
@@ -75,7 +79,7 @@
         }}</BaseButton>
         <div v-else flex gap="2">
           <BaseButton v-if="st.paths.length === 0" @click.stop="pickInput">{{
-            t('common.select')
+            t('common.selectFile')
           }}</BaseButton>
           <BaseButton v-else variant="primary" :disabled="!canRun" @click.stop="startJob">{{
             t('common.start')
@@ -218,6 +222,8 @@ const downloadProgress = ref<{ received: number; total: number | null }>({
 const progressStarted = ref(false)
 
 const mode = ref<VideoMode>(config.defaultMode)
+/** 列表选中索引：模式（0）→ 文件行（1）；投递 / 选文件后落到文件行（回车即主操作） */
+const selectedIndex = ref(0)
 const quality = ref<Quality>(config.defaultQuality)
 const format = ref<OutputFormat>(config.defaultFormat)
 const scale = ref<Scale>(config.defaultScale)
@@ -314,20 +320,20 @@ function ensureFormatForMode(next: VideoMode) {
   }
 }
 
+/** 视频文件行标题 = 当前模式（模式决定行标题与参数组）。 */
+const MODE_TITLE_KEYS: Record<VideoMode, string> = {
+  compress: 'video.mode.compress',
+  convert: 'video.mode.convert',
+  'extract-audio': 'video.mode.extractAudio',
+}
+
+const sourceTitle = computed(() => t(MODE_TITLE_KEYS[mode.value]))
+
 const items = computed<SettingItem[]>(() => {
   const list: SettingItem[] = []
 
-  // 「通用」组两项（原「任务 / 通用 / 文件」三组合并）：视频文件 → 模式。
-  // 视频文件行承载核心状态 + 选择/开始/进度（行尾槽见 trailing-source），已选清单在列表面板。
-  list.push({
-    id: 'source',
-    title: t('video.videoFile'),
-    subtitle: sourceSubtitle.value,
-    type: 'custom',
-    group: t('video.group.common'),
-  })
-
-  // 模式选择：决定参数组形态与任务名（任务名在处理态面板标题展示）
+  // 「通用」组两项：模式 → 视频文件（模式决定行标题与参数组；视频文件行承载核心状态 +
+  // 选择/开始/进度，行尾槽见 trailing-source，已选清单在列表面板）。
   list.push({
     id: 'mode',
     title: t('video.mode'),
@@ -343,6 +349,14 @@ const items = computed<SettingItem[]>(() => {
       config.defaultMode = mode.value
       ensureFormatForMode(mode.value)
     },
+    group: t('video.group.common'),
+  })
+
+  list.push({
+    id: 'source',
+    title: sourceTitle.value,
+    subtitle: sourceSubtitle.value,
+    type: 'custom',
     group: t('video.group.common'),
   })
 
@@ -490,7 +504,7 @@ const items = computed<SettingItem[]>(() => {
   // 剪辑入口：独立剪辑窗口（裁剪 / 拼接 / 一键去停顿）。已选视频直接带入，否则先选文件。
   // 「高级」组收在列表末尾——剪辑是另一个工作台的入口，不是流水线的设置项/模式，组边界
   // 声明类别差异；末尾位稳定（不随视频文件行的选择状态跳动），也不打断表单阅读流
-  // （视频文件 → 模式 → 参数 → 输出）。
+  // （模式 → 视频文件 → 参数 → 输出）。
   list.push({
     id: 'clip',
     title: t('video.clip.entry'),
@@ -590,6 +604,7 @@ function resetSelection() {
   st.paths = []
   st.metas = []
   st.percent = 0
+  selectedIndex.value = 0
 }
 
 /** 替换选择（跨扩展投递 / 新会话）：去重后重置列表并逐个探测。 */
@@ -599,6 +614,8 @@ function setInputs(paths: string[]) {
   st.percent = 0
   st.paths = unique
   st.metas = unique.map(() => null)
+  // 文件行承载主操作：投递 / 选文件后焦点落到文件行（回车不再落到模式行开下拉）
+  selectedIndex.value = 1
   // 替换语义 = 新清单，回顶（追加才滚到新增行）
   void nextTick(() => {
     if (fileListRef.value) fileListRef.value.scrollTop = 0
@@ -606,7 +623,7 @@ function setInputs(paths: string[]) {
   void probeInputs(unique)
 }
 
-/** 追加选择（行内「选择」/ 面板「添加」）：去重后只探测新增文件，保留已有元数据。 */
+/** 追加选择（行内「选择文件」/ 面板「添加」）：去重后只探测新增文件，保留已有元数据。 */
 function addInputs(paths: string[]) {
   const known = new Set(st.paths)
   const added = paths.filter((p, i) => p && !known.has(p) && paths.indexOf(p) === i)
@@ -614,6 +631,7 @@ function addInputs(paths: string[]) {
   const wasEmpty = st.paths.length === 0
   st.paths = [...st.paths, ...added]
   st.metas = [...st.metas, ...added.map(() => null)]
+  selectedIndex.value = 1
   // 限高后新行可能在滚动区外：追加滚到底，首次选择回顶（清单顺序即队列顺序，不重排）
   void nextTick(() => {
     const el = fileListRef.value

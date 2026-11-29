@@ -16,6 +16,7 @@ export const enMessages: Msgs = {
   'common.add': { en: 'Add' },
   'common.clear': { en: 'Clear' },
   'common.select': { en: 'Select' },
+  'common.selectFile': { en: 'Select File' },
   // Output folder row (shared by video / image / archive: title / default subtitle / reset action)
   'common.outputDir': { en: 'Output Folder' },
   'common.sameAsSource': { en: 'Same as source' },

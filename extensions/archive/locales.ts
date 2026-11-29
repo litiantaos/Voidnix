@@ -3,12 +3,6 @@ import { registerMessages } from '@/runtime/i18n'
 // 归档扩展文案
 registerMessages({
   'archive.mode': { 'zh-CN': '模式', en: 'Mode' },
-  'archive.file': { 'zh-CN': '文件', en: 'File' },
-  'archive.extractHint': { 'zh-CN': '单个压缩包', en: 'Single archive' },
-  'archive.compressHint': {
-    'zh-CN': '可多选文件或文件夹',
-    en: 'Files or folders, multiple',
-  },
   'archive.selectedFiles': { 'zh-CN': '已选文件', en: 'Selected Files' },
   'archive.fileCount': { 'zh-CN': '{n}', en: '{n}' },
   'archive.removeFile': { 'zh-CN': '移除文件', en: 'Remove file' },

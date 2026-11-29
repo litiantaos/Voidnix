@@ -409,7 +409,7 @@ onKeyStroke('Enter', (e) => {
   // 按钮聚焦时 Enter 由按钮自身 click 处理
   if (document.activeElement?.tagName === 'BUTTON') return
   // 按住回车的 auto-repeat 不执行行项：跨扩展跳转的回车若被按住，repeat 会落到
-  // 目标视图首行执行其动作（曾致 video 首行「选择文件」直接弹系统面板）
+  // 目标视图的文件行执行其动作（曾致 video「选择文件」直接弹系统面板）
   if (e.repeat) return
   // H7 同族守卫：过滤/删除使列表缩短后 localIndex 可能越界（无高亮、消费者收到
   // undefined 会读属性崩溃）——无有效目标时不消费按键，方向键 wrapIndex 自愈

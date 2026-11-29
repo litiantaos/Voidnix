@@ -4,9 +4,9 @@ import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 
 // View 契约：
-// - 「通用」组仅两行（视频文件 / 模式），处理态任务行已撤销；
-// - 视频文件行副标题始终是核心版本（同 proxy），行尾未选「选择」/ 已选「开始」/ 进度 + 取消，
-//   完成后满进度闪现 600ms 再清空；
+// - 「通用」组仅两行（模式 / 视频文件），处理态任务行已撤销；
+// - 视频文件行标题 = 当前模式；副标题始终是核心版本（同 proxy），行尾未选「选择文件」/
+//   已选「开始」/ 进度 + 取消，完成后满进度闪现 600ms 再清空；
 // - 已选视频面板（soft-card）在列表上方，支持清空 / 添加 / 逐项移除。
 // 另覆盖终态双投递（Channel + 全局 video-job-event）只弹一次 toast。
 
@@ -124,13 +124,13 @@ async function startRun(ctx: Awaited<ReturnType<typeof setup>>): Promise<(ev: un
 }
 
 describe('video 已选视频面板与通用组', () => {
-  it('通用组两行：视频文件 + 模式；未选文件无面板、无开始', async () => {
+  it('通用组两行：模式 + 视频文件；未选文件无面板、无开始', async () => {
     const ctx = await setup()
 
     const rows = ctx.wrapper.findAll('[role="option"]')
-    expect(rows).toHaveLength(7) // 视频文件 / 模式 / 质量 / 分辨率 / 格式 / 输出目录 / 剪辑
-    expect(rows[0]!.text()).toContain('视频文件')
-    expect(rows[1]!.text()).toContain('模式')
+    expect(rows).toHaveLength(7) // 模式 / 视频文件 / 质量 / 分辨率 / 格式 / 输出目录 / 剪辑
+    expect(rows[0]!.text()).toContain('模式')
+    expect(rows[1]!.text()).toContain('压缩体积')
     // 原「任务 / 通用 / 文件」三组合并为单一「通用」（任务行与文件组不再出现）
     expect(ctx.wrapper.findAll('.group-header').map((h) => h.text())).toEqual([
       '通用',
@@ -141,7 +141,43 @@ describe('video 已选视频面板与通用组', () => {
     expect(panel(ctx).exists()).toBe(false)
 
     const buttons = sourceRow(ctx).findAll('button')
-    expect(buttons.map((b) => b.text())).toEqual(['选择'])
+    expect(buttons.map((b) => b.text())).toEqual(['选择文件'])
+    ctx.wrapper.unmount()
+  })
+
+  it('模式三项文案：压缩体积 / 转换格式 / 提取音频，文件行标题跟随', async () => {
+    const ctx = await setup()
+    expect(sourceRow(ctx).text()).toContain('压缩体积')
+
+    /** 展开模式下拉并按文案选中（真实交互，覆盖选项文案与 update 联动） */
+    async function chooseMode(label: string) {
+      await ctx.wrapper.find('#si-mode [role="combobox"]').trigger('mousedown')
+      await flush()
+      const dropdown = document.querySelector('[data-select-dropdown]')
+      expect(dropdown).toBeTruthy()
+      const option = Array.from(dropdown!.children).find(
+        (row) => row.textContent?.trim() === label,
+      ) as HTMLElement | undefined
+      expect(option, `缺少模式选项：${label}`).toBeTruthy()
+      option!.click()
+      await flush()
+      expect(sourceRow(ctx).text()).toContain(label)
+    }
+
+    await chooseMode('转换格式')
+    await chooseMode('提取音频')
+    await chooseMode('压缩体积')
+    ctx.wrapper.unmount()
+  })
+
+  it('投递后回车落到文件行：直接开始处理，不再命中模式行', async () => {
+    const ctx = await setup()
+    await selectFiles(ctx, ['/tmp/a.mp4'])
+    expect(ctx.wrapper.find('.list-focus-row').text()).toContain('核心版本：FFmpeg 7.1')
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await flush()
+    expect(ctx.invokeMock.mock.calls.some(([c]) => c === 'video_run')).toBe(true)
     ctx.wrapper.unmount()
   })
 
@@ -168,6 +204,8 @@ describe('video 已选视频面板与通用组', () => {
     expect(sourceRow(ctx).text()).toContain('核心版本：FFmpeg 7.1')
 
     await selectFiles(ctx, ['/tmp/a.mp4', '/tmp/b.mp4'])
+    // 选文件后焦点落在文件行（回车即主操作）
+    expect(ctx.wrapper.find('.list-focus-row').text()).toContain('核心版本：FFmpeg 7.1')
     expect(sourceRow(ctx).text()).toContain('核心版本：FFmpeg 7.1')
     expect(sourceRow(ctx).text()).not.toContain('1920×1080')
     // 文件元数据归面板清单：无行首图标，四列固定结构（分辨率 / 时长 / 编码 / 大小）
@@ -214,7 +252,7 @@ describe('video 已选视频面板与通用组', () => {
       sourceRow(ctx)
         .findAll('button')
         .map((b) => b.text()),
-    ).toEqual(['选择'])
+    ).toEqual(['选择文件'])
     ctx.wrapper.unmount()
   })
 
@@ -254,7 +292,7 @@ describe('video 已选视频面板与通用组', () => {
     ctx.wrapper.unmount()
   })
 
-  it('面板「清空」：一次清空全部已选，行尾回到「选择」', async () => {
+  it('面板「清空」：一次清空全部已选，行尾回到「选择文件」', async () => {
     const ctx = await setup()
     await selectFiles(ctx, ['/tmp/a.mp4', '/tmp/b.mp4'])
 
@@ -277,7 +315,7 @@ describe('video 已选视频面板与通用组', () => {
       sourceRow(ctx)
         .findAll('button')
         .map((b) => b.text()),
-    ).toEqual(['选择'])
+    ).toEqual(['选择文件'])
     ctx.wrapper.unmount()
   })
 
@@ -374,7 +412,7 @@ describe('video 处理态与终态双投递去重', () => {
       sourceRow(ctx)
         .findAll('button')
         .map((b) => b.text()),
-    ).toEqual(['选择'])
+    ).toEqual(['选择文件'])
     ctx.wrapper.unmount()
   })
 
@@ -443,7 +481,7 @@ describe('video 处理态与终态双投递去重', () => {
       sourceRow(ctx)
         .findAll('button')
         .map((b) => b.text()),
-    ).toEqual(['选择'])
+    ).toEqual(['选择文件'])
     ctx.wrapper.unmount()
   })
 
@@ -483,12 +521,12 @@ describe('video 处理态与终态双投递去重', () => {
 
     expect(spy).toHaveBeenCalledTimes(1)
     expect(spy).toHaveBeenCalledWith('失败：boom', expect.anything())
-    // 孤儿观察结束后回到空闲行（无文件 → 仅选择）
+    // 孤儿观察结束后回到空闲行（无文件 → 仅选择文件）
     expect(
       sourceRow(ctx)
         .findAll('button')
         .map((b) => b.text()),
-    ).toEqual(['选择'])
+    ).toEqual(['选择文件'])
     ctx.wrapper.unmount()
   })
 })

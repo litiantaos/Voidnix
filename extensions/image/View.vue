@@ -67,7 +67,7 @@
       </div>
     </div>
 
-    <!-- 已选图片面板（清单为主信息；主操作与进度归「图片文件」行尾）：
+    <!-- 已选图片面板（清单为主信息；主操作与进度归文件行尾）：
          空闲 = 标题 + 数量 + 行清单 + 清空 / 添加；处理中 = 任务名 + 批量计数 / 阶段后缀，行操作锁定 -->
     <section v-if="images.length > 0" m="x-3" mb="3" p="3" class="soft-card">
       <!-- min-h-7：处理中「清空 / 添加」隐藏后头部保持按钮行高，不塌 12px -->
@@ -152,18 +152,19 @@
       </div>
     </section>
 
-    <BaseSettingsList :items="items" @execute="onExecute">
-      <!-- 图片文件行：副标题 = 移除背景引擎（仅移除背景模式展示）；
-           行尾未选 = 「选择」，已选 = 开始 / 复制 + 保存（追加归面板「添加」），处理中 = 不定进度 -->
+    <BaseSettingsList v-model:selected-index="selectedIndex" :items="items" @execute="onExecute">
+      <!-- 图片文件行（标题 = 当前模式）：副标题 = 移除背景引擎 / 拼接不足两张提示；
+           行尾未选 = 「选择文件」，移除背景已选 = 开始 / 复制 + 保存，拼接凑够两张 = 复制 + 保存
+           （不足两张不渲染操作，追加归面板「添加」），处理中 = 不定进度 -->
       <template #trailing-source>
         <div v-if="processing || doneFlash" class="w-40" shrink="0">
           <BaseProgress :value="taskProgress" />
         </div>
         <div v-else flex gap="2">
           <BaseButton v-if="images.length === 0" @click.stop="pickInput">{{
-            t('common.select')
+            t('common.selectFile')
           }}</BaseButton>
-          <template v-if="tool === 'removeBg'">
+          <template v-else-if="tool === 'removeBg'">
             <BaseButton v-if="pendingCount > 0" variant="primary" @click.stop="removeBg">{{
               t('common.start')
             }}</BaseButton>
@@ -180,16 +181,11 @@
               >
             </template>
           </template>
-          <template v-else-if="images.length > 0">
-            <BaseButton :disabled="!canStitch" @click.stop="copyToClipboard">{{
-              t('image.copy')
+          <template v-else-if="canStitch">
+            <BaseButton @click.stop="copyToClipboard">{{ t('image.copy') }}</BaseButton>
+            <BaseButton variant="primary" :disabled="exporting" @click.stop="saveToFile">{{
+              t('image.save')
             }}</BaseButton>
-            <BaseButton
-              variant="primary"
-              :disabled="!canStitch || exporting"
-              @click.stop="saveToFile"
-              >{{ t('image.save') }}</BaseButton
-            >
           </template>
         </div>
       </template>
@@ -255,6 +251,8 @@ const appStore = useAppStore()
 // 两工具单一图片源（images，顺序即拼接序）：移除背景消费全列表（批量队列），拼接消费全列表。
 const tool = ref<Tool>(config.defaultTool)
 const images = ref<string[]>([])
+/** 列表选中索引：模式（0）→ 文件行（1）；投递 / 选图后落到文件行（回车即主操作） */
+const selectedIndex = ref(0)
 /** 已选清单的探测结果（路径 → 元数据；未探测成功不在 Map 中，行内显示 —） */
 const metas = ref<Map<string, ImageMeta>>(new Map())
 /** 当前张：预览对象（面板行点选切换，accent 着色） */
@@ -271,7 +269,7 @@ const summaryProvider = () => {
 }
 useScreenSummary(summaryProvider)
 
-// ── 处理态（任务名 / 批量计数 / 阶段归面板标题，进度归「图片文件」行尾）──
+// ── 处理态（任务名 / 批量计数 / 阶段归面板标题，进度归文件行尾）──
 // 图片两个工具都没有原生分母（Vision 同步推理 / 拼接 CoreGraphics / Bria 三段阶段），
 // 一律不定进度条 + 阶段文案——不伪造百分比。
 type TaskKind = 'removeBg' | 'stitch'
@@ -534,13 +532,15 @@ async function probeInputs(paths: string[]) {
   }
 }
 
-/** 追加选择（行内「选择」/ 面板「添加」）：去重后只探测新增文件，保留已有元数据与结果。 */
+/** 追加选择（行内「选择文件」/ 面板「添加」）：去重后只探测新增文件，保留已有元数据与结果。 */
 function addInputs(paths: string[]) {
   const known = new Set(images.value)
   const added = paths.filter((p, i) => p && !known.has(p) && paths.indexOf(p) === i)
   if (!added.length) return
   const wasEmpty = images.value.length === 0
   images.value = [...images.value, ...added]
+  // 文件行承载主操作：追加 / 投递后焦点落到文件行（回车不再落到模式行开下拉）
+  selectedIndex.value = 1
   void probeInputs(added)
   // 限高后新行可能在滚动区外：追加滚到底，首次选择回顶（清单顺序即拼接顺序，不重排）
   void nextTick(() => {
@@ -557,6 +557,7 @@ function setInputs(paths: string[]) {
   stitchResult.value = null
   lastStitchFingerprint = ''
   images.value = unique
+  selectedIndex.value = 1
   metas.value.clear()
   thumbCache.value.clear()
   currentPath.value = ''
@@ -648,6 +649,7 @@ function reset() {
   originalUrl = ''
   currentPath.value = ''
   images.value = []
+  selectedIndex.value = 0
   metas.value.clear()
   thumbCache.value.clear()
 }
@@ -702,10 +704,12 @@ const resizeTitle = computed(() =>
 
 const resizeOptions = computed(() => RESIZE_PRESETS.map((v) => ({ label: String(v), value: v })))
 
-/** 「图片文件」行副标题 = 移除背景引擎（仅移除背景模式展示——拼接无核心依赖，不占副标题）。
- *  Bria 未配 Token 时提示前置依赖。 */
+/** 图片文件行副标题：移除背景 = 引擎状态（Bria 未配 Token 时提示前置依赖）；
+ *  拼接 = 不足两张时的前置条件提示（凑够两张后行退化为单行）。 */
 const sourceSubtitle = computed(() => {
-  if (tool.value !== 'removeBg') return undefined
+  if (tool.value === 'stitch') {
+    return images.value.length < 2 ? t('image.stitchNeedsTwo') : undefined
+  }
   if (config.removeBgEngine === 'bria' && !config.briaToken.trim()) {
     return t('image.briaTokenMissing')
   }
@@ -714,19 +718,15 @@ const sourceSubtitle = computed(() => {
   return t('image.engineStatus', { engine })
 })
 
+const sourceTitle = computed(() =>
+  tool.value === 'removeBg' ? t('image.removeBg') : t('image.stitch'),
+)
+
 const items = computed<SettingItem[]>(() => {
   const list: SettingItem[] = []
 
-  // 「通用」组两项：图片文件 → 模式（文件行承载选择 / 开始 / 进度，已选清单在列表面板）
-  list.push({
-    id: 'source',
-    title: t('image.imageFile'),
-    subtitle: sourceSubtitle.value,
-    type: 'custom',
-    group: t('image.group.common'),
-  })
-
-  // 模式选择：决定参数组形态与任务名（任务名在处理态面板标题展示）
+  // 「通用」组两项：模式 → 图片文件（模式决定行标题与参数组；文件行承载选择 / 开始 / 进度，
+  // 已选清单在列表面板）
   list.push({
     id: 'tool',
     title: t('image.mode'),
@@ -740,6 +740,14 @@ const items = computed<SettingItem[]>(() => {
       tool.value = v as Tool
       config.defaultTool = v as Tool
     },
+    group: t('image.group.common'),
+  })
+
+  list.push({
+    id: 'source',
+    title: sourceTitle.value,
+    subtitle: sourceSubtitle.value,
+    type: 'custom',
     group: t('image.group.common'),
   })
 
@@ -793,7 +801,7 @@ const items = computed<SettingItem[]>(() => {
 
 function onExecute(item: SettingItem) {
   if (item.id === 'source') {
-    // 行回车 = 行尾主操作（同按钮守卫）：无图 → 选择；有待处理图 → 开始；全部有结果 → 保存
+    // 行回车 = 行尾主操作（同按钮守卫）：无图 → 选择文件；有待处理图 → 开始；全部有结果 → 保存
     if (processing.value || doneFlash.value) return
     if (!images.value.length) {
       void pickInput()

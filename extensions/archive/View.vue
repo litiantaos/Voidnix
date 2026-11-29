@@ -2,7 +2,7 @@
   <!-- 无根级 pb：以 BaseList（自带 pb-3）收尾，根级再叠 pb 会双倍底部留白（24px） -->
   <div class="archive-view flex flex-col">
     <!-- 已选清单面板（选文件后出现在列表上方；容器同 video / proxy 实时流量面板）：
-         空闲 = 已选文件 + 数量 + 清单 + 清空 / 添加（解压单包时为「选择」替换）；处理中 = 任务名，进度归「文件」行尾 -->
+         空闲 = 已选文件 + 数量 + 清单 + 清空 / 添加（解压单包时为「选择文件」替换）；处理中 = 任务名，进度归文件行尾 -->
     <section v-if="inputs.length > 0" m="x-3" mb="3" p="3" class="soft-card">
       <!-- min-h-7：处理中「清空 / 添加」隐藏后头部保持按钮行高，不塌 12px（28px 按钮 → 16px 文本行） -->
       <div flex items="center" justify="between" gap="3" min-h="7">
@@ -17,7 +17,7 @@
           <BaseButton
             :icon="mode === 'compress' ? 'i-ri-add-line' : undefined"
             @click.stop="pickSource"
-            >{{ mode === 'extract' ? t('common.select') : t('common.add') }}</BaseButton
+            >{{ mode === 'extract' ? t('common.selectFile') : t('common.add') }}</BaseButton
           >
         </div>
       </div>
@@ -56,7 +56,8 @@
     </section>
 
     <BaseSettingsList v-model:selected-index="selectedIndex" :items="items" @execute="onExecute">
-      <!-- 文件行：解压 = 选择单个压缩包；压缩 = 多选文件 / 文件夹；行尾承载主操作与进度 -->
+      <!-- 文件行（标题 = 当前模式）：解压 = 选择单个压缩包；压缩 = 多选文件 / 文件夹；
+           行尾承载主操作与进度 -->
       <template #trailing-source>
         <div v-if="job.busy || jobDone" flex items="center" gap="3">
           <!-- 进度组：条 + 固定百分比槽位（百分比出现/位数变化不推挤进度条）；与取消留宽一档 -->
@@ -67,7 +68,7 @@
         </div>
         <div v-else flex gap="2">
           <BaseButton v-if="inputs.length === 0" @click.stop="pickSource">{{
-            t('common.select')
+            t('common.selectFile')
           }}</BaseButton>
           <BaseButton v-else variant="primary" :disabled="!canRun" @click.stop="startJob">{{
             t('common.start')
@@ -331,8 +332,8 @@ const items = computed<SettingItemT[]>(() => {
     },
     {
       id: 'source',
-      title: t('archive.file'),
-      subtitle: mode.value === 'extract' ? t('archive.extractHint') : t('archive.compressHint'),
+      // 文件行标题 = 当前模式（解压 / 压缩），无副标题
+      title: mode.value === 'extract' ? t('archive.extract') : t('archive.compress'),
       icon: mode.value === 'extract' ? 'i-ri-folder-zip-line' : 'i-ri-archive-line',
       type: 'custom',
       group: t('archive.group.common'),
@@ -448,7 +449,7 @@ function applyAutoName(force = false) {
 
 // ── 选择 / 移除 ──
 
-/** 文件行「选择」：解压 = 单包选择（替换）；压缩 = 选文件 / 文件夹（空则建立清单，已有则追加） */
+/** 文件行「选择文件」：解压 = 单包选择（替换）；压缩 = 选文件 / 文件夹（空则建立清单，已有则追加） */
 async function pickSource() {
   if (job.value.busy) return
   if (mode.value === 'extract') await pickArchive()
@@ -493,7 +494,7 @@ function scrollPanelTop() {
   })
 }
 
-/** 追加压缩来源（行尾「选择」/ 面板「添加」）：去重；首次建立清单时重置参数 */
+/** 追加压缩来源（行尾「选择文件」/ 面板「添加」）：去重；首次建立清单时重置参数 */
 function addSources(paths: string[]) {
   const known = new Set(inputs.value)
   const added = paths.filter((p, i) => p && !known.has(p) && paths.indexOf(p) === i)

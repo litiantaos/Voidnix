@@ -23,7 +23,6 @@ registerMessages({
   'video.downloadFailed': { 'zh-CN': '下载失败', en: 'Download failed' },
 
   // 输入 / 已选视频面板
-  'video.videoFile': { 'zh-CN': '视频文件', en: 'Video File' },
   'video.fileCount': { 'zh-CN': '{n}', en: '{n}' },
   'video.selectedFiles': { 'zh-CN': '已选视频', en: 'Selected Videos' },
   'video.removeFile': { 'zh-CN': '移除视频', en: 'Remove video' },
@@ -31,8 +30,8 @@ registerMessages({
   // 模式
   'video.group.common': { 'zh-CN': '通用', en: 'General' },
   'video.mode': { 'zh-CN': '模式', en: 'Mode' },
-  'video.mode.compress': { 'zh-CN': '压缩', en: 'Compress' },
-  'video.mode.convert': { 'zh-CN': '格式转换', en: 'Convert Format' },
+  'video.mode.compress': { 'zh-CN': '压缩体积', en: 'Compress Size' },
+  'video.mode.convert': { 'zh-CN': '转换格式', en: 'Convert Format' },
   'video.mode.extractAudio': { 'zh-CN': '提取音频', en: 'Extract Audio' },
 
   // 参数
@@ -52,7 +51,7 @@ registerMessages({
   // 输出
   'video.group.output': { 'zh-CN': '输出', en: 'Output' },
 
-  // 处理态（面板标题 + 视频文件行尾进度，见 docs/design.md「处理态」）
+  // 处理态（面板标题 + 文件行尾进度，见 docs/design.md「处理态」）
   'video.taskDone': { 'zh-CN': '处理完成', en: 'Completed' },
   'video.taskCompress': { 'zh-CN': '正在压缩', en: 'Compressing' },
   'video.taskConvert': { 'zh-CN': '正在转换格式', en: 'Converting' },

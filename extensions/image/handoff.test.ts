@@ -4,8 +4,8 @@ import { KeepAlive, defineComponent, h, nextTick, ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 
 // 跨扩展投递同步达回归：finder-ext 跳转（投递 + setActiveExtension 同一同步任务）后，
-// image 视图首帧即消费输入；「图片文件」行常驻第一项、已选清单在面板，列表形状与
-// 投递时序无关——不会出现「首帧无输入、用户 ↓+Enter 误开系统文件选择器」的未定型窗口。
+// image 视图首帧即消费输入；「通用」组行序固定（模式 → 图片文件）、已选清单在面板，
+// 列表形状与投递时序无关——不会出现「首帧无输入、用户 ↓+Enter 误开系统文件选择器」的未定型窗口。
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }))
 
@@ -86,22 +86,22 @@ describe('finder-ext → image 跨扩展同页投递', () => {
     alive.value = true
     await flush()
 
-    // 「图片文件」行常驻第一项；投递后清单面板直接带图
-    expect(rowIds(wrapper)).toEqual(['si-source', 'si-tool', 'si-outputDir'])
+    // 「通用」行序固定；投递后清单面板直接带图
+    expect(rowIds(wrapper)).toEqual(['si-tool', 'si-source', 'si-outputDir'])
     expect(panelTitles(wrapper)).toEqual(['照片.png'])
     expect(pendingInputPaths.value).toEqual([])
     wrapper.unmount()
   })
 
-  it('投递经 macrotask 到达：图片文件行常驻，首帧形状已定型，仅面板内容更新', async () => {
+  it('投递经 macrotask 到达：通用组行序固定，首帧形状已定型，仅面板内容更新', async () => {
     await ensureSetup()
     const appStore = useAppStore()
     const { wrapper, alive } = mountHost()
     alive.value = true
     await flush()
 
-    // 投递未达的首帧：图片文件行已在，形状不再依赖面板是否出现
-    expect(rowIds(wrapper)).toEqual(['si-source', 'si-tool', 'si-outputDir'])
+    // 投递未达的首帧：模式 / 图片文件行已在，形状不再依赖面板是否出现
+    expect(rowIds(wrapper)).toEqual(['si-tool', 'si-source', 'si-outputDir'])
     expect(wrapper.find('section.soft-card').exists()).toBe(false)
 
     // 模拟旧 emit + listen：投递经 macrotask 到达（setActiveExtension 同步先行）
@@ -111,12 +111,13 @@ describe('finder-ext → image 跨扩展同页投递', () => {
     appStore.setActiveExtension('image')
     await nextTick()
     // 首帧形状稳定（无未定型窗口）
-    expect(rowIds(wrapper)).toEqual(['si-source', 'si-tool', 'si-outputDir'])
+    expect(rowIds(wrapper)).toEqual(['si-tool', 'si-source', 'si-outputDir'])
     await new Promise((r) => setTimeout(r, 0))
     await flush()
     // 投递到达后仍是同一形状，只更新面板内容
-    expect(rowIds(wrapper)).toEqual(['si-source', 'si-tool', 'si-outputDir'])
+    expect(rowIds(wrapper)).toEqual(['si-tool', 'si-source', 'si-outputDir'])
     expect(panelTitles(wrapper)).toEqual(['a.jpg'])
+    expect(wrapper.find('.list-focus-row').text()).toContain('移除背景引擎')
     expect(pendingInputPaths.value).toEqual([])
     appStore.setActiveExtension(null)
     wrapper.unmount()
@@ -135,8 +136,9 @@ describe('finder-ext → image 跨扩展同页投递', () => {
     // 仅一次 nextTick（对应跳转首帧）：清单面板必须已在——
     // 旧实现在此刻列表仍可能为空态，↓+Enter 会误中 source 打开系统选择器
     await nextTick()
-    expect(rowIds(wrapper)).toEqual(['si-source', 'si-tool', 'si-outputDir'])
+    expect(rowIds(wrapper)).toEqual(['si-tool', 'si-source', 'si-outputDir'])
     expect(panelTitles(wrapper)).toEqual(['a.jpg'])
+    expect(wrapper.find('.list-focus-row').text()).toContain('移除背景引擎')
     expect(pendingInputPaths.value).toEqual([])
     appStore.setActiveExtension(null)
     await flush()
@@ -155,8 +157,8 @@ describe('finder-ext → image 跨扩展同页投递', () => {
     appStore.setActiveExtension('image')
     await nextTick()
     expect(rowIds(wrapper)).toEqual([
-      'si-source',
       'si-tool',
+      'si-source',
       'si-direction',
       'si-resize',
       'si-gap',

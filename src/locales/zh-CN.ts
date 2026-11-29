@@ -16,6 +16,7 @@ export const zhCNMessages: Msgs = {
   'common.add': { 'zh-CN': '添加' },
   'common.clear': { 'zh-CN': '清空' },
   'common.select': { 'zh-CN': '选择' },
+  'common.selectFile': { 'zh-CN': '选择文件' },
   // 输出目录行（video / image / archive 共用表现：标题 / 默认副标题 / 重置按钮）
   'common.outputDir': { 'zh-CN': '输出目录' },
   'common.sameAsSource': { 'zh-CN': '与源文件相同' },

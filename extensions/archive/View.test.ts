@@ -5,8 +5,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import '@/locales'
 
 // 文件行 + 已选清单回归（docs/design.md「处理态」）：
-// 主操作 / 进度 / 取消归「文件」行尾，任务名归面板标题；完成 = 满进度 + 完成文案 600ms
-// 后揭晓并关窗、清空选择回空态；失败保留清单可重试。
+// 文件行标题 = 当前模式（解压 / 压缩，无副标题），主操作 / 进度 / 取消归其行尾，任务名归面板标题；
+// 完成 = 满进度 + 完成文案 600ms 后揭晓并关窗、清空选择回空态；失败保留清单可重试。
 
 interface PendingRun {
   onEvent: { onmessage: (ev: unknown) => void }
@@ -118,17 +118,19 @@ describe('archive 文件行 + 已选清单', () => {
     expect(wrapper.find('#si-junkFilter').exists()).toBe(true)
     // 文件行尾：已选后只剩主操作「开始」（追加归面板「添加」）
     const source = wrapper.find('#si-source')
+    expect(source.text()).toContain('压缩')
+    // 副标题已去掉（标题层之外不再有 xs 说明行）
+    expect(source.find('[text="xs"]').exists()).toBe(false)
     // 选完来源焦点落在文件行：回车即主操作
-    expect(wrapper.find('.list-focus-row').text()).toContain('文件')
-    expect(source.text()).toContain('可多选文件或文件夹')
-    expect(buttonByText(source, '选择')).toBeUndefined()
+    expect(wrapper.find('.list-focus-row').text()).toContain('压缩')
+    expect(buttonByText(source, '选择文件')).toBeUndefined()
     expect(buttonByText(source, '开始')).toBeTruthy()
 
     // 开始 → 行尾进度组（无分母时不定进度）+ 取消，面板标题切任务名
     await buttonByText(source, '开始')!.trigger('click')
     await flushPromises()
     const busyRow = wrapper.find('#si-source')
-    expect(buttonByText(busyRow, '选择')).toBeUndefined()
+    expect(buttonByText(busyRow, '选择文件')).toBeUndefined()
     expect(buttonByText(busyRow, '开始')).toBeUndefined()
     expect(busyRow.find('[role="progressbar"]').attributes('aria-valuenow')).toBeUndefined()
     expect(buttonByText(busyRow, '取消')).toBeTruthy()
@@ -181,7 +183,7 @@ describe('archive 文件行 + 已选清单', () => {
 
     expect(wrapper.find('.soft-card').exists()).toBe(false)
     expect(wrapper.find('#si-format').exists()).toBe(false)
-    expect(buttonByText(wrapper.find('#si-source'), '选择')).toBeTruthy()
+    expect(buttonByText(wrapper.find('#si-source'), '选择文件')).toBeTruthy()
     expect(buttonByText(wrapper.find('#si-source'), '开始')).toBeUndefined()
   })
 
@@ -227,17 +229,20 @@ describe('archive 文件行 + 已选清单', () => {
     await flushPromises()
     expect(invokeMock.mock.calls.some(([c]) => c === 'reveal_in_finder')).toBe(true)
     expect(invokeMock.mock.calls.some(([c]) => c === 'hide_window')).toBe(true)
-    // 清空选择：面板消失、参数组收起，回到「模式 + 文件」空态
+    // 清空选择：面板消失、参数组收起，回到「模式 + 文件行」空态
     expect(wrapper.find('.soft-card').exists()).toBe(false)
     expect(wrapper.find('#si-format').exists()).toBe(false)
-    expect(buttonByText(wrapper.find('#si-source'), '选择')).toBeTruthy()
+    expect(buttonByText(wrapper.find('#si-source'), '选择文件')).toBeTruthy()
     expect(buttonByText(wrapper.find('#si-source'), '开始')).toBeUndefined()
     expect(wrapper.findAll('.group-header')).toHaveLength(1)
   })
 
-  it('解压：清单面板显示包元信息，文件行承载开始 / 进度', async () => {
+  it('解压：文件行标题 = 解压（无副标题），清单面板显示包元信息，文件行承载开始 / 进度', async () => {
     const wrapper = await mountWith(['/tmp/pkg.zip'])
 
+    expect(wrapper.find('#si-source').text()).toContain('解压')
+    // 文件行无副标题
+    expect(wrapper.find('#si-source').find('[text="xs"]').exists()).toBe(false)
     expect(wrapper.find('.soft-card').text()).toContain('pkg.zip')
     expect(wrapper.find('.soft-card').text()).toContain('ZIP · 1 个条目 · 10 B')
     expect(buttonByText(wrapper.find('#si-source'), '开始')).toBeTruthy()
@@ -261,12 +266,12 @@ describe('archive 文件行 + 已选清单', () => {
     expect(wrapper.find('.soft-card').exists()).toBe(false)
   })
 
-  it('面板「选择」：解压替换单包并重新 inspect', async () => {
+  it('面板「选择文件」：解压替换单包并重新 inspect', async () => {
     const wrapper = await mountWith(['/tmp/pkg.zip'])
     expect(wrapper.find('.soft-card').text()).toContain('pkg.zip')
 
     pickResult.push('/tmp/other.zip')
-    await buttonByText(wrapper.find('.soft-card'), '选择')!.trigger('click')
+    await buttonByText(wrapper.find('.soft-card'), '选择文件')!.trigger('click')
     await flushPromises()
 
     // 单包替换：清单换成新包 + 重新 inspect（面板元信息仍来自 inspect 结果）

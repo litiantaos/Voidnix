@@ -5,9 +5,10 @@ import { nextTick } from 'vue'
 import type { VueWrapper } from '@vue/test-utils'
 
 // View 契约（与 video 同构，见 docs/design.md「处理态」）：
-// - 「通用」组两项（图片文件 / 模式），处理态任务行已撤销；
-// - 图片文件行副标题 = 移除背景引擎（仅移除背景模式；拼接不占副标题），
-//   行尾 = 未选「选择」/ 已选「开始」（批量处理未出结果的图）· 复制 / 保存（有结果）/ 处理中不定进度；
+// - 「通用」组两项（模式 / 图片文件），处理态任务行已撤销；
+// - 图片文件行标题 = 当前模式（移除背景 / 拼接长图）；副标题 = 移除背景引擎 / 拼接不足两张提示，
+//   行尾 = 未选「选择文件」/ 移除背景已选「开始」（批量未出结果的图）· 复制 / 保存（有结果）/
+//   拼接凑够两张才出复制 / 保存（不足两张不渲染操作）/ 处理中不定进度；
 // - 已选图片面板（soft-card）：数量 + 行清单（尺寸 / 大小 / 格式 / 结果勾）+ 清空 / 添加 / 移除
 //   （拼接附上移下移），行点选切换当前张，处理态标题切为任务名 + `i/n` + 阶段后缀；
 // - 移除背景为批量队列（逐张串行），复制当前张结果、保存全部结果。
@@ -126,6 +127,11 @@ function sourceButtons(wrapper: ReturnType<typeof mount>) {
     .map((b) => b.text())
 }
 
+/** 文件行标题（BaseListItem 标题层 `text="sm"`；副标题走 `text="xs"`，避免文案重复导致误判） */
+function sourceTitle(wrapper: ReturnType<typeof mount>) {
+  return sourceRow(wrapper).find('[text="sm"]').text()
+}
+
 function previewSrc(wrapper: ReturnType<typeof mount>) {
   const img = wrapper.find('.preview-layer')
   return img.exists() ? (img.attributes('src') ?? '') : ''
@@ -148,19 +154,20 @@ async function addImages(paths: string[]) {
 }
 
 describe('image 通用组与已选图片面板', () => {
-  it('通用组两行：图片文件 + 模式；未选图无面板、行尾仅选择', async () => {
+  it('通用组两行：模式 + 图片文件；未选图无面板、行尾仅选择文件', async () => {
     const wrapper = mountView()
     await flush()
 
     expect(wrapper.findAll('[id^="si-"]').map((r) => r.attributes('id'))).toEqual([
-      'si-source',
       'si-tool',
+      'si-source',
       'si-outputDir',
     ])
     expect(wrapper.findAll('.group-header').map((h) => h.text())).toEqual(['通用', '输出'])
-    // 副标题 = 移除背景引擎（核心状态）
+    // 文件行标题 = 模式名；副标题 = 移除背景引擎（核心状态）
+    expect(sourceTitle(wrapper)).toBe('移除背景')
     expect(sourceRow(wrapper).text()).toContain('移除背景引擎：系统 Vision（本地）')
-    expect(sourceButtons(wrapper)).toEqual(['选择'])
+    expect(sourceButtons(wrapper)).toEqual(['选择文件'])
     expect(panel(wrapper).exists()).toBe(false)
   })
 
@@ -178,7 +185,8 @@ describe('image 通用组与已选图片面板', () => {
     ).toEqual(['1920×1080', '2 MB', 'PNG'])
     expect(panelRows(wrapper)[0]!.findAll('span')[0]!.classes()).toContain('text-accent')
     expect(sourceButtons(wrapper)).toEqual(['开始'])
-    // 副标题不换成文件元数据
+    // 副标题不换成文件元数据；选图后焦点落在文件行（回车即主操作）
+    expect(wrapper.find('.list-focus-row').text()).toContain('移除背景引擎')
     expect(sourceRow(wrapper).text()).toContain('移除背景引擎')
     expect(sourceRow(wrapper).text()).not.toContain('1920×1080')
     // 预览画布随当前张就位（交叉淡入的当前层 = 原图）
@@ -217,7 +225,7 @@ describe('image 通用组与已选图片面板', () => {
     expect(config.outputDir).toBe('')
   })
 
-  it('面板「清空」：清空全部已选与结果，行尾回到选择', async () => {
+  it('面板「清空」：清空全部已选与结果，行尾回到选择文件', async () => {
     const wrapper = mountView()
     await deliver(['/tmp/a.png'])
     await addImages(['/tmp/b.jpg'])
@@ -230,7 +238,7 @@ describe('image 通用组与已选图片面板', () => {
     await flush()
 
     expect(panel(wrapper).exists()).toBe(false)
-    expect(sourceButtons(wrapper)).toEqual(['选择'])
+    expect(sourceButtons(wrapper)).toEqual(['选择文件'])
   })
 
   it('移除背景：批量队列逐张处理，面板 i/n + 阶段，完成闪处理完成后换结果操作', async () => {
@@ -486,7 +494,7 @@ describe('image 通用组与已选图片面板', () => {
     await panelRows(wrapper)[0]!.find('button[title="移除图片"]').trigger('click')
     await flush()
     expect(panel(wrapper).exists()).toBe(false)
-    expect(sourceButtons(wrapper)).toEqual(['选择'])
+    expect(sourceButtons(wrapper)).toEqual(['选择文件'])
   })
 
   it('拼接：模式行 + 参数行齐全，复制 / 保存惰性生成，处理态标题归面板', async () => {
@@ -494,14 +502,16 @@ describe('image 通用组与已选图片面板', () => {
     await deliver(['/tmp/a.png', '/tmp/b.jpg'])
 
     expect(wrapper.findAll('[id^="si-"]').map((r) => r.attributes('id'))).toEqual([
-      'si-source',
       'si-tool',
+      'si-source',
       'si-direction',
       'si-resize',
       'si-gap',
       'si-outputDir',
     ])
     expect(wrapper.findAll('.group-header').map((h) => h.text())).toEqual(['通用', '参数', '输出'])
+    // 多张投递切拼接后焦点落在文件行
+    expect(wrapper.find('.list-focus-row').text()).toContain('拼接长图')
     // 拼接面板行：上移 / 下移 / 移除（边界上移禁用）
     expect(panel(wrapper).findAll('button[title="上移"]')).toHaveLength(2)
     expect(panel(wrapper).findAll('button[title="下移"]')).toHaveLength(2)
@@ -556,14 +566,37 @@ describe('image 通用组与已选图片面板', () => {
     expect(panel(wrapper).findAll('.i-ri-check-line')).toHaveLength(0)
   })
 
-  it('引擎副标题仅移除背景模式展示：切到拼接后行不再占副标题', async () => {
+  it('引擎副标题仅移除背景模式展示：切到拼接后换成拼接条件提示', async () => {
     const wrapper = mountView()
     await deliver(['/tmp/a.png'])
     expect(sourceRow(wrapper).text()).toContain('移除背景引擎')
 
     await deliver(['/tmp/b.jpg', '/tmp/c.heic'])
     expect(sourceRow(wrapper).text()).not.toContain('移除背景引擎')
-    expect(sourceRow(wrapper).text()).toContain('图片文件')
+    expect(sourceTitle(wrapper)).toBe('拼接长图')
+    // 凑够两张：不再占副标题（行退化为单行）
+    expect(sourceRow(wrapper).text()).not.toContain('至少需要两张图片')
+  })
+
+  it('拼接不足两张：副标题提示至少需要两张，行尾不渲染操作；凑够后出复制 / 保存', async () => {
+    const wrapper = mountView()
+    await deliver(['/tmp/b.jpg', '/tmp/c.heic'])
+    expect(sourceTitle(wrapper)).toBe('拼接长图')
+    expect(sourceRow(wrapper).text()).not.toContain('至少需要两张图片')
+    expect(sourceButtons(wrapper)).toEqual(['复制', '保存'])
+
+    // 移除一张：不足两张 → 提示 + 行尾无操作（选择入口归面板「添加」）
+    await panelRows(wrapper)[0]!.find('button[title="移除图片"]').trigger('click')
+    await flush()
+    expect(sourceRow(wrapper).text()).toContain('至少需要两张图片')
+    expect(sourceButtons(wrapper)).toEqual([])
+
+    // 清空到零张：仍提示至少两张，行尾回到选择文件
+    await panelRows(wrapper)[0]!.find('button[title="移除图片"]').trigger('click')
+    await flush()
+    expect(panel(wrapper).exists()).toBe(false)
+    expect(sourceRow(wrapper).text()).toContain('至少需要两张图片')
+    expect(sourceButtons(wrapper)).toEqual(['选择文件'])
   })
 
   it('首次选择按文件名升序，后续添加按选择顺序追加', async () => {
