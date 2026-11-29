@@ -46,13 +46,17 @@ function pad2(n: number): string {
   return n < 10 ? `0${n}` : String(n)
 }
 
-/** HH:MM:SS:FF 时间码（按帧网格取帧号，避免浮点秒舍入）。 */
+/** HH:MM:SS:FF 时间码（按帧网格取帧号，避免浮点秒舍入）。
+ *
+ * 秒位从**量化后的帧时间**取，而不是原始 `us`：`usToFrame` 会把亚帧位置四舍五入到
+ * 下一帧，若秒位仍 floor 原始微秒，1_999_999µs → 帧位 00（第 60 帧）却显示上一秒，
+ * 出现 `00:00:01:00` 而画面在 2.000s 的错位。同一帧网格取秒/帧，显示与 seek/切分一致。
+ */
 export function formatTimecode(us: number, fps: FrameRate): string {
-  const safe = Math.max(0, Math.round(us))
-  const totalFrames = usToFrame(safe, fps)
+  const totalFrames = usToFrame(Math.max(0, us), fps)
   const fpsInt = framesPerSecond(fps)
   const ff = totalFrames % fpsInt
-  const totalSecs = Math.floor(safe / 1_000_000)
+  const totalSecs = Math.floor(frameToUs(totalFrames, fps) / 1_000_000)
   const ss = totalSecs % 60
   const mm = Math.floor(totalSecs / 60) % 60
   const hh = Math.floor(totalSecs / 3600)

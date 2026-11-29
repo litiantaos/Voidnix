@@ -64,6 +64,10 @@ describe('帧网格', () => {
     expect(formatTimecode(0, FPS_30)).toBe('00:00:00:00')
     expect(formatTimecode(1_500_000, FPS_30)).toBe('00:00:01:15')
     expect(formatTimecode(61_000_000, FPS_30)).toBe('00:01:01:00')
+    // 亚帧位置四舍五入到下一帧时，秒位必须跟帧网格走（鼠标 seek 的常见输入）
+    expect(formatTimecode(1_999_999, FPS_30)).toBe('00:00:02:00')
+    expect(formatTimecode(1_999_000, FPS_30)).toBe('00:00:02:00')
+    expect(formatTimecode(1_966_666, FPS_30)).toBe('00:00:01:29')
   })
 
   it('时长格式', () => {
