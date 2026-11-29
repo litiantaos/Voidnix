@@ -99,14 +99,16 @@
 ```
 extensions/video/
 ├── index.ts / config.ts / logic.ts / locales.ts / View.vue
-├── windows/ClipWindow.vue            # 独立剪辑窗口编排层（clip.html 入口：播放/编辑/键盘/生命周期）
-├── windows/clip/ClipPanel.vue        # 片段 / 素材面板：页签、段卡、拖拽排序、移除
-├── windows/clip/timeline-draw.ts     # 时间轴几何 + Canvas 绘制（纯函数，绘制与命中共用几何）
-├── windows/clip/useClipExport.ts     # 导出状态机（Channel 事件 / 取消 / 结果）
-├── windows/clip/useClipSilence.ts    # 一键去停顿（源级分析 / 虚拟时间线审阅 / 应用）
-├── windows/clip/clip-display.ts      # 展示辅助（倍速 / 区间 / 源名 / 素材元信息）
-├── windows/clip/clip-types.ts        # 剪辑窗口共享类型
-├── windows/clip/clip-logic.ts        # 帧网格 / 时间码 / 段运算（纯逻辑 + co-location 测试）
+├── windows/ClipWindow.vue                # 独立剪辑窗口编排层（clip.html 入口：播放/编辑/键盘/生命周期）
+├── windows/clip/ClipPanel.vue            # 片段 / 素材面板：页签、段卡、拖拽排序、移除
+├── windows/clip/timeline-draw.ts         # 时间轴几何 + Canvas 绘制（纯函数，绘制与命中共用几何）
+├── windows/clip/useTimelineInteraction.ts # 时间轴指针交互（擦洗 / 播放头抓手 / 拖拽排序）
+├── windows/clip/useWindowChrome.ts       # 无标题栏窗口头部手势（拖动 / 双击缩放 / 关闭）
+├── windows/clip/useClipExport.ts         # 导出状态机（Channel 事件 / 取消 / 结果）
+├── windows/clip/useClipSilence.ts        # 一键去停顿（源级分析 / 虚拟时间线审阅 / 应用）
+├── windows/clip/clip-display.ts          # 展示辅助（倍速 / 区间 / 源名 / 素材元信息）
+├── windows/clip/clip-types.ts            # 剪辑窗口共享类型
+├── windows/clip/clip-logic.ts            # 帧网格 / 时间码 / 段运算（纯逻辑 + co-location 测试）
 └── native/
     ├── mod.rs           # 命令入口
     ├── core.rs          # 解析 / 下载 ffmpeg

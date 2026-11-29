@@ -197,7 +197,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { convertFileSrc, invoke } from '@tauri-apps/api/core'
-import { getCurrentWindow } from '@tauri-apps/api/window'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -227,16 +226,11 @@ import {
 } from './clip/clip-logic'
 import { formatSpeed, sourceNameOf } from './clip/clip-display'
 import type { ClipMeta, ClipTimeline, LoadedClip, MediaOpen } from './clip/clip-types'
-import {
-  drawTimeline,
-  nearestBoundary,
-  resizeCanvas,
-  segLayouts,
-  segmentAtX,
-  TRACK_TOP,
-} from './clip/timeline-draw'
+import { drawTimeline, resizeCanvas } from './clip/timeline-draw'
 import { useClipExport } from './clip/useClipExport'
 import { useClipSilence } from './clip/useClipSilence'
+import { useWindowChrome } from './clip/useWindowChrome'
+import { useTimelineInteraction } from './clip/useTimelineInteraction'
 import ClipPanel from './clip/ClipPanel.vue'
 
 const THUMB_COUNT = 40
@@ -766,8 +760,8 @@ function finishLiveSeek() {
   const seg = segments.value[loadedSegIndex.value]
   if (!video || !seg) return
   video.playbackRate = seg.speed
-  if (isPlaying.value && !scrubbing) void video.play().catch(() => {})
-  schedulePreroll(!scrubbing)
+  if (isPlaying.value && !isScrubbing()) void video.play().catch(() => {})
+  schedulePreroll(!isScrubbing())
 }
 
 function onLiveSeeked() {
@@ -778,7 +772,7 @@ function onLiveSeeked() {
   }
   // 播放态普通 seek（步进/跳转）的续播点；擦洗进行中不续，抬手统一续
   const video = liveVideoEl()
-  if (isPlaying.value && !scrubbing && video && video.paused) void video.play().catch(() => {})
+  if (isPlaying.value && !isScrubbing() && video && video.paused) void video.play().catch(() => {})
 }
 
 function togglePlay() {
@@ -842,150 +836,36 @@ function stepFrames(delta: number) {
 }
 
 // ---------------------------------------------------------------------------
-// 时间轴指针交互：纵向分区——标尺带（含播放头手柄）擦洗；轨道区点击即定位 /
-// 播放头线附近拖动指针线，其余按住拖拽排序（选中派生于播放头，无独立选中状态）
+// 时间轴指针交互（命中 / 擦洗 / 拖拽见 clip/useTimelineInteraction.ts）
 // ---------------------------------------------------------------------------
 
-/** 点选与拖拽的位移判定阈值（px）。 */
-const DRAG_THRESHOLD_PX = 4
-/** 播放头手柄命中宽度（px）：指针落在播放头线两侧该范围内 = 抓指针线而非片段。 */
-const PLAYHEAD_GRAB_PX = 8
+const {
+  hoverUs,
+  hoverOnTrack,
+  dropBoundary,
+  dragSegIndex,
+  dragPointerX,
+  isScrubbing,
+  onTimelinePointerDown,
+  onTimelineHover,
+  onTimelineLeave,
+} = useTimelineInteraction({
+  canvas: timelineRef,
+  segments: () => segments.value,
+  totalUs: () => totalUs.value,
+  playheadUs: () => playheadUs.value,
+  isPlaying: () => isPlaying.value,
+  seek: seekVirtual,
+  moveSegment,
+  scheduleDraw,
+  onScrubEnd: onTimelineScrubEnd,
+})
 
-let scrubbing = false
-/** 轨道区段拖拽进行中（悬停反馈让位）。 */
-let draggingSeg = false
-const hoverUs = ref<number | null>(null)
-/** 悬停是否在轨道区（气泡是否附段信息行）。 */
-const hoverOnTrack = ref(false)
-/** 拖拽排序插入边界（0..n：插到原列表第 k 位之前；-1 = 无 / 原位 no-op）。 */
-const dropBoundary = ref(-1)
-/** 画布拖拽中的段（块半透明指示；选中已派生，不承担拖拽标识）。 */
-const dragSegIndex = ref(-1)
-/** 画布拖拽中指针 x（canvas 坐标；-1 = 无）——幽灵块跟随。 */
-const dragPointerX = ref(-1)
-
-function ratioToVirtual(canvas: HTMLCanvasElement, clientX: number): number {
-  const rect = canvas.getBoundingClientRect()
-  const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width))
-  return ratio * totalUs.value
-}
-
-function onTimelinePointerDown(event: PointerEvent) {
-  const canvas = timelineRef.value
-  if (!canvas || !segments.value.length) return
-  event.preventDefault() // 拦截拖拽手势的默认选择行为（同段卡把手）
-  if (event.clientY - canvas.getBoundingClientRect().top <= TRACK_TOP) {
-    startTimelineScrub(canvas, event)
-    return
-  }
-  startSegmentGrab(canvas, event)
-}
-
-/** 标尺带擦洗（原全幅行为）：按下即 seek，抬手统一续播 + 重定位预滚。气泡跟随
- * 指针（拖动擦洗也要看得见时间码与段信息）。 */
-function startTimelineScrub(canvas: HTMLCanvasElement, event: PointerEvent) {
-  scrubbing = true
-  updateScrubHover(canvas, event)
-  seekVirtual(ratioToVirtual(canvas, event.clientX), isPlaying.value)
-  const onMove = (move: PointerEvent) => {
-    updateScrubHover(canvas, move)
-    seekVirtual(ratioToVirtual(canvas, move.clientX), isPlaying.value)
-  }
-  const onUp = () => {
-    scrubbing = false
-    window.removeEventListener('pointermove', onMove)
-    window.removeEventListener('pointerup', onUp)
-    // 擦洗期间 seeked 不续播（见 onLiveSeeked）：抬手统一续播 + 重定位预滚
-    const video = liveVideoEl()
-    if (video && isPlaying.value && video.paused) void video.play().catch(() => {})
-    schedulePreroll(true)
-  }
-  window.addEventListener('pointermove', onMove)
-  window.addEventListener('pointerup', onUp)
-}
-
-/** 擦洗期间同步悬停指示：气泡随指针移动，轨道区内仍附段信息行。 */
-function updateScrubHover(canvas: HTMLCanvasElement, event: PointerEvent) {
-  hoverUs.value = ratioToVirtual(canvas, event.clientX)
-  hoverOnTrack.value = event.clientY - canvas.getBoundingClientRect().top > TRACK_TOP
-  scheduleDraw()
-}
-
-/** 轨道区按下：指针落在播放头线 ±PLAYHEAD_GRAB_PX 内 = 抓指针线擦洗；其余位置
- * 点击（未越阈值）= 移动播放指针（选中随播放头派生），拖过阈值 = 拖拽排序（插入线
- * 随最近段边界，drop 复用 moveSegment 纯列表变换，涟漪由列表语义承载；拖动全程
- * 播放头不动）。窄块命中由 segmentAtX 容差保障。 */
-function startSegmentGrab(canvas: HTMLCanvasElement, event: PointerEvent) {
-  const rect = canvas.getBoundingClientRect()
-  const headX = totalUs.value > 0 ? (playheadUs.value / totalUs.value) * canvas.clientWidth : 0
-  if (Math.abs(event.clientX - rect.left - headX) <= PLAYHEAD_GRAB_PX) {
-    startTimelineScrub(canvas, event) // 抓播放头手柄：拖指针线，不碰片段
-    return
-  }
-  const index = segmentAtX(
-    event.clientX - rect.left,
-    segLayouts(totalUs.value, segments.value, canvas.clientWidth),
-  )
-  if (index < 0) {
-    startTimelineScrub(canvas, event) // 防御：无段可拖时退化为擦洗
-    return
-  }
-  const startX = event.clientX
-  const startY = event.clientY
-  let dragging = false
-  const onMove = (move: PointerEvent) => {
-    if (!dragging) {
-      if (Math.hypot(move.clientX - startX, move.clientY - startY) < DRAG_THRESHOLD_PX) return
-      dragging = true
-      draggingSeg = true
-      dragSegIndex.value = index
-      hoverUs.value = null
-    }
-    if (dragging) {
-      dragPointerX.value = move.clientX - canvas.getBoundingClientRect().left
-    }
-    const k = nearestBoundary(
-      move.clientX - canvas.getBoundingClientRect().left,
-      segLayouts(totalUs.value, segments.value, canvas.clientWidth),
-      canvas.clientWidth,
-    )
-    // 原位边界（index / index+1）是 no-op：不画线，不产生「拖了没反应」的错觉
-    dropBoundary.value = k !== index && k !== index + 1 ? k : -1
-    scheduleDraw()
-  }
-  const onUp = () => {
-    window.removeEventListener('pointermove', onMove)
-    window.removeEventListener('pointerup', onUp)
-    draggingSeg = false
-    dragSegIndex.value = -1
-    dragPointerX.value = -1
-    const k = dropBoundary.value
-    dropBoundary.value = -1
-    // 点击（未越阈值）= 移动播放指针；拖动 = 只排序片段，播放头全程不动
-    if (dragging) {
-      if (k >= 0) moveSegment(index, k > index ? k - 1 : k)
-    } else {
-      seekVirtual(ratioToVirtual(canvas, startX), isPlaying.value)
-    }
-    scheduleDraw()
-  }
-  window.addEventListener('pointermove', onMove)
-  window.addEventListener('pointerup', onUp)
-}
-
-function onTimelineHover(event: PointerEvent) {
-  const canvas = timelineRef.value
-  if (!canvas || scrubbing || draggingSeg || !segments.value.length) return
-  hoverUs.value = ratioToVirtual(canvas, event.clientX)
-  hoverOnTrack.value = event.clientY - canvas.getBoundingClientRect().top > TRACK_TOP
-  scheduleDraw()
-}
-
-function onTimelineLeave() {
-  if (hoverUs.value == null) return
-  hoverUs.value = null
-  hoverOnTrack.value = false
-  scheduleDraw()
+/** 擦洗抬手：续播 + 重定位预滚（交互层不依赖播放引擎）。 */
+function onTimelineScrubEnd() {
+  const video = liveVideoEl()
+  if (video && isPlaying.value && video.paused) void video.play().catch(() => {})
+  schedulePreroll(true)
 }
 
 // ---------------------------------------------------------------------------
@@ -1015,7 +895,7 @@ function scheduleDraw() {
       dropBoundary: dropBoundary.value,
       pendingRanges: pendingVirtualRanges(),
       playFps: playFps.value,
-      scrubbing,
+      scrubbing: isScrubbing(),
     })
   })
 }
@@ -1161,53 +1041,7 @@ const {
 // 窗口 / 键盘
 // ---------------------------------------------------------------------------
 
-/** 头部空白区：按下后位移越阈值 = 拖动窗口（overlay 无原生标题栏）。拖动必须延迟到
- *  位移越阈值才 startDragging——首次按下即拖动会让系统拖拽会话吞掉后续鼠标事件。
- *  双击用 mousedown 手动计时判定（WKWebView 的 mousedown event.detail 恒为 1、
- *  dblclick 合成不可靠，均不能用作判定；延迟拖动后第二次 mousedown 必达页面，
- *  计时可靠）；缩放底层走 AppKit 原生 zoom（tao 对可缩放窗口直调 NSWindow.zoom）。 */
-let lastHeaderDownMs = 0
-
-function onHeaderDrag(event: MouseEvent) {
-  if (event.button !== 0) return
-  if ((event.target as HTMLElement).closest('button')) return
-  event.preventDefault() // 拦截拖拽手势的默认选择行为
-  const now = performance.now()
-  if (now - lastHeaderDownMs < 400) {
-    lastHeaderDownMs = 0
-    onHeaderZoom()
-    return // 双击不进拖动
-  }
-  lastHeaderDownMs = now
-  const startX = event.clientX
-  const startY = event.clientY
-  let dragging = false
-  const onMove = (move: PointerEvent) => {
-    if (!dragging) {
-      if (Math.hypot(move.clientX - startX, move.clientY - startY) < DRAG_THRESHOLD_PX) return
-      dragging = true
-      cleanup()
-      void getCurrentWindow()
-        .startDragging()
-        .catch(() => {})
-    }
-  }
-  const cleanup = () => {
-    window.removeEventListener('pointermove', onMove)
-    window.removeEventListener('pointerup', cleanup)
-  }
-  window.addEventListener('pointermove', onMove)
-  window.addEventListener('pointerup', cleanup)
-}
-
-function onHeaderZoom() {
-  void invoke(CMD.videoClipZoom).catch(() => {})
-}
-
-function closeWindow() {
-  // 关闭走 Rust 命令：销毁前清理媒体服务/临时素材（窗口 Destroyed 钩子）。
-  void invoke(CMD.videoClipClose).catch(() => {})
-}
+const { onHeaderDrag, closeWindow } = useWindowChrome()
 
 function onKeyDown(event: KeyboardEvent) {
   if ((event.metaKey || event.ctrlKey) && event.key === 'w') {
