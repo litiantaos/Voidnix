@@ -191,13 +191,12 @@ async fn download_static(app: &AppHandle) -> Result<(), String> {
     let result = async {
         use crate::runtime::binary_fetch::{fetch, BinaryFetch};
 
-        // progress_base 累计两段下载，避免第二段进度从 0 回跳
-        let mut progress_base = 0u64;
+        // 第一段实际下载的压缩字节数作为第二段的累计偏移，避免第二段进度从 0 回跳。
+        // 不能用 ffmpeg.gz 的文件大小：finalize 成功后 gz 已被 gunzip 删除，第二段读到的恒为 0。
         let ffmpeg_gz = dir.join("ffmpeg.gz");
         let ffmpeg_bin = dir.join("ffmpeg");
         let ffmpeg_url = format!("{RELEASE_BASE}/{FFMPEG_STATIC_TAG}/ffmpeg-darwin-{arch}.gz");
-        progress_base += file_size_or_zero(&ffmpeg_gz);
-        fetch(
+        let ffmpeg_bytes = fetch(
             app,
             BinaryFetch {
                 urls: vec![format!("{MIRROR_PREFIX}{ffmpeg_url}"), ffmpeg_url],
@@ -205,7 +204,7 @@ async fn download_static(app: &AppHandle) -> Result<(), String> {
                 bin_path: &ffmpeg_bin,
                 expected_sha256: ffmpeg_sha,
                 progress_event: "video-core-progress",
-                progress_base,
+                progress_base: 0,
             },
         )
         .await?;
@@ -213,7 +212,6 @@ async fn download_static(app: &AppHandle) -> Result<(), String> {
         let ffprobe_gz = dir.join("ffprobe.gz");
         let ffprobe_bin = dir.join("ffprobe");
         let ffprobe_url = format!("{RELEASE_BASE}/{FFMPEG_STATIC_TAG}/ffprobe-darwin-{arch}.gz");
-        progress_base += file_size_or_zero(&ffprobe_gz);
         fetch(
             app,
             BinaryFetch {
@@ -222,7 +220,7 @@ async fn download_static(app: &AppHandle) -> Result<(), String> {
                 bin_path: &ffprobe_bin,
                 expected_sha256: ffprobe_sha,
                 progress_event: "video-core-progress",
-                progress_base,
+                progress_base: ffmpeg_bytes,
             },
         )
         .await?;
@@ -234,11 +232,6 @@ async fn download_static(app: &AppHandle) -> Result<(), String> {
     .await;
     DOWNLOADING.store(false, Ordering::Relaxed);
     result
-}
-
-/// 文件存在时的字节数（不存在返 0），供 progress_base 累计偏移估算。
-fn file_size_or_zero(path: &Path) -> u64 {
-    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }
 
 /// ffprobe 结构化元数据。

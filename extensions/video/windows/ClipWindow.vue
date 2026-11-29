@@ -114,141 +114,23 @@
           </div>
         </section>
 
-        <!-- 片段面板：双页签（片段 / 素材）。无总计底栏——成片时长即传输条 total -->
-        <aside class="soft-card flex shrink-0 flex-col w-72 overflow-hidden">
-          <div class="px-3 border-b border-divider flex shrink-0 gap-1.5 h-10 items-center">
-            <BaseButton
-              :class="{ '!text-accent': panelTab === 'segments' }"
-              @click="panelTab = 'segments'"
-            >
-              {{ t('video.clip.segments') }}
-              <span class="tab-count tabular-nums">{{ segments.length }}</span>
-            </BaseButton>
-            <BaseButton
-              :class="{ '!text-accent': panelTab === 'sources' }"
-              @click="panelTab = 'sources'"
-            >
-              {{ t('video.clip.sources') }}
-              <span class="tab-count tabular-nums">{{ clips.length }}</span>
-            </BaseButton>
-          </div>
-
-          <!-- 片段页：段列表即成片（顺序 = 播放序），拖拽排序；播放到段内时卡底显示进度 -->
-          <template v-if="panelTab === 'segments'">
-            <div v-if="!segments.length" class="flex flex-1 min-h-0 items-center justify-center">
-              <BaseEmptyState icon="i-ri-scissors-cut-line" />
-            </div>
-
-            <div
-              v-else
-              class="clip-scroll px-3 py-3 flex flex-1 flex-col gap-2 min-h-0 overflow-y-auto"
-            >
-              <div
-                v-for="(seg, index) in segments"
-                :key="seg.id"
-                class="seg-card"
-                :class="{
-                  'is-selected': index === selectedSegment,
-                  'is-dragging': index === panelDragIndex,
-                }"
-                :data-seg-index="index"
-                @click="onSegmentClick(index)"
-              >
-                <span class="seg-progress" :style="{ width: `${segPlayProgress(index) * 100}%` }" />
-                <div class="seg-body">
-                  <!-- 序号即拖拽把手（合二为一）：按下拖动排序，点击行为留给卡身 -->
-                  <span
-                    class="seg-index seg-handle"
-                    :title="t('video.clip.dragSort')"
-                    @pointerdown="onCardPointerDown($event, index)"
-                  >
-                    <span class="seg-handle-num tabular-nums">{{ index + 1 }}</span>
-                    <!-- 容器与图标分离：图标类自带 display:inline-block，若同一元素
-                         兼任绝对定位容器会与其 flex 居中打架（类优先级随注入顺序漂移） -->
-                    <span class="seg-handle-grip">
-                      <i class="i-ri-draggable text-[10px]" />
-                    </span>
-                  </span>
-                  <div class="seg-main">
-                    <div class="seg-line">
-                      <span class="seg-range tabular-nums">{{ segmentRangeText(seg) }}</span>
-                      <span class="seg-dur tabular-nums">{{
-                        formatDuration(segVirtualUs(seg))
-                      }}</span>
-                    </div>
-                    <div class="seg-line">
-                      <span class="seg-src">{{ sourceNameOf(seg.sourceIndex) }}</span>
-                      <span v-if="seg.speed !== 1" class="seg-speed-tag tabular-nums">{{
-                        formatSpeed(seg.speed)
-                      }}</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </template>
-
-          <!-- 素材页：源视频列表（点击跳到该源首个段实例；段已剪空的源置灰不可跳） -->
-          <div
-            v-else
-            class="clip-scroll px-3 py-3 flex flex-1 flex-col gap-2 min-h-0 overflow-y-auto"
-          >
-            <button
-              v-for="(clip, i) in clips"
-              :key="clip.meta.path"
-              class="seg-card source-row"
-              :class="{ 'is-playing': i === playSourceIndex }"
-              :disabled="firstSegIndexOf(i) < 0"
-              @click="jumpToSource(i)"
-            >
-              <div class="seg-main">
-                <div class="seg-line">
-                  <span class="seg-name">{{ sourceNameOf(i) }}</span>
-                  <span class="seg-dur tabular-nums">{{
-                    formatDuration(clip.meta.durationUs)
-                  }}</span>
-                </div>
-                <div class="seg-line">
-                  <span class="seg-src font-mono truncate tabular-nums">{{
-                    sourceMetaText(clip)
-                  }}</span>
-                  <span class="text-[10px] text-muted shrink-0">{{
-                    firstSegIndexOf(i) >= 0
-                      ? t('video.clip.sourceSegs', { n: segCountOf(i) })
-                      : t('video.clip.notOnTimeline')
-                  }}</span>
-                </div>
-              </div>
-            </button>
-          </div>
-
-          <!-- 底部常驻操作栏（纯图标控件，作用于选中段 = 播放头段）：倍速 = BaseSelect
-               触发器插槽（键盘/浮层/外点全复用通用 combobox）；删除 = BaseButton 图标钮 -->
-          <div
-            class="panel-actions px-3 border-t border-divider flex shrink-0 gap-1.5 h-10 items-center justify-end"
-          >
-            <BaseSelect
-              class="flex-center !px-0 !w-7"
-              :model-value="selectedSpeed"
-              :options="speedOptions"
-              :disabled="selectedSegment < 0"
-              :title="t('video.clip.speed')"
-              @update:model-value="onSpeedSelect"
-            >
-              <!-- 触发器插槽：纯图标触发；!w-7 !px-0 flex-center 与相邻 BaseButton
-                   图标钮同盒型（方形），soft-chip 边框示意控件身份、无需箭头 -->
-              <template #trigger>
-                <i class="i-ri-speed-line text-sm flex-none" />
-              </template>
-            </BaseSelect>
-            <BaseButton
-              icon="i-ri-delete-bin-line"
-              :disabled="selectedSegment < 0"
-              :title="t('video.clip.deleteSegment')"
-              @click="removeSelectedSegment"
-            />
-          </div>
-        </aside>
+        <ClipPanel
+          :segments="segments"
+          :clips="clips"
+          :selected-index="selectedSegment"
+          :play-seg-index="playSegIndex"
+          :playhead-us="playheadUs"
+          :panel-tab="panelTab"
+          :play-source-index="playSourceIndex"
+          :selected-speed="selectedSpeed"
+          :speed-options="speedOptions"
+          @update:panel-tab="panelTab = $event"
+          @select="onPanelSelect"
+          @jump-source="jumpToSource"
+          @reorder="moveSegment"
+          @speed="onSpeedSelect"
+          @remove="removeSelectedSegment"
+        />
       </div>
 
       <!-- 时间轴（成片虚拟时间线：段块 + 标尺 + 打点 + 播放头） -->
@@ -308,67 +190,34 @@
           </BaseButton>
         </div>
       </footer>
-
-      <!-- 面板拖拽幽灵卡：跟随指针（原卡原地半透明，指示线标落点） -->
-      <Teleport to="body">
-        <div
-          v-if="panelDragPos && segments[panelDragIndex]"
-          class="drag-ghost soft-card"
-          :style="{ left: `${panelDragPos.x + 14}px`, top: `${panelDragPos.y + 10}px` }"
-        >
-          <span class="seg-index tabular-nums">{{ panelDragIndex + 1 }}</span>
-          <span class="text-[11px] text-secondary font-mono truncate tabular-nums">{{
-            segmentRangeText(segments[panelDragIndex])
-          }}</span>
-          <span class="text-[11px] text-secondary shrink-0 tabular-nums">{{
-            formatDuration(segVirtualUs(segments[panelDragIndex]))
-          }}</span>
-        </div>
-        <!-- 插入线：两项之间（accent 满列表宽；末尾追加位在最后一张卡之后） -->
-        <div
-          v-if="dropLinePos"
-          class="drop-line"
-          :style="{
-            left: `${dropLinePos.x}px`,
-            top: `${dropLinePos.y}px`,
-            width: `${dropLinePos.w}px`,
-          }"
-        />
-      </Teleport>
     </template>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Channel, convertFileSrc, invoke } from '@tauri-apps/api/core'
+import { convertFileSrc, invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import BaseButton from '@/components/ui/BaseButton.vue'
-import BaseSelect from '@/components/ui/BaseSelect.vue'
 import BaseEmptyState from '@/components/ui/BaseEmptyState.vue'
 import BaseProgressGroup from '@/components/ui/BaseProgressGroup.vue'
 import { CMD } from '@/commands'
 import { showToast } from '@/composables/useToast'
-import { formatBytes, joinMeta } from '@/utils/format'
 import { t } from '@/runtime/i18n'
 import {
   SPEED_PRESETS,
-  applySourceCuts,
   clampUs,
   deleteVirtualRange,
   displaySeekUs,
-  formatDuration,
   formatTimecode,
   frameDurationUs,
   frameToUs,
   locateVirtual,
   newSegmentId,
   prerollParkUs,
-  segSourceUs,
   segStartUs,
-  segVirtualUs,
   splitAtVirtual,
   timelineTotalUs,
   usToFrame,
@@ -376,53 +225,19 @@ import {
   type FrameRate,
   type TimelineSegment,
 } from './clip/clip-logic'
-
-interface ClipMeta {
-  path: string
-  durationUs: number
-  width: number
-  height: number
-  displayWidth: number
-  displayHeight: number
-  fpsNum: number
-  fpsDen: number
-  videoCodec: string
-  codecTag: string
-  pixFmt: string
-  rotation: number
-  hasAudio: boolean
-  audioCodec: string
-  sampleRate: number
-  channels: number
-  sizeBytes: number
-  container: string
-  previewable: boolean
-}
-
-interface MediaItem {
-  path: string
-  url: string
-}
-
-interface MediaOpen {
-  origin: string
-  items: MediaItem[]
-}
-
-interface ClipTimeline {
-  spritePath: string
-  frameWidth: number
-  frameHeight: number
-  count: number
-  intervalUs: number
-}
-
-interface LoadedClip {
-  meta: ClipMeta
-  url: string
-  sprite: HTMLImageElement | null
-  timeline: ClipTimeline | null
-}
+import { formatSpeed, sourceNameOf } from './clip/clip-display'
+import type { ClipMeta, ClipTimeline, LoadedClip, MediaOpen } from './clip/clip-types'
+import {
+  drawTimeline,
+  nearestBoundary,
+  resizeCanvas,
+  segLayouts,
+  segmentAtX,
+  TRACK_TOP,
+} from './clip/timeline-draw'
+import { useClipExport } from './clip/useClipExport'
+import { useClipSilence } from './clip/useClipSilence'
+import ClipPanel from './clip/ClipPanel.vue'
 
 const THUMB_COUNT = 40
 const THUMB_WIDTH = 160
@@ -479,8 +294,8 @@ const previewError = computed(() => {
 })
 
 const playSourceName = computed(() => {
-  const path = playSource.value?.meta.path ?? ''
-  return path.split('/').pop() || t('video.clip.title')
+  const index = playSeg.value?.sourceIndex ?? 0
+  return sourceNameOf(clips.value, index) || t('video.clip.title')
 })
 const exportDisabled = computed(() => phase.value !== 'ready' || segments.value.length === 0)
 /** 加载态副标题：多素材显示计数（单文件名在多文件下误导），单素材显示文件名。 */
@@ -506,11 +321,6 @@ function firstSegIndexOf(sourceIndex: number): number {
   return segments.value.findIndex((seg) => seg.sourceIndex === sourceIndex)
 }
 
-/** 源在时间线上的段实例数（素材页签行尾）。 */
-function segCountOf(sourceIndex: number): number {
-  return segments.value.filter((seg) => seg.sourceIndex === sourceIndex).length
-}
-
 /** 素材页签：跳到该源首个段实例并选中（不切页签——监视器即时响应，段卡联动在回片段页时呈现）。 */
 function jumpToSource(sourceIndex: number) {
   const index = firstSegIndexOf(sourceIndex)
@@ -526,51 +336,6 @@ function jumpToSource(sourceIndex: number) {
 const panelTab = ref<'segments' | 'sources'>('segments')
 /** 当前播放段所属源索引（素材页签 is-playing 高亮）。 */
 const playSourceIndex = computed(() => playSeg.value?.sourceIndex ?? -1)
-
-/** 段内播放进度（0-1，仅播放头所在段；段卡背景进度条的宽度源）。 */
-function segPlayProgress(index: number): number {
-  if (index !== playSegIndex.value) return 0
-  const seg = segments.value[index]
-  if (!seg) return 0
-  const start = segStartUs(segments.value, index)
-  return Math.min(1, Math.max(0, (playheadUs.value - start) / segVirtualUs(seg)))
-}
-
-function formatSpeed(speed: number): string {
-  return `${speed}×`
-}
-
-function segmentRangeText(seg: TimelineSegment): string {
-  // 源时长 < 1h 时剥掉前导 00: 时段，区间显著变短（卡内不被截断的关键一环）
-  const underHour = segSourceUs(seg) < 3_600_000_000
-  const fmt = (us: number) => {
-    const text = formatTimecode(us, seg.fps)
-    return underHour ? text.replace(/^00:/, '') : text
-  }
-  return `${fmt(frameToUs(seg.inFrame, seg.fps))} → ${fmt(frameToUs(seg.outFrame, seg.fps))}`
-}
-
-function sourceNameOf(index: number): string {
-  const path = clips.value[index]?.meta.path ?? ''
-  return path.split('/').pop() ?? ''
-}
-
-/** 悬停气泡段信息行的源名截断（窄块辨认行保持气泡紧凑）。 */
-function shortenSourceName(name: string, max = 14): string {
-  return name.length > max ? `${name.slice(0, max - 1)}…` : name
-}
-
-/** 素材行次行元数据（分辨率 · 帧率 · 体积——常态远短于行宽，不产生省略号）。 */
-function sourceMetaText(clip: LoadedClip): string {
-  const meta = clip.meta
-  const fps = meta.fpsNum / meta.fpsDen
-  const fpsText = Number.isInteger(fps) ? `${fps}fps` : `${fps.toFixed(2)}fps`
-  return joinMeta([
-    `${meta.displayWidth}×${meta.displayHeight}`,
-    fpsText,
-    formatBytes(meta.sizeBytes, { compact: true }),
-  ])
-}
 
 // ---------------------------------------------------------------------------
 // 加载
@@ -637,7 +402,7 @@ async function bootstrap(paths: string[]) {
     phase.value = 'ready'
     await nextTick()
     bindVideo()
-    resizeCanvas()
+    if (timelineRef.value) resizeCanvas(timelineRef.value)
     seekVirtual(0)
     // app 是 Accessory（无 Dock 图标），窗口从后台打开后需显式把 WKWebView 设为
     // first responder；WKWebView 首次合成前 setFocus 可能无效，多拍重试（幂等）。
@@ -1081,11 +846,6 @@ function stepFrames(delta: number) {
 // 播放头线附近拖动指针线，其余按住拖拽排序（选中派生于播放头，无独立选中状态）
 // ---------------------------------------------------------------------------
 
-/** 标尺带高度（时间刻度 + 擦洗区），与 drawTimeline 同源。 */
-const RULER_H = 15
-const TRACK_TOP = RULER_H + 4
-/** 段块最小可瞄准宽度（px）：低于它的块人手无法稳定点中，命中按中心就近容差。 */
-const MIN_SEG_PX = 8
 /** 点选与拖拽的位移判定阈值（px）。 */
 const DRAG_THRESHOLD_PX = 4
 /** 播放头手柄命中宽度（px）：指针落在播放头线两侧该范围内 = 抓指针线而非片段。 */
@@ -1108,67 +868,6 @@ function ratioToVirtual(canvas: HTMLCanvasElement, clientX: number): number {
   const rect = canvas.getBoundingClientRect()
   const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width))
   return ratio * totalUs.value
-}
-
-interface SegLayout {
-  x0: number
-  w: number
-  centerX: number
-}
-
-/** 段块布局：绘制与命中共用同一份累计几何（宽度 ∝ 虚拟时长，杜绝两套游标漂移）。 */
-function segLayouts(width: number): SegLayout[] {
-  const total = totalUs.value
-  if (total <= 0) return []
-  let cursor = 0
-  return segments.value.map((seg) => {
-    const len = segVirtualUs(seg)
-    const x0 = (cursor / total) * width
-    const w = (len / total) * width
-    cursor += len
-    return { x0, w, centerX: x0 + w / 2 }
-  })
-}
-
-/** 轨道区命中。宽块（≥ MIN_SEG_PX）按包含命中，点到即所得；窄块常成串出现（去停顿
- * 碎段仅几像素），包含命中对瞄准误差零容忍，改按 ±MIN_SEG_PX 窗口内中心就近——
- * 宽块不参与就近（其中心可能很远，会抢走本想点中的贴邻窄块）。 */
-function segmentAtX(x: number, layout: SegLayout[]): number {
-  let contained = -1
-  for (let i = 0; i < layout.length; i++) {
-    const { x0, w } = layout[i]
-    if (x >= x0 && x < x0 + w) {
-      contained = i
-      break
-    }
-  }
-  if (contained >= 0 && layout[contained].w >= MIN_SEG_PX) return contained
-  let best = contained
-  let bestDist = contained >= 0 ? Math.abs(x - layout[contained].centerX) : Infinity
-  for (let i = 0; i < layout.length; i++) {
-    if (layout[i].w >= MIN_SEG_PX) continue
-    const dist = Math.abs(x - layout[i].centerX)
-    if (dist <= MIN_SEG_PX && dist < bestDist) {
-      best = i
-      bestDist = dist
-    }
-  }
-  return best
-}
-
-/** 拖拽插入边界：最邻近指针 x 的段边界（k = 插到原列表第 k 位之前，n = 末尾）。 */
-function nearestBoundary(x: number, layout: SegLayout[], width: number): number {
-  let best = 0
-  let bestDist = Infinity
-  for (let k = 0; k <= layout.length; k++) {
-    const bx = k < layout.length ? layout[k].x0 : width
-    const dist = Math.abs(bx - x)
-    if (dist < bestDist) {
-      best = k
-      bestDist = dist
-    }
-  }
-  return best
 }
 
 function onTimelinePointerDown(event: PointerEvent) {
@@ -1223,7 +922,10 @@ function startSegmentGrab(canvas: HTMLCanvasElement, event: PointerEvent) {
     startTimelineScrub(canvas, event) // 抓播放头手柄：拖指针线，不碰片段
     return
   }
-  const index = segmentAtX(event.clientX - rect.left, segLayouts(canvas.clientWidth))
+  const index = segmentAtX(
+    event.clientX - rect.left,
+    segLayouts(totalUs.value, segments.value, canvas.clientWidth),
+  )
   if (index < 0) {
     startTimelineScrub(canvas, event) // 防御：无段可拖时退化为擦洗
     return
@@ -1244,7 +946,7 @@ function startSegmentGrab(canvas: HTMLCanvasElement, event: PointerEvent) {
     }
     const k = nearestBoundary(
       move.clientX - canvas.getBoundingClientRect().left,
-      segLayouts(canvas.clientWidth),
+      segLayouts(totalUs.value, segments.value, canvas.clientWidth),
       canvas.clientWidth,
     )
     // 原位边界（index / index+1）是 no-op：不画线，不产生「拖了没反应」的错觉
@@ -1290,305 +992,32 @@ function onTimelineLeave() {
 // 时间轴绘制（颜色全部取自主题 token，浅/深色自动适配）
 // ---------------------------------------------------------------------------
 
-function cssVar(name: string, fallback: string): string {
-  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim()
-  return value || fallback
-}
-
 let drawQueued = false
 function scheduleDraw() {
   if (drawQueued) return
   drawQueued = true
   requestAnimationFrame(() => {
     drawQueued = false
-    drawTimeline()
-  })
-}
-
-function resizeCanvas() {
-  const canvas = timelineRef.value
-  if (!canvas) return
-  const dpr = window.devicePixelRatio || 1
-  const width = canvas.clientWidth
-  const height = canvas.clientHeight
-  if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
-    canvas.width = Math.round(width * dpr)
-    canvas.height = Math.round(height * dpr)
-  }
-}
-
-/** 段内源时间 → 该段精灵图帧号（无精灵返回 -1）。 */
-function spriteFrameOf(clip: LoadedClip, sourceUs: number): number {
-  if (!clip.timeline) return -1
-  const { count, intervalUs } = clip.timeline
-  const index = Math.floor(sourceUs / Math.max(1, intervalUs))
-  return Math.min(count - 1, Math.max(0, index))
-}
-
-function drawTimeline() {
-  const canvas = timelineRef.value
-  if (!canvas) return
-  resizeCanvas()
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return
-  const dpr = window.devicePixelRatio || 1
-  const width = canvas.clientWidth
-  const height = canvas.clientHeight
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  ctx.clearRect(0, 0, width, height)
-
-  const accent = cssVar('--color-accent', '#3d82f0')
-  const warning = cssVar('--color-warning', '#d9891a')
-  const track = cssVar('--color-fill-4', 'rgba(120,120,130,0.18)')
-  const muted = cssVar('--color-text-muted', 'rgba(110,120,145,0.72)')
-
-  const trackTop = TRACK_TOP
-  const trackBottom = height - 4
-  const trackH = Math.max(28, trackBottom - trackTop)
-  const guideTop = RULER_H - 2
-  const guideBottom = trackBottom
-
-  // 轨道底（圆角槽）
-  ctx.fillStyle = track
-  ctx.beginPath()
-  ctx.roundRect(0, trackTop, width, trackH, 8)
-  ctx.fill()
-
-  const total = totalUs.value
-  const usToX = (us: number) => (total > 0 ? (us / total) * width : 0)
-  const segs = segments.value
-
-  if (total > 0 && segs.length) {
-    ctx.save()
-    ctx.beginPath()
-    ctx.roundRect(0, trackTop, width, trackH, 8)
-    ctx.clip()
-
-    // ── 段块：宽度 ∝ 虚拟时长；每块圆角裁剪 + 细边框（选中的画 accent 边框，
-    //     在覆盖层之后单独画）；缩略图按源时间采样铺块（几何与命中共用 segLayouts） ──
-    const layout = segLayouts(width)
-    segs.forEach((seg, index) => {
-      const { x0, w } = layout[index]
-      const dragging = index === dragSegIndex.value
-      if (dragging) ctx.globalAlpha = 0.55
-      ctx.save()
-      ctx.beginPath()
-      ctx.roundRect(x0, trackTop, w, trackH, 6)
-      ctx.clip()
-      const clip = clips.value[seg.sourceIndex]
-      if (clip?.sprite && clip.timeline) {
-        const sourceIn = frameToUs(seg.inFrame, seg.fps)
-        const sourceLen = segSourceUs(seg)
-        const { frameWidth, frameHeight } = clip.timeline
-        const cell = Math.max(24, w / 12) // 每块最多 ~12 格，避免巨块逐帧铺
-        for (let x = 0; x < w; x += cell) {
-          const t = sourceIn + (x / w) * sourceLen
-          const frame = spriteFrameOf(clip, t)
-          if (frame >= 0) {
-            ctx.drawImage(
-              clip.sprite!,
-              frame * frameWidth,
-              0,
-              frameWidth,
-              frameHeight,
-              x0 + x,
-              trackTop,
-              Math.min(cell + 1, w - x),
-              trackH,
-            )
-          }
-        }
-      } else {
-        ctx.fillStyle = cssVar('--color-fill-5', 'rgba(120,120,130,0.1)')
-        ctx.fillRect(x0, trackTop, w, trackH)
-      }
-      // 倍速角标（≠1 时）
-      if (seg.speed !== 1) {
-        ctx.fillStyle = accent
-        ctx.font = '600 9px ui-monospace, monospace'
-        ctx.fillText(formatSpeed(seg.speed), Math.min(x0 + w - 20, x0 + 3), trackTop + 10)
-      }
-      ctx.restore()
-      // 默认细边框（块自身周界，取代旧的段间分隔线；选中的块不画，由覆盖层后的
-      // accent 边框接管）
-      if (index !== selectedSegment.value) {
-        ctx.strokeStyle = cssVar('--color-divider', 'rgba(120,120,160,0.35)')
-        ctx.lineWidth = 1
-        ctx.beginPath()
-        ctx.roundRect(x0 + 0.5, trackTop + 0.5, Math.max(2, w - 1), trackH - 1, 6)
-        ctx.stroke()
-      }
-      ctx.globalAlpha = 1
+    const canvas = timelineRef.value
+    if (!canvas) return
+    drawTimeline(canvas, {
+      totalUs: totalUs.value,
+      segments: segments.value,
+      clips: clips.value,
+      selectedSegment: selectedSegment.value,
+      playheadUs: playheadUs.value,
+      inMarkUs: inMarkUs.value,
+      outMarkUs: outMarkUs.value,
+      hoverUs: hoverUs.value,
+      hoverOnTrack: hoverOnTrack.value,
+      dragSegIndex: dragSegIndex.value,
+      dragPointerX: dragPointerX.value,
+      dropBoundary: dropBoundary.value,
+      pendingRanges: pendingVirtualRanges(),
+      playFps: playFps.value,
+      scrubbing,
     })
-
-    // ── 去停顿审阅：待删区间（源级映射到虚拟时间线） ──
-    if (pendingCuts.value.length && pendingCutsSourceIndex >= 0) {
-      ctx.fillStyle = cssVar('--color-danger-soft', 'rgba(236,106,110,0.2)')
-      for (const range of pendingVirtualRanges()) {
-        ctx.fillRect(
-          usToX(range.startUs),
-          trackTop,
-          usToX(range.endUs) - usToX(range.startUs),
-          trackH,
-        )
-      }
-    }
-
-    // ── 打点区间（warning 浅染） ──
-    if (inMarkUs.value != null && outMarkUs.value != null && outMarkUs.value > inMarkUs.value) {
-      ctx.fillStyle = cssVar('--color-warning-soft', 'rgba(217,137,26,0.12)')
-      ctx.fillRect(
-        usToX(inMarkUs.value),
-        trackTop,
-        Math.max(2, usToX(outMarkUs.value) - usToX(inMarkUs.value)),
-        trackH,
-      )
-    }
-    ctx.restore()
-
-    // ── 选中段描边（窄块最小可视宽度：居中扩展、可压邻块；圆角与轨道槽同心；
-    //     选中 = 播放头所在段（派生）） ──
-    if (selectedSegment.value >= 0 && selectedSegment.value < segs.length) {
-      const sel = layout[selectedSegment.value]
-      const drawW = Math.max(MIN_SEG_PX + 2, sel.w)
-      ctx.strokeStyle = accent
-      ctx.lineWidth = 1.5
-      ctx.beginPath()
-      ctx.roundRect(sel.centerX - drawW / 2 + 0.75, trackTop + 0.75, drawW - 1.5, trackH - 1.5, 7)
-      ctx.stroke()
-    }
-
-    // ── 拖拽插入线：accent 竖线 + 顶部旗标（与段卡插入线同语义） ──
-    if (dropBoundary.value >= 0 && dropBoundary.value <= segs.length) {
-      const bx = dropBoundary.value < segs.length ? layout[dropBoundary.value].x0 : width
-      ctx.strokeStyle = accent
-      ctx.lineWidth = 2
-      ctx.beginPath()
-      ctx.moveTo(bx - 0.5, guideTop)
-      ctx.lineTo(bx - 0.5, trackBottom)
-      ctx.stroke()
-      ctx.fillStyle = accent
-      ctx.beginPath()
-      ctx.moveTo(bx - 4, guideTop)
-      ctx.lineTo(bx + 3, guideTop)
-      ctx.lineTo(bx, guideTop + 6)
-      ctx.closePath()
-      ctx.fill()
-    }
-
-    // ── 拖拽幽灵块：跟随指针居中（钳制轨道内；原块原地半透明，插入线标落点） ──
-    if (dragSegIndex.value >= 0 && dragSegIndex.value < segs.length && dragPointerX.value >= 0) {
-      const src = layout[dragSegIndex.value]
-      const gx = Math.min(width - src.w, Math.max(0, dragPointerX.value - src.w / 2))
-      ctx.globalAlpha = 0.75
-      ctx.fillStyle = cssVar('--color-fill-5', 'rgba(120,120,130,0.18)')
-      ctx.beginPath()
-      ctx.roundRect(gx, trackTop, src.w, trackH, 6)
-      ctx.fill()
-      ctx.strokeStyle = accent
-      ctx.lineWidth = 1.5
-      ctx.beginPath()
-      ctx.roundRect(gx + 0.75, trackTop + 0.75, Math.max(2, src.w - 1.5), trackH - 1.5, 6)
-      ctx.stroke()
-      ctx.globalAlpha = 1
-    }
-
-    // ── I/O 标记：竖线 + 标尺位旗标字母 ──
-    const drawMarker = (us: number, label: string) => {
-      const x = usToX(us)
-      ctx.strokeStyle = warning
-      ctx.lineWidth = 1.5
-      ctx.beginPath()
-      ctx.moveTo(x, guideTop)
-      ctx.lineTo(x, trackBottom)
-      ctx.stroke()
-      ctx.fillStyle = warning
-      ctx.font = '700 9px ui-monospace, monospace'
-      ctx.fillText(label, Math.min(width - 8, Math.max(2, x + 3)), RULER_H - 3)
-    }
-    if (inMarkUs.value != null) drawMarker(inMarkUs.value, 'I')
-    if (outMarkUs.value != null) drawMarker(outMarkUs.value, 'O')
-
-    // ── 播放头：accent 竖线 + 顶部手柄 ──
-    const headX = Math.min(width, Math.max(0, usToX(playheadUs.value)))
-    ctx.strokeStyle = accent
-    ctx.lineWidth = 1.5
-    ctx.beginPath()
-    ctx.moveTo(headX, guideTop)
-    ctx.lineTo(headX, guideBottom)
-    ctx.stroke()
-    ctx.fillStyle = accent
-    ctx.beginPath()
-    ctx.roundRect(headX - 4, 1, 8, 11, 3)
-    ctx.fill()
-
-    // ── 标尺刻度 + 时间标签 ──
-    const seconds = total / 1_000_000
-    const step = seconds <= 15 ? 1 : seconds <= 60 ? 5 : seconds <= 300 ? 30 : 60
-    ctx.font = '9px ui-monospace, monospace'
-    for (let sec = 0; sec <= seconds; sec += step) {
-      const x = (sec / seconds) * width
-      if (x > width - 26) break
-      ctx.fillStyle = muted
-      ctx.fillText(formatClock(sec), x + 2, 9)
-      ctx.strokeStyle = cssVar('--color-divider', 'rgba(120,120,160,0.1)')
-      ctx.lineWidth = 1
-      ctx.beginPath()
-      ctx.moveTo(x + 0.5, 10)
-      ctx.lineTo(x + 0.5, 14)
-      ctx.stroke()
-    }
-
-    // ── 悬停指示：muted 虚线 + 深色实底时间码气泡（擦洗时气泡跟随指针，虚线省略——
-    //     播放头已在指针处，虚线与之重合没有信息量） ──
-    if (hoverUs.value != null) {
-      const x = Math.min(width, Math.max(0, usToX(hoverUs.value)))
-      if (!scrubbing) {
-        ctx.strokeStyle = cssVar('--color-text-muted', muted)
-        ctx.lineWidth = 1
-        ctx.setLineDash([3, 3])
-        ctx.beginPath()
-        ctx.moveTo(x + 0.5, guideTop)
-        ctx.lineTo(x + 0.5, guideBottom)
-        ctx.stroke()
-        ctx.setLineDash([])
-      }
-      const label = formatTimecode(hoverUs.value, playFps.value)
-      // 轨道区悬停附段信息行（窄块辨认：序号 + 源名）
-      let segLine = ''
-      if (hoverOnTrack.value) {
-        const idx = segmentAtX(x, layout)
-        const seg = idx >= 0 ? segs[idx] : null
-        if (seg) segLine = `${idx + 1}·${shortenSourceName(sourceNameOf(seg.sourceIndex))}`
-      }
-      ctx.font = '9px ui-monospace, monospace'
-      const tw = Math.max(ctx.measureText(label).width, ctx.measureText(segLine).width)
-      const bh = segLine ? 27 : 14
-      const bx = Math.min(width - tw - 12, Math.max(2, x - tw / 2 - 4))
-      // 气泡贴轨道底部浮在缩略图上：深色实底（浮在任意明暗缩略图上恒可读——
-      // 监视器行业惯例，主题无关，同媒体井例外）
-      const by = trackBottom - bh - 4
-      ctx.fillStyle = '#24262b'
-      ctx.strokeStyle = 'rgba(255,255,255,0.14)'
-      ctx.lineWidth = 1
-      ctx.beginPath()
-      ctx.roundRect(bx + 0.5, by + 0.5, tw + 7, bh - 1, 4)
-      ctx.fill()
-      ctx.stroke()
-      ctx.fillStyle = 'rgba(255,255,255,0.92)'
-      ctx.fillText(label, bx + 4, by + 10)
-      if (segLine) {
-        ctx.fillStyle = 'rgba(255,255,255,0.6)'
-        ctx.fillText(segLine, bx + 4, by + 21)
-      }
-    }
-  }
-}
-
-function formatClock(totalSeconds: number): string {
-  const m = Math.floor(totalSeconds / 60)
-  const s = Math.floor(totalSeconds % 60)
-  return `${m}:${s < 10 ? '0' : ''}${s}`
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -1651,97 +1080,6 @@ function splitAtPlayhead() {
   syncAfterEdit(playheadUs.value)
 }
 
-function onSegmentClick(index: number) {
-  if (suppressCardClick) return // 拖拽收尾的那次 click，不是跳转意图
-  seekVirtual(segStartUs(segments.value, index)) // 跳段首；选中随播放头派生
-}
-
-// ---------------------------------------------------------------------------
-// 拖拽排序（段卡）：仅经序号把手（pointerdown）触发；选中派生于播放头，无独立状态
-// ---------------------------------------------------------------------------
-
-/** 面板拖拽插入边界（0..n，-1 = 无 / 原位）与指示线位置（viewport 坐标）。 */
-const panelDropBoundary = ref(-1)
-const dropLinePos = ref<{ x: number; y: number; w: number } | null>(null)
-/** 面板拖拽幽灵跟随点（viewport 坐标；null = 无拖拽）。 */
-const panelDragPos = ref<{ x: number; y: number } | null>(null)
-/** 面板拖拽中的段卡。 */
-const panelDragIndex = ref(-1)
-/** 拖拽刚结束的一次 click 抑制（pointerup 在原卡上仍派发 click，会把播放头拽到段首）。 */
-let suppressCardClick = false
-
-/** 由指针 Y 求插入边界：首个中点在指针下方的卡 = 该卡之前（0..n，n = 末尾追加位），
- * 覆盖卡间 8px 间隙与列表上下沿；并定位两项之间的指示线。原位边界（自身 / 紧邻下
- * 一位）不画线，与时间轴同纪律。 */
-function updatePanelDropLine(clientY: number, from: number) {
-  const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-seg-index]'))
-  const list = document.querySelector<HTMLElement>('.clip-scroll')
-  if (!cards.length || !list) {
-    panelDropBoundary.value = -1
-    dropLinePos.value = null
-    return
-  }
-  let k = cards.length
-  for (const el of cards) {
-    const r = el.getBoundingClientRect()
-    if (clientY < r.top + r.height / 2) {
-      k = Number(el.dataset.segIndex)
-      break
-    }
-  }
-  if (k === from || k === from + 1) {
-    panelDropBoundary.value = -1
-    dropLinePos.value = null
-    return
-  }
-  const anchor = k < cards.length ? cards[k]! : cards[cards.length - 1]!
-  const ar = anchor.getBoundingClientRect()
-  const lr = list.getBoundingClientRect()
-  panelDropBoundary.value = k
-  dropLinePos.value = {
-    x: lr.left,
-    w: lr.width,
-    y: k < cards.length ? ar.top - 5 : ar.bottom + 3, // 居中于卡间 8px 间隙
-  }
-}
-
-function onCardPointerDown(event: PointerEvent, index: number) {
-  if (event.button !== 0) return // 仅挂在序号把手上（卡身留给点击跳转）
-  // preventDefault 掐掉选择机制起点：user-select:none 之外，WebKit 拖拽手势仍可能
-  // 拉出选区（拖动中跨元素选择），pointerdown 默认行为拦截是最彻底的防线
-  event.preventDefault()
-  const startY = event.clientY
-  let dragging = false
-  const onMove = (move: PointerEvent) => {
-    if (!dragging) {
-      if (Math.abs(move.clientY - startY) < DRAG_THRESHOLD_PX) return
-      dragging = true
-      panelDragIndex.value = index
-    }
-    // 幽灵卡跟随指针（原卡原地半透明）；插入线随边界（两项之间 / 末尾追加位）
-    panelDragPos.value = { x: move.clientX, y: move.clientY }
-    updatePanelDropLine(move.clientY, index)
-  }
-  const onUp = () => {
-    window.removeEventListener('pointermove', onMove)
-    window.removeEventListener('pointerup', onUp)
-    panelDragIndex.value = -1
-    panelDragPos.value = null
-    dropLinePos.value = null
-    const boundary = panelDropBoundary.value
-    panelDropBoundary.value = -1
-    if (!dragging) return // 未越阈值 = 纯点击，交给 @click
-    suppressCardClick = true
-    window.setTimeout(() => (suppressCardClick = false), 0)
-    if (boundary >= 0) {
-      // 边界 k = 插到原列表第 k 位之前（与时间轴插入线同语义）；下向拖拽移除后前移一位
-      moveSegment(index, index < boundary ? boundary - 1 : boundary)
-    }
-  }
-  window.addEventListener('pointermove', onMove)
-  window.addEventListener('pointerup', onUp)
-}
-
 /** 移动段到新位置（涟漪：列表重排天然承载）。 */
 function moveSegment(from: number, to: number) {
   if (from === to || from < 0 || to < 0 || from >= segments.value.length) return
@@ -1750,6 +1088,11 @@ function moveSegment(from: number, to: number) {
   next.splice(to, 0, item)
   segments.value = next
   syncAfterEdit(playheadUs.value)
+}
+
+/** 面板点选段：跳段首（选中随播放头派生）。 */
+function onPanelSelect(index: number) {
+  seekVirtual(segStartUs(segments.value, index))
 }
 
 function setSpeed(segIndex: number, speed: number) {
@@ -1778,205 +1121,41 @@ function cycleSpeed(direction: 1 | -1) {
 }
 
 // ---------------------------------------------------------------------------
-// 一键去停顿：分析（源级）→ 审阅（高亮映射到虚拟时间线）→ 应用为区间删除
+// 一键去停顿（分析 / 审阅 / 应用，状态机见 clip/useClipSilence.ts）
 // ---------------------------------------------------------------------------
 
-/** 气口保留：静音段两端各留 150ms，避免切掉呼吸/齿音。 */
-const GAP_US = 150_000
-/** 短于此值的删减不值得切（叠加气口后收益太小）。 */
-const MIN_CUT_US = 120_000
-
-const analyzing = ref(false)
-/** 审阅中的废段（源坐标系微秒）与所属源。 */
-const pendingCuts = ref<Array<{ startUs: number; endUs: number }>>([])
-let pendingCutsSourceIndex = -1
-
-const silenceSummary = computed(() => {
-  if (!pendingCuts.value.length) return ''
-  const total = pendingCuts.value.reduce((sum, cut) => sum + (cut.endUs - cut.startUs), 0)
-  return t('video.clip.silenceSummary', {
-    n: pendingCuts.value.length,
-    duration: formatDuration(total),
-    gap: GAP_US / 1000,
-  })
+const {
+  analyzing,
+  pendingCuts,
+  silenceSummary,
+  pendingVirtualRanges,
+  analyzeSilence,
+  applySilence,
+  cancelSilence,
+} = useClipSilence({
+  segments,
+  playSource,
+  playSeg,
+  playheadUs,
+  scheduleDraw,
+  syncAfterEdit,
 })
-
-/** 源级废段 → 虚拟时间线区间（映射进该源的每一段实例）。 */
-function pendingVirtualRanges(): Array<{ startUs: number; endUs: number }> {
-  const out: Array<{ startUs: number; endUs: number }> = []
-  segments.value.forEach((seg) => {
-    if (seg.sourceIndex !== pendingCutsSourceIndex) return
-    const segIn = frameToUs(seg.inFrame, seg.fps)
-    const segOut = frameToUs(seg.outFrame, seg.fps)
-    const base = segStartUs(segments.value, segments.value.indexOf(seg))
-    for (const cut of pendingCuts.value) {
-      const start = Math.max(cut.startUs, segIn)
-      const end = Math.min(cut.endUs, segOut)
-      if (end <= start) continue
-      out.push({
-        startUs: base + (start - segIn) / seg.speed,
-        endUs: base + (end - segIn) / seg.speed,
-      })
-    }
-  })
-  return out
-}
-
-async function analyzeSilence() {
-  const source = playSource.value
-  const seg = playSeg.value
-  if (!source || !seg || analyzing.value) return
-  if (!source.meta.hasAudio) {
-    void showToast(t('video.clip.noAudio'), { kind: 'error' })
-    return
-  }
-  analyzing.value = true
-  pendingCuts.value = []
-  try {
-    const ranges = await invoke<Array<{ startUs: number; endUs: number }>>(CMD.videoClipAnalyze, {
-      path: source.meta.path,
-    })
-    const cuts = ranges
-      .map((range) => ({
-        startUs: range.startUs + GAP_US,
-        endUs: range.endUs - GAP_US,
-      }))
-      .filter((cut) => cut.endUs - cut.startUs >= MIN_CUT_US)
-    if (!cuts.length) {
-      void showToast(t('video.clip.noSilence'))
-      return
-    }
-    pendingCutsSourceIndex = seg.sourceIndex
-    pendingCuts.value = cuts
-    scheduleDraw()
-  } catch (err) {
-    void showToast(`${t('video.clip.silenceFailed')}：${err}`, { kind: 'error', duration: 4000 })
-  } finally {
-    analyzing.value = false
-  }
-}
-
-function applySilence() {
-  if (!pendingCuts.value.length || pendingCutsSourceIndex < 0) return
-  const cuts = pendingCuts.value
-  const n = cuts.length
-  segments.value = applySourceCuts(segments.value, pendingCutsSourceIndex, cuts)
-  pendingCuts.value = []
-  pendingCutsSourceIndex = -1
-  void showToast(t('video.clip.silenceApplied', { n }))
-  syncAfterEdit(playheadUs.value)
-}
-
-function cancelSilence() {
-  pendingCuts.value = []
-  pendingCutsSourceIndex = -1
-  scheduleDraw()
-}
 
 // ---------------------------------------------------------------------------
 // 导出
 // ---------------------------------------------------------------------------
 
-interface ExportResult {
-  outputPath: string
-  sizeBytes: number
-  durationUs: number
-}
-
-type ClipExportEvent =
-  | { type: 'started'; totalUs: number; segments: number }
-  | { type: 'progress'; percent: number; stage: string }
-  | { type: 'done'; outputPath: string; sizeBytes: number; durationUs: number }
-  | { type: 'error'; message: string }
-
-const exporting = ref(false)
-const exportPercent = ref(0)
-const exportStage = ref('')
-const exportResult = ref<ExportResult | null>(null)
-/** 用户已请求取消：错误回报按「已取消导出」呈现（取消竞态下仍可能 done，done 时复位）。 */
-let cancelRequested = false
-
-const exportResultName = computed(() => {
-  const path = exportResult.value?.outputPath ?? ''
-  return path.split('/').pop() ?? path
-})
-
-async function onExport() {
-  if (exporting.value || !segments.value.length) return
-  exportResult.value = null
-  exporting.value = true
-  exportPercent.value = 0
-  exportStage.value = ''
-  cancelRequested = false
-  const channel = new Channel<ClipExportEvent>()
-  channel.onmessage = (event) => {
-    switch (event.type) {
-      case 'started':
-        exportStage.value = ''
-        break
-      case 'progress':
-        exportPercent.value = event.percent
-        exportStage.value = event.stage
-        break
-      case 'done':
-        exporting.value = false
-        exportPercent.value = 100
-        cancelRequested = false
-        exportResult.value = {
-          outputPath: event.outputPath,
-          sizeBytes: event.sizeBytes,
-          durationUs: event.durationUs,
-        }
-        void showToast(t('video.clip.exported'))
-        break
-      case 'error':
-        exporting.value = false
-        exportPercent.value = 0
-        if (cancelRequested) {
-          cancelRequested = false
-          void showToast(t('video.clip.exportCanceled'))
-        } else {
-          void showToast(`${t('video.clip.exportFailed')}：${event.message}`, {
-            kind: 'error',
-            duration: 4000,
-          })
-        }
-        break
-      default:
-        break
-    }
-  }
-  // 导出计划 = 时间线段原样（含倍速），交给重编码 + 拼接管线
-  const request = {
-    segments: segments.value.map((seg) => ({
-      path: clips.value[seg.sourceIndex]?.meta.path ?? '',
-      inUs: frameToUs(seg.inFrame, seg.fps),
-      outUs: frameToUs(seg.outFrame, seg.fps),
-      speed: seg.speed,
-    })),
-    outputPath: null,
-    mode: 'precise',
-    targetHeight: 0,
-  }
-  // 运行期错误只经 Channel 回报（Rust 侧 Error 事件后返回 Ok），invoke reject 仅剩
-  // 启动前置错误（空片段 / 任务占用）
-  await invoke(CMD.videoClipExport, { request, onEvent: channel }).catch((err: unknown) => {
-    exporting.value = false
-    exportPercent.value = 0
-    void showToast(`${t('video.clip.exportFailed')}：${err}`, { kind: 'error', duration: 4000 })
-  })
-}
-
-async function cancelExport() {
-  cancelRequested = true
-  await invoke(CMD.videoClipCancel).catch(() => {})
-}
-
-async function revealResult() {
-  const path = exportResult.value?.outputPath
-  if (!path) return
-  await invoke(CMD.revealInFinder, { path }).catch(() => {})
-}
+const {
+  exporting,
+  exportPercent,
+  exportStage,
+  exportResult,
+  exportResultName,
+  onExport,
+  cancelExport,
+  revealResult,
+  cancelOnUnmount,
+} = useClipExport(segments, clips)
 
 // ---------------------------------------------------------------------------
 // 窗口 / 键盘
@@ -2183,7 +1362,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   cancelAnimationFrame(rafId)
   window.clearTimeout(prerollTimer)
-  if (exporting.value) void invoke(CMD.videoClipCancel).catch(() => {})
+  cancelOnUnmount()
   for (const el of [videoARef.value, videoBRef.value]) el?.pause()
   window.removeEventListener('keydown', onKeyDown)
   window.removeEventListener('resize', scheduleDraw)
@@ -2203,9 +1382,9 @@ watch(selectedSegment, async (index) => {
 </script>
 
 <style scoped>
-/* 剪辑工作台仅保留应用规范之外的工作台特有件：媒体井 / 打点 chip / 段卡 / 倍速 chip /
-   细滚动条。颜色/材质/圆角/阴影/动效全部走主题 token（theme.css / uno shortcuts），
-   浅色与深色由 data-theme 自动切换。 */
+/* 剪辑工作台仅保留应用规范之外的工作台特有件：媒体井 / 打点 chip。
+   颜色/材质/圆角/阴影/动效全部走主题 token（theme.css / uno shortcuts），
+   浅色与深色由 data-theme 自动切换；段卡/面板样式见 clip/ClipPanel.vue。 */
 .clip-media {
   /* 媒体井近黑底：视频监视器的行业惯例内容画布，主题无关（内容底材例外，同 mask-smoke） */
   background: #0b0c0e;
@@ -2250,223 +1429,5 @@ watch(selectedSegment, async (index) => {
 .mark-chip.mark-set {
   background: var(--color-warning-soft);
   color: var(--color-warning);
-}
-
-/* 段卡：圆角 + 默认细边框；选中 = accent 边框（无填充底色，播放指示由进度底承载） */
-.seg-card {
-  position: relative; /* 进度底 / 把手图标的定位锚 */
-  overflow: hidden; /* 浮层随卡圆角裁剪 */
-  width: 100%;
-  padding: 8px; /* 横纵一致：卡内边距 = 卡间隙 = 元素间距 8 */
-  border: 1px solid var(--color-divider);
-  border-radius: var(--radius-ctrl);
-  text-align: left;
-  transition: background-color var(--duration-fast) var(--ease-out);
-  cursor: pointer; /* 卡身可点击（跳段/跳源）；拖拽光标只属于序号把手（.seg-handle） */
-  user-select: none; /* 防误选文本 */
-}
-
-/* 段卡行内容（相对定位压在进度底之上：DOM 序在进度底层之后） */
-.seg-body {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-/* 主信息列：两行——关键行（序号 + 源区间 + 成片时长）与次行（源名 + 倍速标记） */
-.seg-main {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.seg-line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.seg-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11px;
-  color: var(--color-text-secondary);
-}
-
-.seg-range {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--color-text-secondary);
-}
-
-/* 右缘指标（时长等）：不被挤压截断 */
-.seg-dur {
-  flex-shrink: 0;
-  margin-left: auto;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--color-text-secondary);
-}
-
-.seg-src {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 10px;
-  color: var(--color-text-muted);
-}
-
-/* 倍速标记（≠1 时次行右缘；编辑入口在底部操作栏倍速 select） */
-.seg-speed-tag {
-  flex-shrink: 0;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  color: var(--color-accent);
-}
-
-/* 面板拖拽插入线：两项之间（与时间轴插入线同语义），accent 满列表宽 */
-.drop-line {
-  position: fixed;
-  z-index: 50;
-  height: 2px;
-  border-radius: 1px;
-  background: var(--color-accent);
-  pointer-events: none;
-}
-
-/* 拖拽幽灵卡：跟随指针的紧凑单行卡影（accent 边框示「被拖的是这张」） */
-.drag-ghost {
-  position: fixed;
-  z-index: 50;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 232px;
-  padding: 6px 10px;
-  border: 1px solid var(--color-accent);
-  border-radius: var(--radius-ctrl);
-  opacity: 0.9;
-  pointer-events: none;
-}
-
-/* 播放进度底：播放头所在段专属，宽度 = 段内进度（accent 浅染，不与选中底冲突） */
-.seg-progress {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  background: var(--accent-line-soft);
-  pointer-events: none;
-}
-
-/* 页签计数：浅色纯文本（页签本体 = BaseButton ghost + active 接管选中态） */
-.tab-count {
-  color: var(--color-text-muted);
-  font-family: var(--font-mono);
-  font-size: 10px;
-}
-
-.seg-card:hover {
-  background: var(--color-fill-5);
-}
-
-.seg-card.is-selected {
-  border-color: var(--color-accent);
-}
-
-/* 素材行：不可拖拽（指针可点跳转）；播放源指示 = accent 边框（段卡选中同款观感，
- * 段卡的播放指示仅由进度底承载，与选中态解耦） */
-
-.source-row.is-playing {
-  border-color: var(--color-accent);
-}
-
-/* 拖拽中的段卡半透明（拖拽标识与选中态解耦） */
-.seg-card.is-dragging {
-  opacity: 0.55;
-}
-
-.seg-card:disabled {
-  cursor: default;
-}
-
-.seg-index {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px; /* 长数字自适应：min-width + 横向 padding 撑开，不定宽不截断 */
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 4px;
-  background: var(--color-fill-4);
-  color: var(--color-text-muted);
-  font-family: var(--font-mono);
-  font-size: 9px;
-  transition:
-    background-color var(--duration-fast) var(--ease-out),
-    color var(--duration-fast) var(--ease-out);
-}
-
-/* 序号即拖拽把手：卡身 hover 时序号淡出、拖拽把手浮现（可拖暗示）；
- * 按下抓取。两态绝对叠放交叉淡入，盒型恒定不跳动 */
-.seg-handle {
-  position: relative;
-  align-self: center;
-  cursor: grab;
-}
-
-.seg-handle-grip {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  opacity: 0;
-  transition: opacity var(--duration-fast) var(--ease-out);
-}
-
-.seg-handle-num {
-  transition: opacity var(--duration-fast) var(--ease-out);
-}
-
-.seg-card:hover .seg-handle-num,
-.seg-card.is-dragging .seg-handle-num {
-  opacity: 0;
-}
-
-.seg-card:hover .seg-handle-grip,
-.seg-card.is-dragging .seg-handle-grip {
-  opacity: 1;
-}
-
-.seg-handle:active {
-  cursor: grabbing;
-}
-
-.clip-scroll::-webkit-scrollbar {
-  width: 8px;
-}
-.clip-scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
-.clip-scroll::-webkit-scrollbar-thumb {
-  background: var(--color-fill-8);
-  border-radius: 4px;
-  border: 2px solid transparent;
-  background-clip: content-box;
 }
 </style>

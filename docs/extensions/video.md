@@ -13,7 +13,7 @@
 - 可选缩放：original / 1080 / 720 / 480
 - 输出默认与源同目录，命名 `{stem}.{compressed|converted|audio}.{ext}`；可改输出目录
 - 批量队列：单文件失败跳过继续下一个，结束汇总 toast（`完成 x/n，y 个失败`）；取消终止整批；全部成功后清空选择回到初始态，失败/取消保留列表可重试（重试重跑全部文件，输出冲突自动加 `-1/-2` 后缀）
-- 重新进入扩展即新会话：未在处理中的文件选择清空重置（处理中保留进度上下文）
+- `fresh` 进入即新会话：未在处理中的文件选择清空重置（最近使用恢复 / 内部往返保留现场；处理中保留进度上下文）
 - Rust 端保持单任务模型（BUSY 互斥）；队列在前端串行发起（复用 `video_run`，终态经 Channel 事件推进——invoke resolve 不区分成败）。批量状态（paths / metas / busy / 进度计数）放 View.vue 模块级 reactive，KeepAlive LRU 驱逐卸载后队列继续跑、重开面板计数不丢（窗口隐藏走 content-visibility 冻结，状态原样保留）；WebContent navigate 重载会丢队列（当前文件跑完即止，重开面板退化为孤儿观察模式）
 - 可取消；窗口隐藏后任务继续
 
@@ -52,7 +52,7 @@
 - 支持面板「清空」/「添加」（追加、去重）与逐项移除；清空后面板消失
 - 完成后 toast（单文件原文案、多文件汇总）；全部成功闪「处理完成」+ 满进度 600ms 后清空选择回到初始态
   （面板消失、行尾只剩「选择」），失败/取消保留列表可重试（重试重跑全部文件，输出冲突自动加 `-1/-2`）
-- 重新进入扩展即新会话：未在处理中的文件选择清空重置（处理中保留进度上下文）
+- `fresh` 进入即新会话：未在处理中的文件选择清空重置（最近使用恢复 / 内部往返保留现场；处理中保留进度上下文）
 
 「剪辑」入口行**「高级」分组收在列表末尾**（流水线之外的能力）：它是独立剪辑工作台的跳转入口，
 不是流水线的设置项/模式，组边界声明类别差异；末尾位稳定（不随视频文件行的选择状态跳动）、
@@ -66,13 +66,13 @@
 
 - 版本 `b6.1.1`，arm64/x64，sha256 校验
 - 先 `gh-proxy.com` 镜像，失败回退直连 GitHub
-- ffmpeg + ffprobe 两段进度累计上报
+- ffmpeg + ffprobe 两段累计上报进度（第一段实际下载字节数作为第二段 `progress_base`；gz 在解压后已删除，不能用文件大小推算）
 - 写入 `ext_data_dir/video/`；下载走 `runtime/binary_fetch` 统一流式落盘——async 任务内逐 chunk 同步 write_all，避免整包读入内存（旧实现 ffmpeg gz ~100MB 常驻 Vec）
 
 ### 编码策略
 
-- 压缩模式用码率封顶（避免 VT `q:v` 撑大体积）
-- 转换模式优先 `h264_videotoolbox`；硬件路径任意非取消失败即软重试 `libx264` 一次（不依赖 stderr 子串）
+- 压缩模式硬件路径用平均码率封顶（避免 VT `q:v` 撑大体积）；软编压缩用更高 CRF
+- mp4 / mov / mkv 输出优先 `h264_videotoolbox`（压缩 / 转换同策略）；硬件路径任意非取消失败即软重试 `libx264` 一次（不依赖 stderr 子串）
 - H.264 输出带 `-pix_fmt yuv420p`
 - webm/gif 走软编
 - 整段 encode（进度循环 + wait）6h 超时
@@ -99,8 +99,14 @@
 ```
 extensions/video/
 ├── index.ts / config.ts / logic.ts / locales.ts / View.vue
-├── windows/ClipWindow.vue        # 独立剪辑窗口（clip.html 入口）
-├── windows/clip/clip-logic.ts    # 帧网格 / 时间码 / 段运算（纯逻辑 + co-location 测试）
+├── windows/ClipWindow.vue            # 独立剪辑窗口编排层（clip.html 入口：播放/编辑/键盘/生命周期）
+├── windows/clip/ClipPanel.vue        # 片段 / 素材面板：页签、段卡、拖拽排序、移除
+├── windows/clip/timeline-draw.ts     # 时间轴几何 + Canvas 绘制（纯函数，绘制与命中共用几何）
+├── windows/clip/useClipExport.ts     # 导出状态机（Channel 事件 / 取消 / 结果）
+├── windows/clip/useClipSilence.ts    # 一键去停顿（源级分析 / 虚拟时间线审阅 / 应用）
+├── windows/clip/clip-display.ts      # 展示辅助（倍速 / 区间 / 源名 / 素材元信息）
+├── windows/clip/clip-types.ts        # 剪辑窗口共享类型
+├── windows/clip/clip-logic.ts        # 帧网格 / 时间码 / 段运算（纯逻辑 + co-location 测试）
 └── native/
     ├── mod.rs           # 命令入口
     ├── core.rs          # 解析 / 下载 ffmpeg
@@ -119,8 +125,9 @@ extensions/video/
 **模型**：`TimelineSegment[]`（源素材的一段实例：源帧网格入出点 + 倍速）是成片唯一真相源，
 **顺序即播放序**；成片时长 = Σ(段源时长 / 倍速)（虚拟时间线）。素材载入即整段上轨（每源一段
 [0, 全长]）；删除/切分/排序都是列表变换——**涟漪前移由列表语义天然承载**，无独立轨道状态。
-预览为虚拟时间线播放：跨段自动切源、`playbackRate` = 段倍速（监看即所得；段边界有 ~百毫秒
-切源间隙）。所有编辑入口统一走 `syncAfterEdit` 收口（钳制播放头 + 重装载 + 续播）。
+预览为虚拟时间线播放：跨段自动切源、`playbackRate` = 段倍速（监看即所得；段边界由预滚
+换层无缝衔接，预滚未就位时冷切定格一刀口时长）。所有编辑入口统一走 `syncAfterEdit` 收口（钳制
+播放头 + 重装载 + 续播）。
 
 **帧精确呈现**（两处刀口纪律，源都是「双精度秒 × 帧网格」的舍入）：
 
@@ -198,7 +205,7 @@ Teleport 弹窗因 hover/键盘行为不一致被整体替换）；删除为
 （= 播放头段，无段禁用）。历史方案均已废弃：段卡内展开预设行 → ⋯ 二级菜单
 （Teleport + BaseDropdownItems + backdrop）→ 手搓图标弹窗 → BaseSelect 图标模式；
 段卡从 `<button>` 转 `<div>`（button 内不可嵌交互控件）。其余 BaseButton / BaseEmptyState /
-BaseProgress / `formatBytes`（utils）均复用框架件；加载态副标题多素材显示
+BaseProgressGroup / `formatBytes`（utils）均复用框架件；加载态副标题多素材显示
 「N 个素材」计数。**不做 panel 化**：
 NonactivatingPanel 形态虽能在 app 未激活时收键盘，但 tao 销毁自定义 NSWindow 子类时会抛
 ObjC 异常直接 abort 进程（红绿灯/Esc 关闭都触发）。
@@ -210,9 +217,9 @@ macOS 14+ 前者可能被静默忽略）→ `makeKeyWindow` + `setFocus`；前�
 `core:webview:allow-set-webview-focus` 与事件监听）。反向（先 open 后 hide）会被主窗 hide 的
 `restore_captured` 抢走焦点。每次 `bootstrap`（新输入）重置播放头/打点/段列表/导出结果，
 窗口复用不残留上次会话（单调序号防挂载 take 与复用窗口输入事件交叠）。入口：video 面板
-末尾「高级」组的「剪辑」行（已选视频直接带入，否则先选文件）；另有截图扩展录屏结束后经
-同页 CustomEvent `video-clip-open` 直接投递录制文件（`extensions/video/index.ts` setup
-监听，不经面板中转，见 [screenshot.md](screenshot.md)「录屏」）；交接前查
+末尾「高级」组的「剪辑」行（已选视频直接带入，否则先选文件）；另有截图扩展录屏结束后
+（`openClipAfterRecord` 开启时）经同页 CustomEvent `video-clip-open` 直接投递录制文件
+（`extensions/video/index.ts` setup 监听，不经面板中转，见 [screenshot.md](screenshot.md)「录屏」）；交接前查
 `video_core_status`，FFmpeg 核心未就绪时只 toast 提示（剪辑窗 bootstrap 依赖 ffprobe，
 开窗必然失败）。
 
@@ -220,7 +227,7 @@ macOS 14+ 前者可能被静默忽略）→ `makeKeyWindow` + `setFocus`；前�
 
 `<video>` + **本地 HTTP Range 媒体服务**（`native/media_server.rs`，axum `127.0.0.1:随机端口`，
 token→路径映射、单区间 206、流式返回）。不用 asset protocol：macOS/WKWebView 自定义 scheme
-的媒体 Range 有 1MB 上限与花屏/请求风暴等已知问题（tauri#4135/#7355/#10426），且 responder
+的媒体 Range 有 1MB 上限与花屏/请求风暴等已知问题（tauri#4133/#7355/#10426），且 responder
 无法流式。配套改动：CSP `media-src 'self' asset: blob: http://127.0.0.1:*` +
 `img-src` 放行 `http://asset.localhost`（dev 模式 asset 协议域名）、Info.plist
 `NSAllowsLocalNetworking`。
@@ -231,8 +238,8 @@ token→路径映射、单区间 206、流式返回）。不用 asset protocol�
 
 ### 时间轴
 
-单个 Canvas 绘制**成片虚拟时间线**：段块（宽 ∝ 虚拟时长，缩略图按源时间采样铺块、源边界
-分隔线、≠1 倍速角标、选中描边）+ 播放头 + 打点区间（warning 浅染）+ 去停顿审阅高亮 +
+单个 Canvas 绘制**成片虚拟时间线**：段块（宽 ∝ 虚拟时长，缩略图按源时间采样铺块、段块细边框、
+≠1 倍速角标、选中描边）+ 播放头 + 打点区间（warning 浅染）+ 去停顿审阅高亮 +
 时间刻度；DOM 侧段列表为检查器（选中/播放段联动，操作主入口在时间轴）。播放头跟随
 `requestAnimationFrame` 读 `video.currentTime` 按段倍速换算到虚拟时间线；打点/切分全部
 量化到源帧网格（整数微秒 + 有理数 fps：`fpsNum/fpsDen`，杜绝浮点积累漂移）。
@@ -282,20 +289,21 @@ ffmpeg `silencedetect=noise=-35dB:d=0.3`（默认参数对口播过宽；`-vn` �
 
 ### 导出
 
-导出计划 = 时间线段原样（含倍速），交给 `native/clip_export.rs`（复用 `job.rs` 的
-ffmpeg 外壳：spawn/进度/取消/超时）：
+导出计划 = 时间线段原样（含倍速），交给 `native/clip_export.rs`（`spawn` / 进度 / 取消自管；
+无 `job.rs` 的 6h 超时）：
 
 - **精确档（默认）**：逐段 `-ss/-to` + `libx264 -preset veryfast -crf 18` 重编码（实测 1.03s/10s
   1080p，快于 VT），统一规格（以第一段显示尺寸为基准 `scale+pad+setsar`、帧率取第一段、
   音轨混合时整片去音频），再 `concat -c copy` 合并（同规格流拷贝安全）。**倍速**：
   视频 `setpts=PTS/{speed}` + `-r` 按目标帧率重采样（2x 丢帧 / 0.5x 补帧，输出恒定帧率
   保 concat 规格）；音频 `atempo` 链保音高（单实例 [0.5,2]，越界链式分解）。进度与
-  `Done` 时长按虚拟时长（= out_time 同侧）。段文案 Channel 事件 started/progress/done/error。
+  `Done` 时长按虚拟时长（= out_time 同侧）；已完成量同样累计**虚拟时长**（源时长 / 倍速），
+  否则倍速段会让后续段的 `percent_base` 偏大。段文案 Channel 事件 started/progress/done/error。
 - **快速档**：单段 `-c copy`（输入侧 `-ss`，mp4/mov 保留 edit list，画面精确到请求帧、43ms）；
   多段带裁剪的 copy 段不能直接 concat（隐藏 GOP 前缀显形），故快速档仅单段（命令已支持
   `mode: "copy"`，UI 未暴露）。
 - 输出默认源文件旁 `{stem}-cut.mp4`（冲突加 `-1` 后缀）；完成 toast + 状态栏「在 Finder 显示」。
-- 错误回报只经 Channel `error` 事件（命令返回 `Ok`，与 agent_run 同范式，防 channel 回调与
+- 运行期错误只经 Channel `error` 事件（命令返回 `Ok`，与 agent_run 同范式，防 channel 回调与
   invoke reject 双弹 toast）；取消经前端 `cancelRequested` 标志区分「已取消导出」文案。
 - 窗口销毁（Rust `Destroyed` 钩子，权威取消点——前端卸载回调随 webview 销毁不可靠）自动取消
   导出、停媒体服务、清理 `$TEMP/voidnix/clip/`（精灵图 + 导出工作目录）；启动期
@@ -306,11 +314,11 @@ ffmpeg 外壳：spawn/进度/取消/超时）：
 - HDR/10bit/多音轨：copy 档可保留、精确档转 SDR 并只保留首条音轨（v1 不做 HDR 精确保留）。
 - VFR 素材按平均帧率量化（打点可能轻微对齐到最近帧）；rotation 在 ffmpeg 侧自动应用。
 - finder-ext 投递到剪辑未接线（当前经 video 面板选文件进入）。
-- 快速档（单段 copy）与拼接预览代理未接 UI；跨段连续预览需导出后查看。
+- 快速档（单段 copy）与拼接预览代理未接 UI；跨段连续预览由双解码槽承载，无需导出。
 
 ### 命令
 
-- `video_clip_open` / `video_clip_close` / `video_clip_take_inputs`（窗口生命周期 + 待处理输入）
+- `video_clip_open` / `video_clip_close` / `video_clip_zoom` / `video_clip_take_inputs`（窗口生命周期 + 缩放 + 待处理输入）
 - `video_clip_probe`（元数据：fps/时长/旋转/音频/可直放性）
 - `video_clip_timeline`（缩略图精灵图）
 - `video_clip_analyze`（静音区间）

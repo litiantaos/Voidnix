@@ -52,6 +52,23 @@ fn clamp_speed(speed: f64) -> f64 {
     speed.clamp(0.25, 8.0)
 }
 
+/// 段在成片虚拟时间线上的时长（源时长 / 倍速，四舍五入；与 `total_us` 同口径）。
+fn virtual_duration_us(in_us: i64, out_us: i64, speed: f64) -> i64 {
+    (((out_us - in_us).max(1)) as f64 / clamp_speed(speed))
+        .round()
+        .max(1.0) as i64
+}
+
+/// 段进度窗口（0–95 区间）：已完成虚拟时长与当前段虚拟时长按总虚拟时长换算。
+/// 两个输入同为虚拟时长，倍速 ≠ 1 时窗口仍首尾相接，不会出现基准偏移。
+fn progress_window(completed_us: i64, seg_us: i64, total_us: i64) -> (f64, f64) {
+    let total = total_us.max(1) as f64;
+    (
+        completed_us.max(0) as f64 / total * 95.0,
+        seg_us.max(0) as f64 / total * 95.0,
+    )
+}
+
 /// atempo 链：单实例只接受 [0.5, 2]，超出用链式分解（4 → 2×2，0.25 → 0.5×2）。
 fn atempo_chain(speed: f64) -> String {
     let mut parts: Vec<String> = Vec::new();
@@ -508,11 +525,7 @@ async fn run_export(
     let total_us: i64 = request
         .segments
         .iter()
-        .map(|s| {
-            (((s.out_us - s.in_us).max(1)) as f64 / clamp_speed(s.speed))
-                .round()
-                .max(1.0) as i64
-        })
+        .map(|s| virtual_duration_us(s.in_us, s.out_us, s.speed))
         .sum();
     let first = Path::new(&request.segments[0].path);
     let output_path = build_output_path(first, request.output_path.as_deref())?;
@@ -608,14 +621,11 @@ async fn run_export(
             return Err("已取消".into());
         }
         let seg_path = work_dir.join(format!("seg-{index}.mp4"));
-        // 段进度占比按虚拟时长（与 out_time 同侧）
-        let seg_total = (((seg.out_us - seg.in_us).max(1)) as f64 / clamp_speed(seg.speed))
-            .round()
-            .max(1.0);
-        let completed_before = completed_us;
+        // 段进度占比按虚拟时长（与 out_time 同侧）；completed_us 必须累计虚拟时长，
+        // 不能累计源时长——倍速 ≠ 1 时后者会让后续段的 percent_base 逐渐偏大。
+        let seg_total = virtual_duration_us(seg.in_us, seg.out_us, seg.speed);
+        let (percent_base, percent_span) = progress_window(completed_us, seg_total, total_us);
         let stage = format!("segment {}/{}", index + 1, request.segments.len());
-        let percent_base = completed_before as f64 / total_us.max(1) as f64 * 95.0;
-        let percent_span = seg_total / total_us.max(1) as f64 * 95.0;
         let result = encode_segment(&bins, seg, &seg_path, &spec, cancel, |fraction| {
             emit(
                 on_event,
@@ -631,7 +641,7 @@ async fn run_export(
             return Err(err);
         }
         encoded.push(seg_path);
-        completed_us += seg.out_us - seg.in_us;
+        completed_us += seg_total;
     }
 
     // concat：逐段同规格 → `-c copy` 合并
@@ -722,6 +732,43 @@ mod tests {
         assert_eq!(clamp_speed(0.1), 0.25);
         assert_eq!(clamp_speed(100.0), 8.0);
         assert_eq!(clamp_speed(2.0), 2.0);
+    }
+
+    #[test]
+    fn virtual_duration_tracks_speed() {
+        assert_eq!(virtual_duration_us(0, 1_000_000, 1.0), 1_000_000);
+        assert_eq!(virtual_duration_us(0, 1_000_000, 2.0), 500_000);
+        assert_eq!(virtual_duration_us(0, 1_000_000, 0.5), 2_000_000);
+        assert_eq!(virtual_duration_us(0, 1_000_000, 3.0), 333_333);
+        assert_eq!(virtual_duration_us(5, 5, 2.0), 1);
+    }
+
+    #[test]
+    fn progress_windows_tile_with_mixed_speeds() {
+        // 4s@2x + 3s@1x + 2s@0.5x = 2s + 3s + 4s = 9s virtual
+        let segs = [
+            (0i64, 4_000_000i64, 2.0),
+            (0, 3_000_000, 1.0),
+            (0, 2_000_000, 0.5),
+        ];
+        let total: i64 = segs
+            .iter()
+            .map(|(i, o, s)| virtual_duration_us(*i, *o, *s))
+            .sum();
+        assert_eq!(total, 9_000_000);
+        let mut completed = 0i64;
+        let mut end = 0.0f64;
+        for (i, o, s) in segs {
+            let seg_us = virtual_duration_us(i, o, s);
+            let (base, span) = progress_window(completed, seg_us, total);
+            assert!(
+                (base - end).abs() < 1e-9,
+                "window must start where the previous ended"
+            );
+            end = base + span;
+            completed += seg_us;
+        }
+        assert!((end - 95.0).abs() < 1e-9, "windows must tile to 95%");
     }
 
     #[test]

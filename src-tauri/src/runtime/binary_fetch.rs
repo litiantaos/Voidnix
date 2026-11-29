@@ -34,7 +34,9 @@ pub struct BinaryFetch<'a> {
 ///
 /// URL 回退：任一 URL 走完全流程（下载 + 校验 + 解压）即成功；失败清残文件后试下一个。
 /// 进度事件 payload = `FetchProgress { received, total }`，received 含 progress_base。
-pub async fn fetch(app: &AppHandle, spec: BinaryFetch<'_>) -> Result<(), String> {
+/// 成功返回本次实际下载的压缩字节数——多文件场景供下一段累计 progress_base
+/// （gz 已在 finalize 中删除，不能用文件大小反推）。
+pub async fn fetch(app: &AppHandle, spec: BinaryFetch<'_>) -> Result<u64, String> {
     if spec.urls.is_empty() {
         return Err("无可用的下载源".into());
     }
@@ -51,8 +53,8 @@ pub async fn fetch(app: &AppHandle, spec: BinaryFetch<'_>) -> Result<(), String>
         )
         .await
         {
-            Ok(()) => match finalize(spec.gz_path, spec.bin_path, spec.expected_sha256) {
-                Ok(()) => return Ok(()),
+            Ok(downloaded) => match finalize(spec.gz_path, spec.bin_path, spec.expected_sha256) {
+                Ok(()) => return Ok(downloaded),
                 Err(e) => {
                     last_err = e;
                     let _ = std::fs::remove_file(spec.gz_path);
@@ -72,13 +74,14 @@ pub async fn fetch(app: &AppHandle, spec: BinaryFetch<'_>) -> Result<(), String>
 }
 
 /// 流式下载单个 URL 到 gz（逐 chunk write_all + 推进度）。下载完发完成信号。
+/// 返回本次下载的压缩字节数（不含 progress_base）。
 async fn download_one(
     app: &AppHandle,
     url: &str,
     gz: &Path,
     progress_event: &str,
     progress_base: u64,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     use futures_util::StreamExt;
 
     let resp = crate::http::stream_client()
@@ -118,7 +121,7 @@ async fn download_one(
             },
         );
     }
-    Ok(())
+    Ok(received)
 }
 
 /// sha256 校验 → gunzip 解压 → rename（若需）→ chmod 0o755。
