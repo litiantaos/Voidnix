@@ -119,6 +119,30 @@ describe('BaseDialog', () => {
     expect(wrapper.emitted('confirm')).toHaveLength(1)
   })
 
+  it('confirmDisabled：确定按钮禁用，点击与 Enter 都不触发 confirm', async () => {
+    const wrapper = mountDialog({ confirmDisabled: true })
+    const confirmBtn = wrapper.findAll('button').find((b) => b.text() === '确定')!
+
+    expect(confirmBtn.attributes('disabled')).toBeDefined()
+    await confirmBtn.trigger('click')
+    await wrapper.find('[role="dialog"]').trigger('keydown', { key: 'Enter' })
+    vi.advanceTimersByTime(200)
+    expect(wrapper.emitted('confirm')).toBeUndefined()
+  })
+
+  it('confirmLoading：确定按钮 loading + disabled，键盘 Enter 同样让位', async () => {
+    const wrapper = mountDialog({ confirmLoading: true })
+    const confirmBtn = wrapper.findAll('button').find((b) => b.text() === '确定')!
+
+    expect(confirmBtn.attributes('disabled')).toBeDefined()
+    expect(confirmBtn.attributes('aria-busy')).toBe('true')
+    expect(confirmBtn.find('i.i-ri-loader-4-line').exists()).toBe(true)
+
+    await wrapper.find('[role="dialog"]').trigger('keydown', { key: 'Enter' })
+    vi.advanceTimersByTime(200)
+    expect(wrapper.emitted('confirm')).toBeUndefined()
+  })
+
   it('form + footer：INPUT 上 Enter 提交', async () => {
     const wrapper = mount(BaseDialog, {
       props: { title: '新建', variant: 'form', showFooter: true, okLabel: '创建' },

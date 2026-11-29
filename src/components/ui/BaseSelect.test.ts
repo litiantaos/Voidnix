@@ -114,3 +114,42 @@ describe('BaseSelect 下拉生命周期', () => {
     expect(findPanel()).toBeNull()
   })
 })
+
+describe('BaseSelect 禁用态', () => {
+  it('disabled：退出 Tab 序列、标记 aria-disabled，点击/键盘都不展开', async () => {
+    const wrapper = mountSelect(BaseSelect, { ...PROPS, disabled: true })
+    const trigger = wrapper.find('[role="combobox"]')
+
+    expect(trigger.attributes('tabindex')).toBe('-1')
+    expect(trigger.attributes('aria-disabled')).toBe('true')
+
+    await trigger.trigger('mousedown')
+    await trigger.trigger('keydown', { key: 'Enter' })
+    await nextTick()
+    expect(findPanel()).toBeNull()
+  })
+
+  it('默认可用：tabindex=0 且无 aria-disabled', () => {
+    const wrapper = mountSelect(BaseSelect, PROPS)
+    const trigger = wrapper.find('[role="combobox"]')
+
+    expect(trigger.attributes('tabindex')).toBe('0')
+    expect(trigger.attributes('aria-disabled')).toBeUndefined()
+  })
+
+  it('disabled 时 mousedown 不残留 suppressClickToggle，重新启用后 click 仍可展开', async () => {
+    const disabled = ref(true)
+    const Host = defineComponent({
+      setup: () => () => h(BaseSelect, { ...PROPS, disabled: disabled.value }),
+    })
+    const wrapper = mountSelect(Host)
+    await nextTick()
+
+    await wrapper.find('[role="combobox"]').trigger('mousedown')
+    disabled.value = false
+    await nextTick()
+    await wrapper.find('[role="combobox"]').trigger('click')
+
+    await vi.waitFor(() => expect(findPanel()).not.toBeNull(), { timeout: 2000 })
+  })
+})

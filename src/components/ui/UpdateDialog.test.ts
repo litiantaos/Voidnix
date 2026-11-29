@@ -90,4 +90,42 @@ describe('UpdateDialog 全流程形态', () => {
     expect(buttonByText('下载并安装')).toBeTruthy()
     expect(buttonByText('稍后')).toBeTruthy()
   })
+
+  it('下载中：主按钮禁用，避免重复下载', () => {
+    const store = useUpdateStore()
+    store.info = { currentVersion: '1.0.0', newVersion: '2.0.0', body: null }
+    store.downloading = true
+
+    mountDialog()
+
+    const button = buttonByText('下载中…')
+    expect(button).toBeTruthy()
+    expect(button!.disabled).toBe(true)
+  })
+
+  it('安装中：主按钮 loading + 禁用，重复点击不二次 install', async () => {
+    const store = useUpdateStore()
+    store.info = { currentVersion: '1.0.0', newVersion: '2.0.0', body: null }
+    store.downloaded = true
+    const installSpy = vi
+      .spyOn(store, 'install')
+      .mockImplementation(() => new Promise<void>(() => {}))
+
+    mountDialog()
+
+    const installButton = buttonByText('立即安装并重启')
+    expect(installButton).toBeTruthy()
+    installButton!.click()
+    await nextTick()
+
+    const installingButton = buttonByText('安装中…')
+    expect(installingButton).toBeTruthy()
+    expect(installingButton!.disabled).toBe(true)
+    expect(installingButton!.getAttribute('aria-busy')).toBe('true')
+    expect(installSpy).toHaveBeenCalledOnce()
+
+    installingButton!.click()
+    await nextTick()
+    expect(installSpy).toHaveBeenCalledOnce()
+  })
 })

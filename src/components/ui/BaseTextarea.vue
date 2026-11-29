@@ -1,5 +1,12 @@
 <template>
-  <div data-settings-control tabindex="0" :class="rootClass" @click="focus()" @focus="focus()">
+  <div
+    data-settings-control
+    :tabindex="disabled ? -1 : 0"
+    :aria-disabled="disabled || undefined"
+    :class="rootClass"
+    @click="focus()"
+    @focus="focus()"
+  >
     <textarea
       ref="textareaRef"
       :value="modelValue"

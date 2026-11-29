@@ -10,6 +10,7 @@
       show-footer
       :ok-label="t('finderExt.create')"
       :close-on-confirm="false"
+      :confirm-loading="submitting"
       @confirm="confirmNewFile"
       @cancel="cancelNaming"
     >
@@ -61,23 +62,23 @@ function cancelNaming() {
   naming.value = false
 }
 
-/** 防 BaseDialog 回车 + 按钮重复触发 */
-let submitting = false
+/** 防 BaseDialog 回车 + 按钮重复触发；同时驱动确认按钮 loading 视觉 */
+const submitting = ref(false)
 
 async function confirmNewFile() {
-  if (submitting) return
+  if (submitting.value) return
   const name = fileName.value.trim()
   if (!name) {
     appStore.showStatus(t('finderExt.emptyFileName'), { kind: 'error' })
     return
   }
-  submitting = true
+  submitting.value = true
   try {
     const ok = await runAction('new_file', name)
     // closeOnConfirm=false：失败 toast 时弹窗保持；成功再卸窗（Rust 已 hide）
     if (ok) naming.value = false
   } finally {
-    submitting = false
+    submitting.value = false
   }
 }
 

@@ -626,18 +626,42 @@ body {
   color: var(--color-text-muted);
 }
 
-/* 禁用态：仅内容（文字+图标）降透明，容器边框/背景不动。
- * currentColor 取元素计算后的 color，按 variant 自适应（primary 白字 / ghost 主色字 / default 灰字）。
- * cursor-not-allowed 留在 uno ui-disabled shortcut（纯原子工具类）。 */
+/* 常规变体禁用态：仅内容（文字+图标）降透明，容器边框/背景不动。
+ * currentColor 取元素计算后的 color，按 variant 自适应（ghost 主色字 / default 灰字；primary 见下方例外）。
+ * cursor-not-allowed 留在 uno ui-disabled shortcut（纯原子工具类）。
+ * 例外：danger 与输入控件的内容自带 color/!important，根节点 color 覆盖不到——
+ * danger 用下方专用规则补；输入壳的内层控件与 BaseSelect 默认触发器改用 opacity
+ * （作用于内容本体，避免与根的 color 二次叠乘）。主钮 primary 另有专用规则改变面色。 */
 .ui-disabled {
   color: color-mix(in srgb, currentColor 45%, transparent);
 }
 
-/* 主钮禁用/加载的内容降透明：ui-disabled 在此不可用——primary 的 color 带 !important 压制，
- * 且 currentColor 出现在 color 属性内时取继承值（非 variant 白字），直接补 !important 会把
- * 白字混成画布色。显式以白字混合（注释宣称的「按 variant 自适应」由此真正成立） */
-.ui-btn-primary.ui-disabled {
-  color: color-mix(in srgb, #fff 45%, transparent) !important;
+/* 输入壳（BaseInput / BaseTextarea）的内层控件自带 text-primary；
+ * 根节点 color 不会覆盖子元素，故直接对内容本体降透明（容器边/底不动）。 */
+.ui-disabled .input-base {
+  opacity: 0.45;
+}
+
+/* BaseSelect 默认触发器与箭头自带 text-primary / text-muted；
+ * 自定义触发器不在此列（其无显式颜色，继承根节点 ui-disabled 的 45% 内容色）。 */
+.custom-select.ui-disabled .select-label,
+.custom-select.ui-disabled .select-arrow {
+  opacity: 0.45;
+}
+
+/* size=inline 的 !text-muted 带 !important，会盖掉 ui-disabled；
+ * 显式降级；primary/danger 的 variant 规则在本段之后，按需覆盖。 */
+.ui-btn-inline.ui-disabled {
+  color: color-mix(in srgb, var(--color-text-muted) 45%, transparent) !important;
+}
+
+/* 主钮禁用与加载同面：60% accent 透明底 + 88% 白字。
+ * 禁用不再保留实心 accent 底（缺少禁用感），也不再单独把白字降到 45%（白字混蓝会发灰）；
+ * loading 仅由组件追加 spinner / aria-busy，不再单独改面色。 */
+.ui-btn-primary.ui-disabled,
+.ui-btn-primary.ui-loading {
+  background: color-mix(in srgb, var(--color-accent) 60%, transparent) !important;
+  color: color-mix(in srgb, #fff 88%, transparent) !important;
 }
 
 /*
@@ -662,12 +686,6 @@ body {
 
 .ui-btn-primary:active:not(:disabled):not(.ui-disabled) {
   background: var(--accent-press-active) !important;
-}
-
-/* 加载态面色降级：主钮 busy 时 accent 实底降透明（内容透明度已由 ui-disabled 承担），
- * 与「不可用」的纯 disabled（面色不动）区分——降级传达「进行中、暂不可交互」 */
-.ui-btn-primary.ui-loading {
-  background: color-mix(in srgb, var(--color-accent) 60%, transparent) !important;
 }
 
 .ui-btn-primary i {
@@ -698,6 +716,12 @@ body {
   color: var(--color-danger) !important;
   background: var(--danger-fill) !important;
   border-color: color-mix(in srgb, var(--color-danger) 22%, transparent) !important;
+}
+
+/* danger 同 primary：variant 的 color 带 !important，根 ui-disabled 的 color 被压制，
+ * 需显式把红字混到 45%——否则原生 disabled 只剩 cursor 变化，看起来仍可点。 */
+.ui-btn-danger.ui-disabled {
+  color: color-mix(in srgb, var(--color-danger) 45%, transparent) !important;
 }
 
 .ui-btn-danger:hover:not(:disabled):not(.ui-disabled) {

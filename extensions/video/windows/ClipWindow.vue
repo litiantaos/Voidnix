@@ -184,7 +184,7 @@
             icon="i-ri-export-line"
             :disabled="exportDisabled"
             :title="t('video.clip.export')"
-            @click="onExport"
+            @click="requestExport"
           >
             {{ t('video.clip.export') }}
           </BaseButton>
@@ -1037,6 +1037,13 @@ const {
   cancelOnUnmount,
 } = useClipExport(segments, clips)
 
+/** 导出唯一入口：按钮与 Cmd+Enter 共用，先过 exportDisabled（phase / 空段）再执行；
+ *  防止快捷键绕过按钮 disabled（onExport 自身只防 exporting / 空段）。 */
+function requestExport() {
+  if (exportDisabled.value) return
+  void onExport()
+}
+
 // ---------------------------------------------------------------------------
 // 窗口 / 键盘
 // ---------------------------------------------------------------------------
@@ -1051,7 +1058,7 @@ function onKeyDown(event: KeyboardEvent) {
   }
   if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
     event.preventDefault()
-    void onExport()
+    requestExport()
     return
   }
   // 去停顿审阅态：Enter 应用 / Esc 取消（优先于常规键位）

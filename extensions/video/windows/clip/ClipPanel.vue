@@ -418,7 +418,7 @@ function onCardPointerDown(event: PointerEvent, index: number) {
   font-size: 10px;
 }
 
-.seg-card:hover {
+.seg-card:hover:not(:disabled) {
   background: var(--color-fill-5);
 }
 
@@ -436,7 +436,10 @@ function onCardPointerDown(event: PointerEvent, index: number) {
   opacity: 0.55;
 }
 
-.seg-card:disabled {
+/* 素材行：该源段已全删 → 原生 disabled；整行降透明 + 默认光标，
+ * 与 BaseButton 禁用态同语义（hover 反馈由上方 :not(:disabled) 抑制）。 */
+.source-row:disabled {
+  opacity: 0.5;
   cursor: default;
 }
 

@@ -5,6 +5,8 @@
     :cancel-label="cancelLabel"
     :show-cancel="showCancel"
     :close-on-confirm="closesOnConfirm"
+    :confirm-disabled="updateStore.downloading || installing"
+    :confirm-loading="installing"
     size="sm"
     @confirm="onConfirm"
     @cancel="emit('close')"

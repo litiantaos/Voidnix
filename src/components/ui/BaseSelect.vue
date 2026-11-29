@@ -8,9 +8,10 @@
       'ui-ctrl soft-chip custom-select inline-flex w-fit max-w-full flex-none items-center relative',
       disabled ? 'ui-disabled' : '',
     ]"
-    tabindex="0"
+    :tabindex="disabled ? -1 : 0"
     role="combobox"
     :aria-expanded="isOpen"
+    :aria-disabled="disabled || undefined"
     aria-haspopup="listbox"
     @keydown="onKeyDown"
     @focusout="onFocusOut"
@@ -20,11 +21,14 @@
     <!-- 触发器插槽：任意内容（纯图标/图标+值/自定义 chip）；下拉箭头是否包含由
          消费者决定（默认触发器自带，自定义触发器不重复渲染） -->
     <slot name="trigger">
-      <span :class="selectedLabel ? 'text-primary' : 'text-muted'" class="min-w-0 truncate">
+      <span
+        :class="selectedLabel ? 'text-primary' : 'text-muted'"
+        class="select-label min-w-0 truncate"
+      >
         {{ selectedLabel || placeholder }}
       </span>
       <i
-        class="i-ri-arrow-down-s-line"
+        class="select-arrow i-ri-arrow-down-s-line"
         text="sm muted"
         ml="2"
         flex="none"
@@ -216,6 +220,9 @@ const toggleOpen = () => {
 let suppressClickToggle = false
 
 function onMousedownToggle() {
+  // disabled 不置 suppressClickToggle：否则 mousedown 后未产生 click（指针移出 /
+  // 程序化点击）会留下残 flag，组件重新启用后首次 click 被静默吞掉。
+  if (props.disabled) return
   toggleOpen()
   suppressClickToggle = true
 }
@@ -229,6 +236,7 @@ function onClickToggle() {
 }
 
 const focus = () => {
+  if (props.disabled) return
   selectRef.value?.focus()
 }
 

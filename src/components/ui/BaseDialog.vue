@@ -75,7 +75,13 @@
                   <BaseButton v-if="showCancel" :active="focusIndex === 0" @click="close('cancel')">
                     {{ cancelLabel || t('common.cancel') }}
                   </BaseButton>
-                  <BaseButton variant="primary" :active="focusIndex === 1" @click="requestConfirm">
+                  <BaseButton
+                    variant="primary"
+                    :active="focusIndex === 1"
+                    :disabled="confirmDisabled"
+                    :loading="confirmLoading"
+                    @click="requestConfirm"
+                  >
                     {{ okLabel || t('common.confirm') }}
                   </BaseButton>
                 </div>
@@ -123,6 +129,10 @@ interface Props {
   showFooter?: boolean | null
   /** 确定时是否先关窗再 emit confirm（默认 true） */
   closeOnConfirm?: boolean
+  /** 确认按钮禁用（键盘 Enter / 按钮点击共用同一守卫，不只是视觉） */
+  confirmDisabled?: boolean
+  /** 确认按钮加载态：禁用 + spinner，供异步提交期防重入 */
+  confirmLoading?: boolean
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -131,6 +141,8 @@ const props = withDefaults(defineProps<Props>(), {
   showCancel: true,
   showFooter: null,
   closeOnConfirm: true,
+  confirmDisabled: false,
+  confirmLoading: false,
 })
 
 const renderedMarkdown = computed(() => (props.markdown ? renderMarkdown(props.message) : ''))
@@ -158,6 +170,8 @@ let closeTimer: ReturnType<typeof setTimeout> | null = null
 
 /** 确定：默认关窗后 emit；closeOnConfirm=false 时仅 emit，父级自行卸窗 */
 function requestConfirm() {
+  // 键盘 Enter 直接走这里，不经过按钮原生 disabled；禁用/加载态须在同一入口收口
+  if (props.confirmDisabled || props.confirmLoading) return
   if (props.closeOnConfirm === false) {
     if (closing) return
     emit('confirm')
