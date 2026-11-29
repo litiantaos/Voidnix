@@ -36,6 +36,7 @@
         :key="t.icon"
         variant="ghost"
         :active="activeTool === t.id"
+        :aria-pressed="activeTool === t.id"
         :title="t.label"
         :icon="t.icon"
         @click="$emit('tool', t.id)"
@@ -43,77 +44,77 @@
 
       <div m="x-0.5" class="fill-active" shrink="0" h="5" w="px" />
 
-      <!-- 文字样式切换（仅 text 工具时显示，在颜色选择器之前）：纯文本 / 底色模式 -->
-      <div v-if="activeTool === 'text'" flex gap="1.5">
-        <BaseButton
-          variant="ghost"
-          :active="!textBg"
-          :title="t('screenshot.textPlain')"
-          icon="i-ri-input-method-line"
-          @click="emit('text-bg', false)"
-        />
-        <BaseButton
-          variant="ghost"
-          :active="textBg"
-          :title="t('screenshot.textBg')"
-          icon="i-ri-input-method-fill"
-          @click="emit('text-bg', true)"
-        />
-      </div>
+      <!-- 文字样式切换（仅 text 工具时显示，在颜色选择器之前）：单按钮切纯文本 / 底色 -->
+      <BaseButton
+        v-if="activeTool === 'text'"
+        variant="ghost"
+        class="flex-center !px-1.5 !gap-0.5"
+        :title="t(textBg ? 'screenshot.textBg' : 'screenshot.textPlain')"
+        :aria-label="t(textBg ? 'screenshot.textBg' : 'screenshot.textPlain')"
+        @click="toggleTextBg"
+      >
+        <i :class="textBg ? 'i-ri-input-method-fill' : 'i-ri-input-method-line'" class="text-sm" />
+        <i class="i-ri-arrow-down-s-line text-[8px] text-muted" aria-hidden="true" />
+      </BaseButton>
 
-      <!-- 颜色选择器（模糊工具时不显示） -->
-      <div v-if="activeTool !== 'blur'" ref="colorTriggerEl" flex h="7" items="center" relative>
-        <button
-          border="2"
-          rounded="full"
-          shrink="0"
-          h="4"
-          w="4"
-          shadow="sm"
-          transition="transform"
-          class="active:scale-95"
-          :style="{
-            background: color,
-            borderColor: color === '#ffffff' ? 'var(--color-border)' : 'white',
-          }"
+      <!-- 颜色选择器（模糊工具时不显示）：触发器与色板内色块统一为 ghost 按钮，
+           色点作为按钮内容，hover / 选中 / 展开都复用控件自身的 active 面 -->
+      <div v-if="activeTool !== 'blur'" ref="colorTriggerEl" relative>
+        <BaseButton
+          variant="ghost"
+          :active="showColors"
+          :aria-expanded="showColors"
+          :aria-label="t('screenshot.color')"
+          class="flex-center !px-0 !w-7"
           :title="t('screenshot.color')"
           @click="toggleColors"
-        />
+        >
+          <span
+            border="2"
+            rounded="full"
+            shrink="0"
+            h="4"
+            w="4"
+            shadow="sm"
+            :style="swatchStyle(color)"
+          />
+        </BaseButton>
 
         <Transition name="palette-popup">
           <div
             ref="colorPanelEl"
             v-if="showColors"
             p="1"
+            flex
+            gap="1.5"
+            items="center"
             z="100"
-            class="acrylic-bar"
+            class="palette-surface acrylic-bar"
             :style="colorPopupStyle"
             @mousedown.stop
             @click.stop
           >
-            <div flex h="7" gap="2" items="center">
-              <button
-                v-for="c in colors"
-                :key="c"
+            <BaseButton
+              v-for="c in colors"
+              :key="c"
+              variant="ghost"
+              :active="c === color"
+              :aria-pressed="c === color"
+              :aria-label="c"
+              class="flex-center !px-0 !w-7"
+              :title="c"
+              @click="selectColor(c)"
+            >
+              <span
                 border="2"
                 rounded="full"
                 shrink="0"
                 h="4"
                 w="4"
                 shadow="sm"
-                transition="transform"
-                class="active:scale-95"
-                :class="{
-                  'ring-2 ring-accent ring-offset-1': c === color,
-                }"
-                :style="{
-                  background: c,
-                  borderColor: c === '#ffffff' ? 'var(--color-border)' : 'white',
-                }"
-                :title="c"
-                @click="selectColor(c)"
+                :style="swatchStyle(c)"
               />
-            </div>
+            </BaseButton>
           </div>
         </Transition>
       </div>
@@ -138,23 +139,23 @@
         @update:model-value="$emit('line-width', $event)"
       />
 
-      <!-- 模糊模式切换（仅 blur 工具时显示） -->
-      <div v-if="activeTool === 'blur'" flex gap="1.5">
-        <BaseButton
-          variant="ghost"
-          :active="blurMode === 'selection'"
-          :title="t('screenshot.blurSelection')"
-          icon="i-ri-checkbox-blank-line"
-          @click="emit('blur-mode', 'selection')"
+      <!-- 模糊模式切换（仅 blur 工具时显示）：单按钮切整个选区 / 选区内文本 -->
+      <BaseButton
+        v-if="activeTool === 'blur'"
+        variant="ghost"
+        class="flex-center !px-1.5 !gap-0.5"
+        :title="t(blurMode === 'selection' ? 'screenshot.blurSelection' : 'screenshot.blurText')"
+        :aria-label="
+          t(blurMode === 'selection' ? 'screenshot.blurSelection' : 'screenshot.blurText')
+        "
+        @click="toggleBlurMode"
+      >
+        <i
+          :class="blurMode === 'selection' ? 'i-ri-checkbox-blank-line' : 'i-ri-t-box-line'"
+          class="text-sm"
         />
-        <BaseButton
-          variant="ghost"
-          :active="blurMode === 'text'"
-          :title="t('screenshot.blurText')"
-          icon="i-ri-t-box-line"
-          @click="emit('blur-mode', 'text')"
-        />
-      </div>
+        <i class="i-ri-arrow-down-s-line text-[8px] text-muted" aria-hidden="true" />
+      </BaseButton>
 
       <!-- 模糊度（仅 blur 工具时显示） -->
       <BaseSlider
@@ -184,6 +185,8 @@
       <div ref="recordTriggerEl" relative>
         <BaseButton
           variant="ghost"
+          :active="recordMenu"
+          :aria-expanded="recordMenu"
           :title="t('screenshot.record')"
           icon="i-ri-record-circle-line"
           :loading="recordLoading"
@@ -205,6 +208,7 @@
             <BaseButton
               variant="ghost"
               :active="prefs.systemAudio"
+              :aria-pressed="prefs.systemAudio"
               :title="t('screenshot.recordSystemAudio')"
               :icon="prefs.systemAudio ? 'i-ri-volume-up-line' : 'i-ri-volume-mute-line'"
               @click="toggleRecordPref('systemAudio')"
@@ -212,21 +216,25 @@
             <BaseButton
               variant="ghost"
               :active="prefs.microphone"
+              :aria-pressed="prefs.microphone"
               :title="t('screenshot.recordMicrophone')"
               :icon="prefs.microphone ? 'i-ri-mic-line' : 'i-ri-mic-off-line'"
               @click="toggleRecordPref('microphone')"
             />
             <BaseButton
               variant="ghost"
-              class="font-mono !px-2"
+              class="font-mono flex-center tabular-nums !px-1.5 !gap-0.5"
               :title="t('screenshot.recordFps')"
+              :aria-label="`${t('screenshot.recordFps')} ${prefs.fps} fps`"
               @click="cycleRecordFps"
             >
-              {{ prefs.fps }} fps
+              <span class="text-sm">{{ prefs.fps }}</span>
+              <i class="i-ri-arrow-down-s-line text-[8px] text-muted" aria-hidden="true" />
             </BaseButton>
             <BaseButton
               variant="ghost"
               :active="prefs.openClip"
+              :aria-pressed="prefs.openClip"
               :title="t('screenshot.openClipAfterRecord')"
               icon="i-ri-film-line"
               @click="toggleRecordPref('openClip')"
@@ -425,6 +433,14 @@ function toggleRecordPref(key: RecordToggleKey) {
   emit('record-prefs', { ...prefs })
 }
 
+function toggleTextBg() {
+  emit('text-bg', !props.textBg)
+}
+
+function toggleBlurMode() {
+  emit('blur-mode', props.blurMode === 'selection' ? 'text' : 'selection')
+}
+
 function setRecordFps(fps: number) {
   prefs.fps = fps
   emit('record-prefs', { ...prefs })
@@ -442,6 +458,14 @@ function startRecording() {
 function selectColor(c: string) {
   emit('color', c)
   showColors.value = false
+}
+
+/** 色点样式：白色色点用弱边框区分面板底色，其余用白边衬色 */
+function swatchStyle(c: string) {
+  return {
+    background: c,
+    borderColor: c === '#ffffff' ? 'var(--color-border)' : 'white',
+  }
 }
 
 // 统一尾部按钮：根据 mode 分发到对应事件
@@ -548,14 +572,6 @@ watch(
       if (showColors.value) positionColorPopup()
       if (recordMenu.value) positionRecordPopup()
     }),
-)
-
-// 帧率文案宽度变化时重算弹出面板位置（右对齐依赖面板实测宽度）
-watch(
-  () => prefs.fps,
-  () => {
-    if (recordMenu.value) void nextTick(positionRecordPopup)
-  },
 )
 
 const style = computed<CSSProperties>(() => {

@@ -11,7 +11,7 @@
 - 文字编辑中全局快捷键整体让位（`textInput.visible` 早退）：编辑框 keydown 冒泡到根节点，不拦下时输入 `f` 会触发 F 全屏（选区被改写整屏 + rootEl 抢焦，编辑中断），Cmd+Z/Backspace 会误删标注；Esc/Cmd+Enter 由编辑框自身消费并 `stopPropagation`（否则 `cancelText`/`commitText` 同步改写 visible 后，根节点会二次当成取消截屏 / 复制）
 - 文字框宽度自适应：初始 40（`TEXT_MIN_WIDTH`）、下限 16（`TEXT_AUTO_MIN_WIDTH`），measureText 实测最大行宽、直读 textarea 值使拼音组词期间实时跟随；宽度变化联动高度重算，拖手柄改宽时换行与编辑框实时贴合，编辑器挂载帧即校正高度（多行不闪单行），字号变化后宽度按实时内容重自适应并同步编辑输入框（提交用输入框宽度，不同步会造成进/出编辑态底色宽度跳变）；拖手柄手动调宽后自适应让位（重开编辑复位）；文字原点建框/拖动时取整（小数坐标下 DOM 与 canvas 栅格取整不同，会产生提交偏移）
 - 编辑态↔提交态零位移：提交文字由 DOM 呈现层渲染（`pre-wrap` div，与编辑态 textarea 同渲染管线）；仅导出（复制/保存/钉图/OCR）时经 canvasText begin/end 临时烧录进标注 canvas（`alphabetic` 基线 + CSS 行盒 max 公式 + 实测基线补偿 `Shape.baselineAdjust`）。烧录前先 `commitText()` 固化编辑中的文本（未点外部确认也能进导出图：shape 写入完整 text/换行/基线补偿后撤除 textarea，四条导出路径统一在 `beginCanvasText` 覆盖）
-- 工具条 / 色板：`acrylic-bar`（与主搜索框同款，soft-surface 材质 + `--shadow-bar`）；贴图悬停条：`mica-bar`
+- 工具条 / 色板：`acrylic-bar`（与主搜索框同款，soft-surface 材质 + `--shadow-bar`）；工具、颜色触发器与色板色块统一为 ghost 按钮（色点是按钮内容，选中色 / 展开中的触发器走 `ui-active` 面）；文字样式 / 模糊模式 / 录屏帧率统一为 28px 高 ghost 单按钮切换（宽度自适应；当前图标 / 值 + 右侧线性小箭头）；贴图悬停条：`mica-bar`
 - 放大镜底图：capture 成功后与 enter **并行** ImageIO 编码 `picker.jpg`（任务独立 Retain CGImage；原子 rename）；前端 `loadPickerImage` 轮询就绪（主屏 Retina 编码更慢，禁止单次读空即放弃）
 - 选区阶段（`phase === 'select'`，尚无工具栏）底部居中轻量快捷键提示：`Esc` 取消 / `F` 全屏 / `C` 复制色值；有上次选区时追加 `R` 恢复（`mica-panel` + kbd 样式，与 `onKeyDown` 对齐）
 - 取色复制（`C`）是终点动作：写入剪贴板成功后立即退出截屏（`doCancel`，交还原前台焦点），同时 toast「已复制 #RRGGBB」。toast 窗口层级为 `NSStatusWindowLevel + 2`（27，高于截图浮层 25），关窗淡出期间反馈即已可见；截图窗口是独立入口（无页内 toast）。写入失败时保留浮层不动、不报成功（用户可继续取色）
@@ -77,9 +77,10 @@
 - 入口：`Alt+S` 截屏 overlay → 拉选区（或 `F` 全屏 / `R` 恢复）→ 标注工具栏「录屏」
   按钮（与 OCR / 滚动截屏 / 钉图同组）。**无独立录屏快捷键**。录制的是实时选区画面，
   标注工具画的形状不入镜（overlay 被 SCK 排除，工具栏只是入口）。
-- 点「录屏」展开与主工具栏同款的**单行子面板**（同一 `palette-surface` 材质）：
-  系统声音 / 麦克风图标开关（按状态换 mute/mic-off 图标 + active 高亮）、帧率按钮
-  （显示 `30 fps` / `60 fps`，点击循环）、打开剪辑开关 + 图标主按钮（title 开始录屏）。改动即时经
+- 点「录屏」展开与主工具栏同款的**单行子面板**（同一 `palette-surface` 材质），
+  「录屏」触发按钮在子面板展开期间保持 active（与颜色子面板一致）：
+  系统声音 / 麦克风图标开关（按状态换 mute/mic-off 图标 + active 高亮）、
+  帧率 30 / 60 单按钮切换（28px 高 ghost 按钮、宽度自适应，值 + 右侧线性小箭头，点击循环；配置为其它合法值时直接显示当前值，点击归一到 30/60）、打开剪辑开关 + 图标主按钮（title 开始录屏）。改动即时经
   `screenshot-record-prefs` 事件交给 main 窗口写 config 持久化（子窗口无 store
   权限）；overlay 初始值由 Rust 注入 `ScreenshotData.record_prefs`（main 窗口
   config watch 同步的当前值）。
