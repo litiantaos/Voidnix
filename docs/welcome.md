@@ -4,7 +4,7 @@
 
 ## 交互与状态机
 
-单界面交互排版——键位图常驻，展开权限时图纸经投影因子连续转变为纯俯视平面图，下方滑入权限面板。`expanded` 目标态 + `expandF` 投影因子：Enter / → 展开、展开态 Enter 完结、Esc 随时完结、← 收起。导航纯键盘：Enter / → 下一步（展开权限）、← 上一步（收起回图纸）；Enter 焦点在授权按钮上时让位给按钮自身激活、不完结引导；全局模态弹窗（confirm 等）打开时整体让位（`isModalDialogOpen` 守卫——方向键冒泡会驱动图纸动画，Enter / Esc 另由 BaseDialog stopPropagation 挡住），不误触。列表项级交互非键位信息（右键是鼠标、⌘↩ 是组合），不进键帽板阵也不落文字。
+单界面交互排版——键位图常驻，展开权限时图纸经投影因子连续转变为纯俯视平面图，下方滑入权限面板。`expanded` 目标态 + `expandF` 投影因子：Enter / → 展开、展开态 Enter 完结、Esc 随时完结、← 收起。导航纯键盘：Enter / → 下一步（展开权限）、← 上一步（收起回图纸；图纸态首屏无上一步，← 空操作）；Enter 焦点在授权按钮上时让位给按钮自身激活、不完结引导；全局模态弹窗（confirm 等）打开时整体让位（`isModalDialogOpen` 守卫——方向键冒泡会驱动图纸动画，Enter / Esc 另由 BaseDialog stopPropagation 挡住），不误触。列表项级交互非键位信息（右键是鼠标、⌘↩ 是组合），不进键帽板阵也不落文字。
 
 ## 投影插值
 
@@ -76,7 +76,7 @@ b 按等边条件取值、a 加大——横边（u 边）65.8 / 纵边（v 边�
 - 图纸撑满整窗（viewBox 720×480 随窗口等比缩放）
 - 左下角应用名图签（mono 主文本色，入场序列末位）+ 品牌口号小字（`welcome.tagline`，名字下方，同宽约束仅 zh——en 词形长自然宽防挤字距；图签不随整图旋转保持水平，底缘沉旋转后板阵最低点下方）
 - 底排 N 右侧隔一格「/」语法键（col 6，fn tone，键帽 `/`，框架查询语法非扩展快捷键不读注册表），引出线双行右对齐词块（行距 13）「输入 / 浏览全部工具」/「直接输入即可搜索」（/ 工具列表、// 网页搜索，动词与快捷键的名词标注区分；顶部锚定、斜段上行后短水平段右拉，双行控宽不横跨半幅图纸——en 首行短语收短（Type / to browse all tools），防左伸压 N 线水平段）
-- 底部操作提示（HTML 层 `.w-footer` 右下角常驻，与左下角图签 L 形配重，同一元素同一位置，mono muted）内容随状态切换——图纸态 `welcome.navHint`「Enter / → 下一步 · ← 上一步」/ 展开态 `welcome.navDone`「← 上一步 · Enter 开始使用」，切换经 keyed Transition 错峰交叉淡化（旧句 100ms 快出、新句 300ms 慢浮——浮现过程可感知且全程无空白低可见段不闪；零位移纯 opacity，离场元素 absolute 脱流铺同一位置——流内恒一元素，右对齐与高度恒定不跳，duration token）
+- 底部操作提示（HTML 层 `.w-footer` 右下角常驻，与左下角图签 L 形配重，同一元素同一位置，mono muted）内容随状态切换——图纸态 `welcome.navHint`「Enter / → 下一步」（首屏无上一步，← 空操作）/ 展开态 `welcome.navDone`「← 上一步 · Enter 开始使用」，切换经 keyed Transition 错峰交叉淡化（旧句 100ms 快出、新句 300ms 慢浮——浮现过程可感知且全程无空白低可见段不闪；零位移纯 opacity，离场元素 absolute 脱流铺同一位置——流内恒一元素，右对齐与高度恒定不跳，duration token）
 
 ### 入场动画
 
@@ -89,5 +89,5 @@ stagger：逐板弹簧沉降 → 标注淡入 → 图签，fill-mode backwards�
 - 三列权限卡（列间细分隔线：权限名 + 功能说明 + 授权按钮/已授权态）——功能说明恒单行（列宽约 188px，en 文案钳宽选短语），防换行撑高面板压俯视图纸
 - 权限显示名 = 设备控制（Accessibility）/ 完全访问（Full Disk Access）/ 录屏（Screen Recording）
 - 顺序 = 设备控制 → 划词翻译（AX 选中文本）· 访达隐藏文件切换、完全访问 → 文件搜索 · 截图保存、录屏 → 截屏标注 · 录屏 · 窗口管理（CGWindowList 共用封装）——设备控制即开即生效置首，完全访问与录屏授权后均须重启置末，按序授权完最后一项正好统一重启不割裂
-- 未授权项为授权按钮（BaseButton，文案统一「授权」（`welcome.permGrant`，不分手动/API 档）发起授权会话直达系统设置（公证版设备控制 / 录屏先经 API 请求弹窗——`request_accessibility_permission` / `request_screen_recording_permission`，录屏已允许则到此为止，其余再进会话——权限唯一授权入口，设置页「新手引导」即重看本面板）；已授权转静默完成态（勾 + 已授权，success 语义绿）
+- 未授权项为授权按钮（BaseButton，文案统一「授权」（`welcome.permGrant`，不分手动/API 档）发起授权会话直达系统设置（公证版设备控制 / 录屏先经 API 请求弹窗——`request_accessibility_permission` / `request_screen_recording_permission`，录屏已允许则到此为止，其余再进会话——权限唯一授权入口，设置页「初始引导」即重看本面板）；已授权转静默完成态（勾 + 已授权，success 语义绿）
 - 状态读 `useSystemStore`（获焦自动刷新，从系统设置授权返回即更新）

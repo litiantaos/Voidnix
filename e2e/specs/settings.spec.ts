@@ -23,9 +23,9 @@ test.describe('系统侵入面清理入口', () => {
     await expect(page.getByText('清掉终端配置里的 Voidnix 片段与旧密钥')).toBeVisible()
   })
 
-  test('设置页「新手引导」回主界面（onboarded 置回）', async ({ page }) => {
+  test('设置页「初始引导」回主界面（onboarded 置回）', async ({ page }) => {
     await openExtension(page, '/settings')
-    await expect(page.getByText('新手引导')).toBeVisible({ timeout: 5000 })
+    await expect(page.getByText('初始引导')).toBeVisible({ timeout: 5000 })
     // 隐私权限组已移除，权限入口收敛到引导面板
     await expect(page.getByText('隐私权限')).toHaveCount(0)
     await expect(page.getByText('设备控制')).toHaveCount(0)
@@ -36,7 +36,7 @@ test.describe('系统侵入面清理入口', () => {
     const total = await rows.count()
     let targetIndex = -1
     for (let i = 0; i < total; i++) {
-      if ((await rows.nth(i).textContent())?.includes('新手引导')) {
+      if ((await rows.nth(i).textContent())?.includes('初始引导')) {
         targetIndex = i
         break
       }

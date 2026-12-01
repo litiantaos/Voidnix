@@ -87,8 +87,8 @@ describe('WelcomeView 首启引导视图', () => {
     expect(text).toContain('访达工具')
     expect(text).toContain('剪贴板')
     expect(text).toContain('记事本')
-    // 图纸态底部单句按键提示（右下角）：Enter / → 下一步 · ← 上一步；无 ↩ 键帽
-    expect(wrapper.find('.w-footer .w-note').text()).toBe('Enter / → 下一步 · ← 上一步')
+    // 图纸态底部单句按键提示（右下角）：Enter / → 下一步（首屏无上一步）；无 ↩ 键帽
+    expect(wrapper.find('.w-footer .w-note').text()).toBe('Enter / → 下一步')
     // 图纸初始等比缩放 1（展开态随 expandF 插值到 0.8；缩放层不含图签）
     expect(wrapper.find('g.w-zoom').attributes('transform')).toMatch(/scale\(1\.0000\)/)
     const caps = wrapper.findAll('text.w-cap').map((c) => c.text())
@@ -134,7 +134,7 @@ describe('WelcomeView 首启引导视图', () => {
     expect(wrapper.text()).toContain('Type / to browse all tools')
     expect(wrapper.text()).toContain('Just type to search')
     // 底部按键提示同语言切换（图纸态右下角单句）
-    expect(wrapper.find('.w-footer .w-note').text()).toBe('Enter / → next · ← back')
+    expect(wrapper.find('.w-footer .w-note').text()).toBe('Enter / → next')
   })
 
   it('en 长词形：水平段按词宽撑开（词尾不越肘点）、右拉段尾钳图纸右缘；zh 手调段长不回归', () => {
@@ -491,7 +491,7 @@ describe('WelcomeView 首启引导视图', () => {
     expect(wrapper.find('svg.w-iso').exists()).toBe(true)
     expect(wrapper.emitted('done')).toBeUndefined()
     // 收起后底部提示切回下一步引导
-    expect(wrapper.find('.w-footer .w-note').text()).toBe('Enter / → 下一步 · ← 上一步')
+    expect(wrapper.find('.w-footer .w-note').text()).toBe('Enter / → 下一步')
   })
 
   it('模态弹窗让位：弹窗打开期间方向键不驱动图纸、Enter 不完结；弹窗关闭后恢复', async () => {

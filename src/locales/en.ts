@@ -65,7 +65,7 @@ export const enMessages: Msgs = {
   'welcome.permUseScreenRecording': { en: 'Screenshot, recording & window tools' },
   'welcome.permUseAccessibility': { en: 'Translate · hidden files' },
   'welcome.permUseFullDisk': { en: 'Search · save screenshots' },
-  'welcome.navHint': { en: 'Enter / → next · ← back' },
+  'welcome.navHint': { en: 'Enter / → next' },
   'welcome.navDone': { en: '← Back · Enter to start' },
 
   // ─── shortcut conflict（注册失败改键引导）─────

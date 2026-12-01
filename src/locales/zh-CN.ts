@@ -66,7 +66,7 @@ export const zhCNMessages: Msgs = {
   'welcome.permUseScreenRecording': { 'zh-CN': '截屏标注 · 录屏 · 窗口管理' },
   'welcome.permUseAccessibility': { 'zh-CN': '划词翻译 · 访达隐藏文件切换' },
   'welcome.permUseFullDisk': { 'zh-CN': '文件搜索 · 截图保存' },
-  'welcome.navHint': { 'zh-CN': 'Enter / → 下一步 · ← 上一步' },
+  'welcome.navHint': { 'zh-CN': 'Enter / → 下一步' },
   'welcome.navDone': { 'zh-CN': '← 上一步 · Enter 开始使用' },
 
   // ─── shortcut conflict（注册失败改键引导）─────
@@ -95,7 +95,7 @@ export const zhCNMessages: Msgs = {
   'settings.language.en': { 'zh-CN': 'English' },
   'settings.shortcut': { 'zh-CN': '快捷键' },
   'settings.shortcutConflictHint': { 'zh-CN': '注册失败，可能已被其他应用占用' },
-  'settings.showWelcome': { 'zh-CN': '新手引导' },
+  'settings.showWelcome': { 'zh-CN': '初始引导' },
   'settings.autostart': { 'zh-CN': '开机自启' },
   'settings.menubarIcon': { 'zh-CN': '菜单栏图标' },
   'settings.checkUpdate': { 'zh-CN': '检查更新' },
