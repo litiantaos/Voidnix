@@ -100,7 +100,7 @@
     <!-- 底栏渐隐：内容滚入输入岛下方时自下而上软透 -->
     <div class="chrome-fade-bottom" aria-hidden="true" />
 
-    <div class="agent-footer" ref="footerRef">
+    <div class="agent-footer" ref="footerRef" @paste="onPaste">
       <!-- 滚底：非贴底即显；中止：仅输出中。
            零宽中心锚点；两钮 absolute + translate 定位（solo 居中 / pair 分居中线两侧） -->
       <Transition
@@ -147,6 +147,19 @@
         </div>
       </Transition>
 
+      <!-- 斜杠命令菜单：输入 `/` 前缀时浮在输入岛上方；行高对齐顶栏操作 -->
+      <Transition name="ui-popup">
+        <AgentSlashMenu
+          v-if="slashOpen"
+          class="agent-slash-panel"
+          :class="{ 'is-lifted': showFloatActions }"
+          :commands="slashCommands"
+          :active-index="slashIndex"
+          @select="executeSlash"
+          @hover="setSlashIndex"
+        />
+      </Transition>
+
       <BaseTextarea
         ref="textareaRef"
         v-model="inputText"
@@ -155,6 +168,10 @@
         :rows="1"
         :max-height="120"
         @submit="handleSubmit"
+        @keydown="onInputKeydown"
+        @click="onInputClick"
+        @focus="revealSlash"
+        @blur="dismissSlash"
       />
     </div>
   </div>
@@ -172,7 +189,12 @@ import {
   watch,
 } from 'vue'
 import { open } from '@tauri-apps/plugin-shell'
+import { invoke } from '@tauri-apps/api/core'
 import { isAgentProviderReady } from './config'
+import { CMD } from '@/commands'
+import { isTauri } from '@/utils/tauri'
+import { wrapIndex } from '@/utils/dom'
+import { showToast } from '@/composables/useToast'
 import { useAppStore } from '@/stores/app'
 import { useScreenSummary } from '@/composables/useScreenSummary'
 import { t } from '@/runtime/i18n'
@@ -182,7 +204,9 @@ import BaseTextarea from '@/components/ui/BaseTextarea.vue'
 import AgentTextPart from './AgentTextPart.vue'
 import AgentToolStep from './AgentToolStep.vue'
 import AgentReasoningPart from './AgentReasoningPart.vue'
-import { useAgentChat, focusInputTick } from './agent'
+import AgentSlashMenu from './AgentSlashMenu.vue'
+import { useAgentChat, focusInputTick, modelMenuTick, historyMenuTick } from './agent'
+import { formatFilePaths, isFileClipboard, matchSlashCommands, parseSlashInput } from './composer'
 import {
   buildHistoryLabel,
   getMessageText,
@@ -202,6 +226,28 @@ const footerRef = ref<HTMLElement>()
 const inputText = ref('')
 /** 用户是否贴底：仅贴底时 streaming 增量才自动滚底，上翻阅读时不打断 */
 const stickToBottom = ref(true)
+
+/**
+ * 斜杠命令菜单：输入末尾出现 `/` token（位于输入开头或空白之后）时，
+ * 在输入岛上方浮出命令列表。命令执行复用搜索栏顶栏的同一份动作
+ * （新会话 / 模型下拉 / 历史浮层），输入区不另造语义；
+ * Esc 只收起菜单（保留文本），继续输入会重新打开。
+ */
+const slashDismissed = ref(false)
+const slashIndex = ref(0)
+const slashInput = computed(() => parseSlashInput(inputText.value))
+const slashQuery = computed(() => slashInput.value?.query ?? null)
+const slashCommands = computed(() =>
+  slashInput.value ? matchSlashCommands(slashInput.value.query) : [],
+)
+const slashOpen = computed(() => !slashDismissed.value && slashCommands.value.length > 0)
+const userMessages = computed(() => agent.messages.value.filter((m) => m.role === 'user'))
+
+/** 查询变化：选中项归首项并解除 Esc 关闭 */
+watch(slashQuery, () => {
+  slashIndex.value = 0
+  slashDismissed.value = false
+})
 
 /**
  * 底部输入岛预留高度 = footer 实际高 + 底边距(--space)。
@@ -325,6 +371,148 @@ async function handleSubmit() {
   await nextTick()
   scrollToBottomInstant()
   nextTick(() => textareaRef.value?.focus())
+}
+
+/** 菜单打开时按这些键先收起菜单：光标移走后命令 token 不再是输入末尾 */
+const SLASH_CARET_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'])
+
+/**
+ * 输入区键盘接管（斜杠菜单打开时）：↑↓ 移动候选、Enter 执行、Esc 收起；
+ * ←→ / Home / End 先收起菜单，把光标移动让回原生行为。
+ * 被接住的键一律 preventDefault：BaseTextarea 见 defaultPrevented 即让位（不发 submit），
+ * 因此命令可出现在已输入草稿之后而不误发送草稿。
+ * Escape 必须 stopPropagation：否则冒泡到 useResultNavigation 会退出整个扩展。
+ */
+function onInputKeydown(e: KeyboardEvent) {
+  if (!slashOpen.value || e.isComposing || e.keyCode === 229) return
+  // 光标移走（左/右/Home/End）：命令 token 已不是正在输入的末尾，收起菜单让位给光标移动
+  if (SLASH_CARET_KEYS.has(e.key)) {
+    dismissSlash()
+    return
+  }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault()
+    e.stopPropagation()
+    slashIndex.value = wrapIndex(
+      slashIndex.value,
+      slashCommands.value.length,
+      e.key === 'ArrowDown' ? 'down' : 'up',
+    )
+    return
+  }
+  // Shift+Enter 是输入换行（BaseTextarea 的提交同样排除 shift）：不消费，让换行插入并自然关闭菜单
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault()
+    e.stopPropagation()
+    executeSlash(slashIndex.value)
+    return
+  }
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    e.stopPropagation()
+    dismissSlash()
+  }
+}
+
+/** Esc / 失焦：收起菜单（文本保留，继续输入重新打开） */
+function dismissSlash() {
+  slashDismissed.value = true
+}
+
+/** 重新聚焦输入框：末尾仍是 `/` token 时恢复菜单（点击别处收起后回来不必再敲键） */
+function revealSlash() {
+  slashDismissed.value = false
+}
+
+/** 鼠标点击输入框：光标落在文本末尾才保留菜单，点在中间编辑时收起 */
+function onInputClick() {
+  if (!slashOpen.value) return
+  const el = textareaRef.value?.textareaRef
+  if (!el) return
+  if (el.selectionStart !== el.value.length || el.selectionEnd !== el.value.length) {
+    dismissSlash()
+  }
+}
+
+function setSlashIndex(i: number) {
+  slashIndex.value = i
+}
+
+/** 执行斜杠命令：只消费命令 token（前面的草稿保留），动作交给顶栏 Actions 执行 */
+function executeSlash(index: number) {
+  const parsed = slashInput.value
+  const cmd = slashCommands.value[index]
+  if (!parsed || !cmd) return
+  inputText.value = inputText.value.slice(0, parsed.start).replace(/\s+$/, '')
+  switch (cmd.id) {
+    case 'new':
+      void agent.newConversation()
+      nextTick(() => textareaRef.value?.focus())
+      break
+    case 'model':
+      modelMenuTick.value++
+      break
+    case 'history':
+      if (userMessages.value.length === 0) {
+        showToast(t('agent.slash.noHistory'))
+        nextTick(() => textareaRef.value?.focus())
+        return
+      }
+      historyMenuTick.value++
+      break
+  }
+}
+
+/**
+ * 粘贴文件 → 引用文件路径。
+ *
+ * WebKit 对 Finder 复制的文件只在 paste 事件里给 File 对象（不给真实路径），
+ * 文件粘进 textarea 会被直接丢弃。此处拦截文件粘贴，经 Rust 读 NSPasteboard
+ * 的 file URL 转绝对路径插入光标处；路径读取失败回退事件里的纯文本。
+ * 纯文本粘贴不拦截，保留原生行为（含富文本到纯文本的默认转换）。
+ */
+function onPaste(e: ClipboardEvent) {
+  const dt = e.clipboardData
+  if (!dt || !isFileClipboard(dt.types, dt.files.length)) return
+  e.preventDefault()
+  // clipboardData 只在事件分发期间可读：异步取路径前先同步取出文本兜底
+  const fallback = dt.getData('text/plain')
+  void insertPastedPaths(fallback)
+}
+
+async function insertPastedPaths(fallback: string) {
+  let paths: string[] = []
+  if (isTauri) {
+    try {
+      paths = await invoke<string[]>(CMD.agentClipboardFilePaths)
+    } catch {
+      paths = []
+    }
+  }
+  const refs = formatFilePaths(paths)
+  // 文件引用与插入点前的内容之间保证一个空格（前面已有空白则不重复、输入框开头不加）；
+  // 纯文本回退按原生粘贴语义原样插入，不加空格。
+  if (refs) await insertAtCursor(refs, { leadingSpace: true })
+  else await insertAtCursor(fallback)
+}
+
+/** 在光标处插入文本（替换选中区），v-model 同步后把光标落到插入内容末尾 */
+async function insertAtCursor(text: string, opts: { leadingSpace?: boolean } = {}) {
+  if (!text) return
+  const el = textareaRef.value?.textareaRef
+  if (!el) return
+  const value = el.value
+  const start = el.selectionStart ?? value.length
+  const end = el.selectionEnd ?? start
+  // 初始位置（start=0）不加前导空格；前一个字符已是空白也不加
+  const prefix = opts.leadingSpace && start > 0 && !/\s/.test(value[start - 1] ?? '') ? ' ' : ''
+  inputText.value = value.slice(0, start) + prefix + text + value.slice(end)
+  await nextTick()
+  const caret = start + prefix.length + text.length
+  // 异步取路径期间用户可能点了别处/切走应用：仅当输入框仍是焦点且应用仍持焦时回焦，
+  // 避免把焦点从用户刚点的位置抢回（WebKit 聚焦可激活应用）
+  if (document.activeElement === el && document.hasFocus()) el.focus()
+  el.setSelectionRange(caret, caret)
 }
 
 /// 拦截 markdown-body 内的链接点击：用系统浏览器打开（不在 webview 内导航）
@@ -557,6 +745,25 @@ onUnmounted(() => {
 }
 .agent-footer :deep(.ui-field:focus-within) {
   box-shadow: var(--shadow-bar) !important;
+}
+
+/*
+ * 斜杠命令菜单：贴输入岛上沿，宽度与输入岛一致。
+ * 悬浮动作（滚底/中止）出现时整体上移一个按钮高，两浮层不叠。
+ */
+.agent-slash-panel {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  z-index: 11;
+  max-height: 240px;
+  margin-bottom: var(--space);
+  overflow-y: auto;
+}
+
+.agent-slash-panel.is-lifted {
+  margin-bottom: calc(var(--space) + 38px);
 }
 
 /*

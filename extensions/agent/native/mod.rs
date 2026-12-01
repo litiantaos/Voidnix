@@ -168,6 +168,19 @@ pub async fn agent_approve(
     Ok(sessions.respond(&session_id, &call_id, approved))
 }
 
+/// 读取粘贴板中的文件路径（Finder 复制 → NSPasteboard file URL）。
+///
+/// WebKit 的 paste 事件对文件只暴露 File 对象（名字/内容），不给真实路径；
+/// 前端拦截文件粘贴后经此命令取绝对路径，把「粘贴文件」转成消息里的文件路径引用。
+/// 无文件（纯文本/图片）返回空数组。
+#[tauri::command]
+pub fn agent_clipboard_file_paths() -> Vec<String> {
+    crate::platform::pasteboard::read_file_urls()
+        .into_iter()
+        .filter_map(|url| crate::platform::pasteboard::resolve_file_url_to_path(&url))
+        .collect()
+}
+
 /// Agent 扩展。
 pub struct AgentExtension;
 

@@ -111,6 +111,9 @@ function onCompositionEnd() {
 
 function onKeydown(e: KeyboardEvent) {
   baseOnKeydown(e)
+  // 消费者已接住该键（keydown 中 preventDefault，如斜杠命令菜单的 Enter/↑↓）→ 不再提交；
+  // 否则「命令执行 + 草稿误发送」会同时发生
+  if (e.defaultPrevented) return
   if (e.isComposing || e.keyCode === 229) return
   if (e.key === 'Enter' && !e.shiftKey && props.submitOnEnter) {
     e.preventDefault()

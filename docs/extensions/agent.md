@@ -39,6 +39,7 @@ loop 结束（含 error）时 `SessionRegistry::unregister` 清会话；用户 a
 - `Error { message }`：错误终止（前端写入当前 assistant 气泡，保留已流出的 partial 文本；含服务端错误负载上抛——GLM 内容审查 1301 等中断会显示真实原因；以及 SSE 无信号断流——无 `[DONE]` 无 `finish_reason` 时截断输出以错误收尾而非静默完成）
 
 前端手写类型 `src/types/agent.ts`，经 `invoke(CMD.agentRun / CMD.agentAbort / CMD.agentApprove)` 调用。
+文件粘贴另经 `CMD.agentClipboardFilePaths`（同步命令，读 NSPasteboard file URL）取路径，见「文件粘贴 → 路径引用」。
 
 `handleEvent` 写入规则：
 
@@ -143,6 +144,22 @@ defineConfig(AGENT_CONFIG_PATH, {
 - **恒定间距**：末条消息距输入岛恒为 `--space`（gap 提供）
 - **渐隐贴合**：渐隐精确贴合 footer 区域
 - **同步增长**：textarea 自动撑高时三者（spacer / 渐隐 / textarea）同步增长
+
+### 斜杠命令（输入区）
+
+- **触发**：输入末尾的 `/` token（`/(\S*)$`），且 `/` 位于输入开头或空白之后——`帮我看看 /mod` 同样唤起；词中 `/`（路径、除号）与 token 后带空白不触发。菜单浮在输入岛上方，宽度与输入岛一致
+- **命令 = 顶栏三项**：`/new` 新会话、`/model` 切换模型、`/history` 历史消息。关键字中英双写（`/新建`、`/模型`、`/历史` 同样命中）；英文按单词前缀匹配，中文走 `scoreFields` 的拼音/首字母（`/moxing`、`/mx`、`/xh`，与全局搜索同一套 pinyin-pro 规则）。候选按得分降序，短查询（`/h`、`/ls`）不会把破坏性的「新会话」误排到默认选中位
+- **英文名**：中文界面下选项名后常显英文名（`新会话 · New chat`）；当前语言已是英文时不重复
+- **执行**：复用搜索栏 Accessory 的同一动作——View 只发意图（`modelMenuTick` / `historyMenuTick`），UI 仍归 Actions，输入区不另造语义。命令只消费自身 token，前面的草稿保留
+- **键盘**：↑↓ 移动、Enter 执行、Esc 收起（保留文本，继续输入重新打开）。输入区对命令键 `preventDefault` + `stopPropagation`：BaseTextarea 见 `defaultPrevented` 不再发 submit（草稿不会被命令回车误发送），Esc 也不冒泡到 `useResultNavigation` 误退出扩展
+- **无历史消息**：`/history` 给 toast 提示，不打开空浮层；选中历史消息跳转后焦点回归输入框（与选模型同一回归契约）
+
+### 文件粘贴 → 路径引用
+
+- Finder 复制的文件在 paste 事件里只有 `File` 对象（无真实路径），textarea 默认会丢弃文件粘贴
+- 输入区拦截文件粘贴（`Files` type 或 `files` 非空），经 `agent_clipboard_file_paths`（Rust 读 NSPasteboard 的 file URL → 绝对路径）取路径并插入光标处：每条用反引号框住、空格分隔、末尾补一个空格（多选按粘贴板顺序）；插入点前一个字符非空白时再补一个前导空格（输入框开头不加，已有空白不重复）。读取失败回退事件里的 `text/plain`（原样插入，不加空格）
+- 纯文本粘贴不拦截，保留原生行为
+- 反引号路径即消息里的文件引用文本，模型可据此用 `run_command` 读取，无需另造附件协议
 
 ### 思考模式
 

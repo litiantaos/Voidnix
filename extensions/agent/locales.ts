@@ -64,6 +64,14 @@ registerMessages({
   },
   'agent.aborted': { 'zh-CN': '已停止', en: 'Stopped' },
 
+  // ─── 斜杠菜单（输入区）──────────────────────
+  'agent.slash.title': { 'zh-CN': '斜杠命令', en: 'Slash commands' },
+  'agent.slash.model': { 'zh-CN': '切换模型', en: 'Switch model' },
+  'agent.slash.hintNew': { 'zh-CN': '清空当前对话', en: 'Clear the conversation' },
+  'agent.slash.hintModel': { 'zh-CN': '选择提供商与模型', en: 'Pick a provider and model' },
+  'agent.slash.hintHistory': { 'zh-CN': '跳到某条历史消息', en: 'Jump to a past message' },
+  'agent.slash.noHistory': { 'zh-CN': '暂无历史消息', en: 'No history yet' },
+
   // ─── Actions.vue ────────────────────────────
   'agent.history': { 'zh-CN': '历史消息', en: 'History' },
   'agent.newChat': { 'zh-CN': '新会话', en: 'New chat' },

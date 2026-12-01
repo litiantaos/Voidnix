@@ -1,6 +1,7 @@
 <template>
   <BaseSelect
     v-if="modelOptions.length > 0"
+    ref="modelSelectRef"
     :model-value="effectiveProviderModelKey"
     :options="modelOptions"
     class="max-w-64"
@@ -61,10 +62,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, nextTick, onMounted, onUnmounted } from 'vue'
+import { computed, ref, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { useAppStore } from '@/stores/app'
 import { t } from '@/runtime/i18n'
-import { useAgentChat, focusInputTick } from './agent'
+import { useAgentChat, focusInputTick, modelMenuTick, historyMenuTick } from './agent'
 import { setProviderModelKey, modelSelectOptions, effectiveProviderModelKey } from './config'
 import { getMessageText, buildHistoryLabel } from './view-logic'
 import type { AgentMessage } from '@/types/agent'
@@ -81,6 +82,7 @@ const appStore = useAppStore()
 const agent = useAgentChat()
 
 const modelOptions = computed(() => modelSelectOptions())
+const modelSelectRef = ref<InstanceType<typeof BaseSelect>>()
 
 /// 历史消息浮层：列出本会话所有 user 消息（按时间顺序），点击跳转到对应 DOM 位置
 const historyWrapRef = ref<HTMLElement | null>(null)
@@ -144,7 +146,26 @@ function onHistorySelect(i: number) {
   if (!entry) return
   closeHistory()
   jumpToMessage(entry.id)
+  // 跳转后把焦点还给输入框（与选模型同一回归契约）：否则浮层收起后焦点落 body，
+  // 用户接着输入会丢键。
+  focusInputTick.value++
 }
+
+/**
+ * 斜杠命令（输入区发起）：/model 打开模型下拉、/history 打开历史浮层。
+ * 命令与顶栏按钮执行同一动作——View 只发意图，UI 归属搜索栏 Accessory。
+ */
+watch(modelMenuTick, () => {
+  const select = modelSelectRef.value
+  if (!select || modelOptions.value.length === 0) return
+  select.focus()
+  select.toggleOpen()
+})
+
+watch(historyMenuTick, () => {
+  if (userMessages.value.length === 0) return
+  openHistory()
+})
 
 /**
  * 滚动到指定 user 消息：scrollIntoView 自动滚最近可滚动祖先（View.vue 的消息区）。

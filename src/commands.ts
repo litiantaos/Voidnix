@@ -132,6 +132,7 @@ export const CMD = {
   agentRun: 'agent_run',
   agentAbort: 'agent_abort',
   agentApprove: 'agent_approve',
+  agentClipboardFilePaths: 'agent_clipboard_file_paths',
 
   // —— ai-providers ——
   aiProvidersZhipuQuota: 'ai_providers_zhipu_quota',

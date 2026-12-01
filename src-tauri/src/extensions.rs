@@ -49,6 +49,7 @@ macro_rules! configure_app {
             crate::runtime::window::show_window,
             crate::extensions::agent::agent_abort,
             crate::extensions::agent::agent_approve,
+            crate::extensions::agent::agent_clipboard_file_paths,
             crate::extensions::agent::agent_run,
             crate::extensions::ai_gateway::ai_gateway_cc_apply,
             crate::extensions::ai_gateway::ai_gateway_cc_remove,

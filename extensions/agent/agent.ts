@@ -54,6 +54,14 @@ const status = ref<AgentStatus>('ready')
  */
 export const focusInputTick = ref(0)
 
+/**
+ * 斜杠命令请求打开搜索栏 accessory（Actions 消费自增）：
+ * /model → 模型下拉，/history → 历史消息浮层。与焦点信号同族——View 与 Actions
+ * 是兄弟组件，用 tick 把「输入区发起的意图」交给顶栏执行，避免跨组件 ref 穿透。
+ */
+export const modelMenuTick = ref(0)
+export const historyMenuTick = ref(0)
+
 function findMessage(id: string): AgentMessage | undefined {
   return messages.value.find((m) => m.id === id)
 }
