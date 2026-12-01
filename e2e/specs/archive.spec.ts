@@ -16,35 +16,46 @@ const ARCHIVE_ENTRIES = [
   { path: 'assets/logo.png', kind: 'file', size: 102400 },
 ]
 
-async function mockAndOpen(page: Page) {
-  await page.addInitScript((entries) => {
-    ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
-      invoke: async (cmd: string, args: Record<string, unknown>) => {
-        if (cmd === 'archive_inspect')
-          return {
-            path: '/tmp/demo/demo-project.zip',
-            format: 'zip',
-            entries,
-            totalSize: 107568,
-            encrypted: false,
-            truncated: false,
+async function mockAndOpen(page: Page, options: { encrypted?: boolean } = {}) {
+  await page.addInitScript(
+    ({ entries, encrypted }) => {
+      let cbId = 0
+      ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+        // Channel 构造需要 transformCallback（本 spec 只断言 invoke 入参，不消费进度事件）
+        transformCallback: () => ++cbId,
+        invoke: async (cmd: string, args: Record<string, unknown>) => {
+          if (cmd === 'archive_inspect')
+            return {
+              path: '/tmp/demo/demo-project.zip',
+              format: 'zip',
+              entries,
+              totalSize: 107568,
+              encrypted,
+              truncated: false,
+            }
+          if (cmd === 'archive_extract') {
+            const w = window as unknown as { __extractCalls?: Record<string, unknown>[] }
+            w.__extractCalls = [...(w.__extractCalls ?? []), args]
+            return { outputDir: '/tmp/demo/demo-project', fileCount: 5, skippedUnsafe: 0 }
           }
-        if (cmd === 'archive_preview')
-          return { payload: { type: 'text', content: '# Demo\nhello archive' }, truncated: false }
-        if (cmd === 'pick_files') {
-          ;(window as unknown as Record<string, unknown>).__pickFilesArgs = args
-          return []
-        }
-        if (cmd === 'plugin:store|get')
-          return args?.key === 'onboarded' ? [true, true] : [null, false]
-        return null
-      },
-      metadata: {
-        currentWindow: { label: 'main' },
-        currentWebview: { windowLabel: 'main', label: 'main' },
-      },
-    }
-  }, ARCHIVE_ENTRIES)
+          if (cmd === 'archive_preview')
+            return { payload: { type: 'text', content: '# Demo\nhello archive' }, truncated: false }
+          if (cmd === 'pick_files') {
+            ;(window as unknown as Record<string, unknown>).__pickFilesArgs = args
+            return []
+          }
+          if (cmd === 'plugin:store|get')
+            return args?.key === 'onboarded' ? [true, true] : [null, false]
+          return null
+        },
+        metadata: {
+          currentWindow: { label: 'main' },
+          currentWebview: { windowLabel: 'main', label: 'main' },
+        },
+      }
+    },
+    { entries: ARCHIVE_ENTRIES, encrypted: options.encrypted ?? false },
+  )
   await page.goto('/')
   await page.waitForSelector('#main-search-input', { timeout: 10000 })
   await page.evaluate(async () => {
@@ -105,11 +116,11 @@ test.describe('archive', () => {
     await expect(options).toHaveCount(4, { timeout: 5000 })
     const sourceRow = page.locator('#si-source')
     await expect(sourceRow).toContainText('解压')
-    // 已选后追加 / 替换归面板，文件行尾只留「开始」
+    // 已选后追加归面板，文件行尾只留「开始」
     await expect(sourceRow.getByRole('button', { name: '选择', exact: true })).toHaveCount(0)
     await expect(sourceRow.getByRole('button', { name: '开始', exact: true })).toBeVisible()
     await expect(panel.getByRole('button', { name: '清空' })).toBeVisible()
-    await expect(panel.getByRole('button', { name: '选择' })).toBeVisible()
+    await expect(panel.getByRole('button', { name: '添加' })).toBeVisible()
     const destRow = page.locator('#si-destDir')
     await expect(destRow).toContainText('输出目录')
     await expect(destRow).toContainText('与源文件相同')
@@ -148,6 +159,20 @@ test.describe('archive', () => {
     for (const h of btnHeights) expect(h).toBeLessThanOrEqual(40)
   })
 
+  test('解压多包：整批入清单、逐行元信息、无浏览入口', async ({ page }) => {
+    await dispatch(page, ['/tmp/demo/a.zip', '/tmp/demo/b.7z'])
+    const panel = page.locator('.archive-view .soft-card')
+    await expect(panel).toBeVisible({ timeout: 5000 })
+    await expect(panel).toContainText('a.zip')
+    await expect(panel).toContainText('b.7z')
+    // 每个包各自 inspect（mock 同结果）：两行都带格式 / 条目元信息
+    await expect(panel.locator('.py-1')).toHaveCount(2)
+    await expect(panel.locator('.py-1').first()).toContainText('ZIP · 5 个条目 · 105 KB')
+    // 多选无「查看压缩包」入口（仅单包可浏览），输出组仍在
+    await expect(page.locator('.archive-view .group-header')).toHaveText(['通用', '输出'])
+    await expect(page.locator('.archive-view [role="option"]')).toHaveCount(3)
+  })
+
   test('空态：通用组内模式 + 文件行（压缩可选文件夹）', async ({ page }) => {
     // 主界面搜索进入（无访达上下文）：单「通用」组 = 模式行（选中解压）+ 文件行（标题=当前模式 + 行尾「选择文件」）
     const modeRow = page.locator('#si-mode')
@@ -162,9 +187,9 @@ test.describe('archive', () => {
     await expect(page.locator('.archive-view .soft-card')).toHaveCount(0)
     await expect(page.getByRole('button', { name: '开始' })).toHaveCount(0)
 
-    // 解压选源：只允许文件（压缩包），不允许目录
+    // 解压选源：可多选压缩包，不允许目录
     await page.getByRole('button', { name: '选择文件', exact: true }).click()
-    expect(await lastPickerArgs(page)).toMatchObject({ allowsMultiple: false })
+    expect(await lastPickerArgs(page)).toMatchObject({ allowsMultiple: true })
     expect((await lastPickerArgs(page)).canChooseDirectories).toBe(false)
 
     // 切「压缩」：多选 + 允许选文件夹（源可以是目录）
@@ -272,6 +297,38 @@ test.describe('archive', () => {
       return b.getBoundingClientRect().height
     })
     expect(btnH).toBeLessThanOrEqual(40)
+  })
+
+  test.describe('加密包', () => {
+    test.beforeEach(async ({ page }) => {
+      await mockAndOpen(page, { encrypted: true })
+    })
+
+    test('解压：轮到加密包弹密码，输入后带密码继续', async ({ page }) => {
+      await dispatch(page, ['/tmp/demo/demo-project.zip'])
+      const panel = page.locator('.archive-view .soft-card')
+      await expect(panel).toContainText('demo-project.zip', { timeout: 5000 })
+
+      await page.locator('#si-source').getByRole('button', { name: '开始', exact: true }).click()
+      const dialog = page.locator('[role="dialog"]')
+      await expect(dialog).toBeVisible()
+      // 空密码不提交：确定禁用
+      await expect(dialog.getByRole('button', { name: '确定' })).toBeDisabled()
+
+      // 逐字符输入（弹窗重渲染不得吞焦点 / 值）
+      await dialog.locator('input').click()
+      await dialog.locator('input').pressSequentially('secret')
+      await expect(dialog.getByRole('button', { name: '确定' })).toBeEnabled()
+      await dialog.getByRole('button', { name: '确定' }).click()
+      await expect(dialog).toHaveCount(0)
+
+      const calls = await page.evaluate(
+        () =>
+          (window as unknown as { __extractCalls?: { request?: { password?: string } }[] })
+            .__extractCalls ?? [],
+      )
+      expect(calls[0]?.request?.password).toBe('secret')
+    })
   })
 
   test('模式切换：单包解压 / 压缩往返保留清单', async ({ page }) => {

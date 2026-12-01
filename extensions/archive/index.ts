@@ -8,7 +8,7 @@ import './locales'
 /** 跨扩展投递的待处理路径（finder-ext 等经同页事件写入，View 消费后清空）。 */
 export const pendingInputPaths = ref<string[]>([])
 
-/** 当前压缩包信息 + 解压密码（View 与 entries 二级界面共享；密码不落盘）。 */
+/** 当前浏览的单包信息 + 解压密码（View 与 entries 二级界面共享；多选时置空、无浏览入口；密码不落盘）。 */
 export const archiveInfo = ref<ArchiveInfo | null>(null)
 export const archivePassword = ref('')
 

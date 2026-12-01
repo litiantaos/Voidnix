@@ -373,7 +373,7 @@ function isArchivePath(path: string): boolean {
   return false
 }
 
-/** 压缩/解压入口标题与副标题：全归档选区 →「解压」（解压第一个），其余 →「压缩」；
+/** 压缩/解压入口标题与副标题：全归档选区 →「解压」（整批解压），其余 →「压缩」；
  *  标题与 archive 侧 acceptPaths 路由同源判定。浏览模式无选区，保留通用名。 */
 function archiveEntryTitle(): { title: string; subtitle: string | undefined } {
   const ps = selectionPaths.value

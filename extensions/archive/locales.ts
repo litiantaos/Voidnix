@@ -12,9 +12,18 @@ registerMessages({
   'archive.group.filter': { 'zh-CN': '过滤', en: 'Filters' },
   'archive.group.advanced': { 'zh-CN': '高级', en: 'Advanced' },
   'archive.extract': { 'zh-CN': '解压', en: 'Extract' },
-  'archive.extractNeedsSingle': {
-    'zh-CN': '解压仅支持单个压缩包',
-    en: 'Extraction supports a single archive',
+  'archive.extractNeedsArchive': {
+    'zh-CN': '解压仅支持压缩包文件',
+    en: 'Extraction accepts archive files only',
+  },
+  'archive.taskCounter': { 'zh-CN': '{i}/{n}', en: '{i}/{n}' },
+  'archive.batchExtractDone': {
+    'zh-CN': '已解压 {n} 个压缩包（共 {files} 个文件）',
+    en: 'Extracted {n} archives ({files} files)',
+  },
+  'archive.batchExtractPartial': {
+    'zh-CN': '已解压 {done}/{n} 个压缩包，{failed} 个失败（{error}）',
+    en: 'Extracted {done}/{n} archives, {failed} failed ({error})',
   },
   'archive.truncated': {
     'zh-CN': '条目过多，仅显示前 {n} 项',

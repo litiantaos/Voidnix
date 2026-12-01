@@ -187,6 +187,14 @@ describe('archive 文件行 + 已选清单', () => {
     expect(buttonByText(wrapper.find('#si-source'), '开始')).toBeUndefined()
   })
 
+  it('归档名称输入框回车即开始压缩', async () => {
+    const wrapper = await mountCompress()
+    await wrapper.find('#si-name input').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(runs).toHaveLength(1)
+    expect(wrapper.find('.soft-card').text()).toContain('正在压缩')
+  })
+
   it('压缩失败：行尾复位 + toast，清单保留可重试', async () => {
     const wrapper = await mountCompress()
     const appStore = useAppStore()
@@ -266,22 +274,136 @@ describe('archive 文件行 + 已选清单', () => {
     expect(wrapper.find('.soft-card').exists()).toBe(false)
   })
 
-  it('面板「选择文件」：解压替换单包并重新 inspect', async () => {
+  it('面板「添加」：解压追加压缩包并逐个 inspect', async () => {
     const wrapper = await mountWith(['/tmp/pkg.zip'])
     expect(wrapper.find('.soft-card').text()).toContain('pkg.zip')
 
     pickResult.push('/tmp/other.zip')
-    await buttonByText(wrapper.find('.soft-card'), '选择文件')!.trigger('click')
+    await buttonByText(wrapper.find('.soft-card'), '添加')!.trigger('click')
     await flushPromises()
 
-    // 单包替换：清单换成新包 + 重新 inspect（面板元信息仍来自 inspect 结果）
+    // 追加（非替换）：清单保留两包 + 新包重新 inspect（面板元信息仍来自 inspect 结果）
+    expect(wrapper.find('.soft-card').text()).toContain('pkg.zip')
     expect(wrapper.find('.soft-card').text()).toContain('other.zip')
     const inspectCalls = invokeMock.mock.calls.filter(([c]) => c === 'archive_inspect')
+    expect(inspectCalls).toHaveLength(2)
     expect(inspectCalls.at(-1)?.[1]).toMatchObject({ path: '/tmp/other.zip' })
     expect(wrapper.find('#si-destDir').text()).toContain('与源文件相同')
   })
 
-  it('加密压缩包：开始先弹密码，确定后带密码发起解压', async () => {
+  it('解压多包：访达投递批量入清单，逐包串行解压，完成后汇总并揭晓', async () => {
+    const wrapper = await mountWith(['/tmp/a.zip', '/tmp/b.zip'])
+    const panel = wrapper.find('.soft-card')
+    // 两包各自 inspect（面板行各自元信息）；多选无「查看压缩包」入口
+    expect(panel.text()).toContain('a.zip')
+    expect(panel.text()).toContain('b.zip')
+    expect(panel.text()).toContain('ZIP · 1 个条目 · 10 B')
+    expect(wrapper.find('#si-browse').exists()).toBe(false)
+    expect(panel.findAll('button')).toHaveLength(4) // 清空 + 添加 + 两条移除
+    expect(panel.text()).toContain('清空')
+    expect(panel.text()).toContain('添加')
+
+    const appStore = useAppStore()
+    const spy = vi.spyOn(appStore, 'showStatus')
+    await buttonByText(wrapper.find('#si-source'), '开始')!.trigger('click')
+    await flushPromises()
+
+    // 逐包串行：首个包发起后等它终态才轮到下一个；面板标题接 i/n 后缀
+    expect(wrapper.find('.soft-card').text()).toContain('正在解压')
+    expect(wrapper.find('.soft-card').text()).toContain('1/2')
+    expect(runs).toHaveLength(1)
+    const extractCalls = () =>
+      invokeMock.mock.calls.filter(([c]) => c === 'archive_extract').map(([, a]) => a)
+    expect(extractCalls()[0]).toMatchObject({ request: { archivePath: '/tmp/a.zip' } })
+
+    runs[0].onEvent.onmessage({ type: 'progress', percent: 40 })
+    await flushPromises()
+    expect(wrapper.find('#si-source [role="progressbar"]').attributes('aria-valuenow')).toBe('40')
+
+    runs[0].resolve({ outputDir: '/tmp/a', fileCount: 2, skippedUnsafe: 0, skippedSymlink: 0 })
+    await flushPromises()
+    expect(runs).toHaveLength(2)
+    expect(wrapper.find('.soft-card').text()).toContain('2/2')
+    expect(extractCalls()[1]).toMatchObject({ request: { archivePath: '/tmp/b.zip' } })
+
+    runs[1].resolve({ outputDir: '/tmp/b', fileCount: 3, skippedUnsafe: 0, skippedSymlink: 0 })
+    await flushPromises()
+    // 批量汇总 toast：包数 + 文件数合计
+    expect(spy).toHaveBeenCalledWith('已解压 2 个压缩包（共 5 个文件）')
+    // 完成闪现：满进度
+    expect(wrapper.find('#si-source [role="progressbar"]').attributes('aria-valuenow')).toBe('100')
+
+    await new Promise((r) => setTimeout(r, 700))
+    await flushPromises()
+    // 批量揭晓输出根目录（默认各包同目录 → 首包目录）
+    expect(invokeMock.mock.calls.find(([c]) => c === 'reveal_in_finder')?.[1]).toMatchObject({
+      path: '/tmp',
+    })
+    expect(invokeMock.mock.calls.some(([c]) => c === 'hide_window')).toBe(true)
+    expect(wrapper.find('.soft-card').exists()).toBe(false)
+  })
+
+  it('解压多包：单包失败跳过其余，汇总保留清单可重试', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const wrapper = await mountWith(['/tmp/a.zip', '/tmp/b.zip'])
+      const appStore = useAppStore()
+      const spy = vi.spyOn(appStore, 'showStatus')
+
+      await buttonByText(wrapper.find('#si-source'), '开始')!.trigger('click')
+      await flushPromises()
+      runs[0].reject('文件已损坏')
+      await flushPromises()
+
+      // 失败不中断批量：继续下一个包
+      expect(runs).toHaveLength(2)
+      runs[1].resolve({ outputDir: '/tmp/b', fileCount: 1, skippedUnsafe: 0, skippedSymlink: 0 })
+      await flushPromises()
+
+      expect(spy).toHaveBeenCalledWith('已解压 1/2 个压缩包，1 个失败（文件已损坏）', {
+        duration: 5000,
+        kind: 'error',
+      })
+      // 有失败：不揭晓关窗；已成功的 b.zip 从清单剪掉，只剩失败项可重试（不会重复解出「名 2」）
+      const panel = wrapper.find('.soft-card')
+      expect(panel.exists()).toBe(true)
+      expect(panel.text()).toContain('a.zip')
+      expect(panel.text()).not.toContain('b.zip')
+      expect(invokeMock.mock.calls.some(([c]) => c === 'hide_window')).toBe(false)
+      expect(buttonByText(wrapper.find('#si-source'), '开始')).toBeTruthy()
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
+
+  it('解压多包：取消停止后续包，清单只留未完成项', async () => {
+    const wrapper = await mountWith(['/tmp/a.zip', '/tmp/b.zip'])
+    const appStore = useAppStore()
+    const spy = vi.spyOn(appStore, 'showStatus')
+    await buttonByText(wrapper.find('#si-source'), '开始')!.trigger('click')
+    await flushPromises()
+    expect(runs).toHaveLength(1)
+
+    // 首包完成 → 自动进第二包，此时取消
+    runs[0].resolve({ outputDir: '/tmp/a', fileCount: 1, skippedUnsafe: 0, skippedSymlink: 0 })
+    await flushPromises()
+    expect(runs).toHaveLength(2)
+    await buttonByText(wrapper.find('#si-source'), '取消')!.trigger('click')
+    await flushPromises()
+    expect(invokeMock.mock.calls.some(([c]) => c === 'archive_cancel')).toBe(true)
+
+    // 在途包以「已取消」收尾：整批停止，后续包不再发起；已完成的 a.zip 剪掉
+    runs[1].reject('已取消')
+    await flushPromises()
+    expect(spy).toHaveBeenCalledWith('已取消')
+    expect(runs).toHaveLength(2)
+    const panel = wrapper.find('.soft-card')
+    expect(panel.text()).toContain('b.zip')
+    expect(panel.text()).not.toContain('a.zip')
+    expect(buttonByText(wrapper.find('#si-source'), '开始')).toBeTruthy()
+  })
+
+  it('加密压缩包：开始弹密码，回车后带密码发起解压', async () => {
     inspectInfo = { ...ARCHIVE_INFO, encrypted: true }
     const wrapper = await mountWith(['/tmp/pkg.zip'])
 
@@ -292,10 +414,10 @@ describe('archive 文件行 + 已选清单', () => {
     // 未输密码前不发起解压
     expect(invokeMock.mock.calls.some(([c]) => c === 'archive_extract')).toBe(false)
 
+    // 回车确认：BaseInput 对 Enter 先 emit keydown 再失焦（弹窗 document 监听收不到原生事件）。
+    // 输入后弹窗重渲染（teleport stub 换 DOM 节点），重取输入框再触发
     await dialog.find('input').setValue('secret')
-    await buttonByText(dialog, '确定')!.trigger('click')
-    // 无 close-on-confirm=false：BaseDialog 走 200ms 离场过渡后 emit confirm
-    await new Promise((r) => setTimeout(r, 250))
+    await wrapper.find('[role="dialog"] input').trigger('keydown', { key: 'Enter' })
     await flushPromises()
 
     const extractCall = invokeMock.mock.calls.find(([c]) => c === 'archive_extract')
@@ -356,7 +478,7 @@ describe('archive 文件行 + 已选清单', () => {
     }
   })
 
-  it('模式切换：多文件拒绝切解压并留在压缩', async () => {
+  it('模式切换：含非归档文件拒绝切解压并留在压缩', async () => {
     const wrapper = await mountCompress()
     const appStore = useAppStore()
     const spy = vi.spyOn(appStore, 'showStatus')
@@ -365,11 +487,30 @@ describe('archive 文件行 + 已选清单', () => {
     modeSelect.vm.$emit('update:modelValue', 'extract')
     await flushPromises()
 
-    expect(spy).toHaveBeenCalledWith('解压仅支持单个压缩包', expect.anything())
+    expect(spy).toHaveBeenCalledWith('解压仅支持压缩包文件', expect.anything())
     expect(wrapper.findComponent(BaseSelect).props('modelValue')).toBe('compress')
     expect(invokeMock.mock.calls.some(([c]) => c === 'archive_inspect')).toBe(false)
     // 已选清单与参数组保持压缩现场
     expect(wrapper.find('.soft-card').text()).toContain('报告.pdf')
     expect(wrapper.find('#si-format').exists()).toBe(true)
+  })
+
+  it('模式切换：压缩模式选入多个压缩包后可整体切解压', async () => {
+    const wrapper = await mountWith([])
+    // 空态切压缩 → 选入两个压缩包（压缩模式选源恒允许追加）
+    wrapper.findComponent(BaseSelect).vm.$emit('update:modelValue', 'compress')
+    await flushPromises()
+    pickResult.push('/tmp/a.zip', '/tmp/b.zip')
+    await buttonByText(wrapper.find('#si-source'), '选择文件')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.soft-card').text()).toContain('a.zip')
+
+    // 全归档：可就地切解压，逐个 inspect（多选无查看入口）
+    wrapper.findComponent(BaseSelect).vm.$emit('update:modelValue', 'extract')
+    await flushPromises()
+    expect(wrapper.findComponent(BaseSelect).props('modelValue')).toBe('extract')
+    expect(wrapper.find('.soft-card').text()).toContain('ZIP · 1 个条目 · 10 B')
+    expect(invokeMock.mock.calls.filter(([c]) => c === 'archive_inspect')).toHaveLength(2)
+    expect(wrapper.find('#si-browse').exists()).toBe(false)
   })
 })

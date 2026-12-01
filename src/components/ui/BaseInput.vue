@@ -95,11 +95,13 @@ function onFocus(e: FocusEvent) {
 }
 
 /**
- * Enter：失焦提交（值已通过 @input 同步）。
+ * Enter：先 emit keydown 供消费方提交（如归档名称回车开始、密码弹窗回车确认——原生 keydown
+ * 被本组件 stopPropagation 后弹窗的 document 监听收不到），再失焦提交（值已通过 @input 同步）。
  * Escape：模态弹窗内冒泡（弹窗自行关闭）；否则还原值 + 失焦。
  */
 function onKeydownHandler(e: KeyboardEvent) {
   if (e.key === 'Enter') {
+    emit('keydown', e)
     e.preventDefault()
     e.stopPropagation()
     blur()
