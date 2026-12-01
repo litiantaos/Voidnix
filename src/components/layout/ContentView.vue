@@ -25,7 +25,7 @@
         flex="~ col"
         :style="mergedContentStyle"
       >
-        <!-- max：最近使用（5 屏）+ 当前 + 主/子视图切换的父视图余量。KeepAlive 缓存实例的
+        <!-- max：最近使用（3 屏）+ 当前 + 主/子视图切换的父视图余量。KeepAlive 缓存实例的
              DOM 在内部存储容器（脱离文档），不参与合成；窗口隐藏时 content-visibility
              另行释放 tile。最近使用恢复依赖命中同一实例，勿按内存直觉调小。 -->
         <KeepAlive :max="LIMITS.maxCachedViews">

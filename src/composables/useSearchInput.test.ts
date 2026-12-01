@@ -179,7 +179,7 @@ describe('useSearchInput 默认列表提示行', () => {
 
   it(`最近屏超过上限：默认列表只平铺最近 ${LIMITS.maxRecentViews} 条`, async () => {
     const recents = useRecentsStore()
-    // 记录 6 屏（超上限 1 屏），断言最旧一条被淘汰
+    // 记录 6 屏（超上限 3 屏），断言最旧三条被淘汰
     recents.record('ext-a', null, '')
     recents.record('ext-a', 'ocr', '')
     recents.record('ext-b', null, '')
@@ -196,8 +196,6 @@ describe('useSearchInput 默认列表提示行', () => {
       `${SEARCH.RECENT_ID}:ext-b:ocr`,
       `${SEARCH.RECENT_ID}:ext-a:config`,
       `${SEARCH.RECENT_ID}:ext-b:config`,
-      `${SEARCH.RECENT_ID}:ext-b:main`,
-      `${SEARCH.RECENT_ID}:ext-a:ocr`,
     ])
   })
 
