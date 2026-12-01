@@ -254,7 +254,7 @@ LaunchAgent 常驻方案，监控 release 构建主进程 + 扩展子进程的 R
   - frontmost != 原前台 PID → 用户主动切换 → emit `frontmost-changed` → 前端 dismiss
 - **WKWebView 可编辑元素聚焦会激活应用**：应用未激活时对 textarea 等执行 focus() 触发 `activateIgnoringOtherApps` 抢走前台（违背 show 不抢 active）；激活事务的 key 重评估偶发夺走 panel key → 派生 blur 藏窗（agent 快捷键直开后约 0.5~1.5s 自行隐藏的根因，曾误报为「点击输入框隐藏」）。三重防线：`is_app_active` 判定 3 拦截自伤 blur 的藏窗；watcher 自身激活分支恢复 key；disableSearchInput 扩展（agent/notes/translate）不在窗口隐藏时聚焦（mount 时 `document.hasFocus()` 为假跳过，`window-focused` 事件补聚焦；补聚焦不设 hasFocus 守卫——事件先于 WebKit 页面焦点状态翻转到达，查则快捷键唤起路径永久错过，事件语义即窗口已 key 聚焦安全）。配套 `capture_frontmost()` 遇 frontmost=自身时保留上次记录（不写 0），防 prev 失效误判
 
-**窗口高度**——扩展声明 `windowHeight`（`number` 固定 / `'auto'` 自适应 / 未声明默认 480），子视图可经 `subviews[id].height` 覆盖：
+**窗口高度**——扩展声明 `windowHeight`（`number` 固定 / `'auto'` 自适应 / 未声明默认 520），子视图可经 `subviews[id].height` 覆盖：
 
 - `useExtensionHeight`（MainView 全局唯一调用）读 `activeExtension` + `activeSubview` 解析模式
 - 一次 invoke 触发 Rust `set_main_frame` → `animate_frame` 用 `NSAnimationContext` + `animator setFrame:display:animate:` 系统级动画（CoreAnimation 接管，非 JS rAF 逐帧）
@@ -544,7 +544,7 @@ src/
 
 独立 Astro 子项目（单页落地页），中英双语（`/` 中文 / `/en/` 英文，URL 前缀路由），token 自动同步产品 `theme.css` 全量 `:root`。
 
-- 首页 Hero 内嵌实时动画演示（`DemoStage.astro`，非视频——JS 驱动的拟物 macOS 桌面舞台，启动器窗口忠实复刻真实应用界面 720×480；首页与 `/demo` 预览页共用）
+- 首页 Hero 内嵌实时动画演示（`DemoStage.astro`，非视频——JS 驱动的拟物 macOS 桌面舞台，启动器窗口忠实复刻真实应用界面 780×520；首页与 `/demo` 预览页共用）
 - OG 分享图背景为首启引导三维键盘图纸；`site/scripts/gen-og-keyboard.mjs` 逐函数移植 `WelcomeView.vue` 等距几何（见 [docs/welcome.md](docs/welcome.md)）生成 `og-keyboard.svg`，`cd site && bun run generate:og` 一键重生成——**改键盘几何/默认键位须同步移植**
 - i18n 架构、开发、部署与 OG 重建详见 [site/README.md](site/README.md)；Demo 分段架构见 [site/demo.md](site/demo.md)
 

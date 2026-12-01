@@ -45,8 +45,8 @@ fn menu_open_now() -> bool {
 }
 
 /// 默认主窗逻辑尺寸（与 tauri.conf / WINDOW 常量一致）。
-const MAIN_DEFAULT_W: f64 = 720.0;
-const MAIN_DEFAULT_H: f64 = 480.0;
+const MAIN_DEFAULT_W: f64 = 780.0;
+const MAIN_DEFAULT_H: f64 = 520.0;
 
 /// show 时锁定的目标屏 visibleFrame（Cocoa）。
 #[derive(Clone, Copy, Debug)]

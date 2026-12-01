@@ -85,7 +85,7 @@ DISMISS      dismiss–dur 功能窗口 / 浮层消失
 
 启动器窗口忠实复刻产品真实界面（`src/components/layout/MainView.vue` + `ContentView.vue` + `BaseList.vue` + `BaseListItem.vue`）：
 
-- **尺寸**：720×480（与产品 `WINDOW.WIDTH` / `DEFAULT_HEIGHT` 一致）
+- **尺寸**：780×520（与产品 `WINDOW.WIDTH` / `DEFAULT_HEIGHT` 一致）
 - **窗壳**（`.launcher-shell`）：`background: var(--color-canvas)` 实底 + `--soft-surface-border` + `radius-window: 16px` + `mica-ring-shadow`
 - **chrome-fade**：顶部 76px 渐隐遮罩（`CHROME_HEIGHT` = search bar top 12 + height 52 + gap 12）
 - **搜索栏**（复刻 `acrylic-bar`）：`absolute top-3 inset-x-3 h-13`，`.search-bar-surface` 毛玻璃底（`soft-surface-fill` + `backdrop-filter blur(40px) saturate(1.35)`）+ `radius-panel` + `shadow-bar`；内含扩展标签（`ext-tag`：`fill-5` + `h-7` + `text-xs`）和输入文本

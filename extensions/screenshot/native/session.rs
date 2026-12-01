@@ -505,7 +505,7 @@ struct SnapCandidate<'a> {
 /// - 排除 Stage Manager 的 WindowManager 浮层（App Icon / Gesture Blocking Overlay，
 ///   owner 固定、与普通 App 窗口同名不同义）
 /// - 排除自身全屏窗口：预热创建的截屏 overlay 即使层级 / alpha 上报异常也不会被
-///   当成目标；主窗（720×480）不受影响，仍可吸附
+///   当成目标；主窗（780×520）不受影响，仍可吸附
 fn is_snap_candidate(c: &SnapCandidate<'_>, screen_w: f64, screen_h: f64) -> bool {
     const MAIN_MENU_LEVEL: i64 = 24;
     if !(0..MAIN_MENU_LEVEL).contains(&c.layer) {
@@ -541,7 +541,7 @@ fn is_snap_candidate(c: &SnapCandidate<'_>, screen_w: f64, screen_h: f64) -> boo
 ///   保持原序，避免误选它下方不可见的窗口
 /// - 前台全屏 App（pid == frontmost）保持原序
 /// - frontmost_pid <= 0（前台是 Voidnix 自身 / 未知）时拿不到参照，所有非自身
-///   floating 全屏窗口都降级（主窗是 720×480，不受影响）
+///   floating 全屏窗口都降级（主窗是 780×520，不受影响）
 fn is_deferred_overlay(
     c: &SnapCandidate<'_>,
     frontmost_pid: i32,
@@ -1209,8 +1209,8 @@ mod tests {
                 owner: "Voidnix",
                 pid: 1,
                 is_self: true,
-                w: 720.0,
-                h: 480.0,
+                w: 780.0,
+                h: 520.0,
             },
             SCREEN_W,
             SCREEN_H

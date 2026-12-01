@@ -160,7 +160,7 @@ extensions/video/
 标题文本隐藏、无标题栏色条，内容顶到窗口顶部；头部 32px 红绿灯安全区兼作拖动区
 （空白 mousedown → `startDragging`，权限经 `capabilities/clip.json`）；
 appearance 跟随应用主题：创建时 `apply_cached_appearance` 补设 + 全局 `set_window_appearance`
-覆盖所有窗口），不受主窗 720 宽与 auto 高度约束。**激活策略随窗口生命周期切换**：
+覆盖所有窗口），不受主窗 780 宽与 auto 高度约束。**激活策略随窗口生命周期切换**：
 开窗时 `setActivationPolicy(Regular)`——Accessory（LSUIElement）应用的窗口在台前调度中是
 常驻浮层（不进 stage、切走不收起、悬浮其它应用上方），Regular 让剪辑窗拥有独立 stage /
 Dock 图标 / ⌘Tab 归属， behave like 普通文档应用；关窗（Destroyed）还原 Accessory 回到

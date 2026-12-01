@@ -72,8 +72,8 @@ const CHROME_HEIGHT = SEARCH_BAR_TOP + SEARCH_BAR_HEIGHT + SEARCH_BAR_GAP
 /** 内容区内边距（与全局 p-3 / 列表 px-3 pb-3 一致；scroll-padding-bottom / 选中项贴边对齐共用） */
 const CONTENT_INSET = 12
 export const WINDOW = {
-  WIDTH: 720,
-  DEFAULT_HEIGHT: 480,
+  WIDTH: 780,
+  DEFAULT_HEIGHT: 520,
   CONTENT_INSET,
   /** 悬浮搜索栏占用高；scrollContainer paddingTop / scroll-padding-top / auto 高度共用 */
   CHROME_HEIGHT,

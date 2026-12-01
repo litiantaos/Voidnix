@@ -117,13 +117,13 @@
   font-size: 12.5px;
 }
 
-/* ══ 启动器窗口（复刻真实应用 720×480）══ */
+/* ══ 启动器窗口（复刻真实应用 780×520，舞台内居中）══ */
 .demo-stage .launcher {
   position: absolute;
-  left: 280px;
-  top: 120px;
-  width: 720px;
-  height: 480px;
+  left: 250px;
+  top: 100px;
+  width: 780px;
+  height: 520px;
   z-index: 52;
   opacity: 0;
   will-change: opacity, transform, filter;
@@ -880,11 +880,11 @@
 }
 .demo-stage .finder-panel {
   position: absolute;
-  left: 280px;
-  top: 120px;
+  left: 250px;
+  top: 100px;
   z-index: 10;
-  width: 720px;
-  height: 480px;
+  width: 780px;
+  height: 520px;
   opacity: 0;
   will-change: opacity, transform;
 }

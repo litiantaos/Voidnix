@@ -54,7 +54,7 @@
 ### 智能吸附
 
 - `CGWindowListCopyWindowInfo` 枚举可见窗口矩形（layer∈[0,24)，含本应用 Floating 主窗；截屏 overlay/钉图在 Status=25 已排除），与目标屏相交后减 origin 变本地（智能吸附选区）
-- 候选过滤（`is_snap_candidate`）：`kCGWindowSharingState = NSWindowSharingNone(0)` 的窗口**不纳入**——不可截屏的窗口在截图里本就是空洞，且系统/第三方全屏透明浮层常以 sharing=none 出现（典型：工具/系统类全屏透明浮层，纳入后命中恒为整屏——表现即整屏高亮、尺寸标签恒为整屏）。另排除 WindowManager / Window Server 系统浮层与自身全屏窗口（预热截屏 overlay），本应用主窗（720×480）不受影响
+- 候选过滤（`is_snap_candidate`）：`kCGWindowSharingState = NSWindowSharingNone(0)` 的窗口**不纳入**——不可截屏的窗口在截图里本就是空洞，且系统/第三方全屏透明浮层常以 sharing=none 出现（典型：工具/系统类全屏透明浮层，纳入后命中恒为整屏——表现即整屏高亮、尺寸标签恒为整屏）。另排除 WindowManager / Window Server 系统浮层与自身全屏窗口（预热截屏 overlay），本应用主窗（780×520）不受影响
 - 全屏工具浮层降级（`is_deferred_overlay`）：非前台 App 的 floating 及以上全屏窗口（HazeOver / Bartender / Lunar / 录屏控件等透明覆盖层，截屏图里不出现；不区分在前台窗口之上还是之下——调暗背景类浮层可能压在前台窗口下面）排到候选末尾——真实窗口优先，只有无其它命中时才兜底选中；layer 0 的后台全屏窗口与前台全屏 App 保持原序，前台是 Voidnix 自身/未知时非自身 floating 全屏窗口一律降级
 
 ### OCR / 跨 Space

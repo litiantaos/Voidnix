@@ -6,7 +6,7 @@ import { defineComponent, h, ref, computed, nextTick, type Ref } from 'vue'
 // 全 Cocoa 语义（y 向上、frame.y 为底边）：单屏 visibleFrame y∈[0, 982]（已扣菜单栏/Dock），
 // frame 跟随 set_main_frame 更新（get_main_frame 读回），还原真实反馈回路。
 const state = vi.hoisted(() => ({
-  frame: { x: 18, y: 300, width: 720, height: 480 },
+  frame: { x: 18, y: 260, width: 780, height: 520 },
   rustVisible: true,
   invokes: [] as Array<{ cmd: string; args?: Record<string, unknown> }>,
 }))
@@ -123,7 +123,7 @@ async function drainSetMainFrame(h: ReturnType<typeof makeHarness>) {
 }
 
 beforeEach(() => {
-  state.frame = { x: 18, y: 300, width: 720, height: 480 }
+  state.frame = { x: 18, y: 260, width: 780, height: 520 }
   state.rustVisible = true
   ;(state as { focusCb?: unknown }).focusCb = null
   ;(state as { moveCb?: unknown }).moveCb = null
@@ -152,20 +152,20 @@ afterEach(() => {
 describe('useExtensionHeight', () => {
   it('窗口可见性假阴性时经 Rust 权威状态复核自愈，fixed 高度照常还原', async () => {
     // 无 focus 事件（windowVisible=false）+ 窗口实际停留 fixed 820（如 agent 遗留）
-    state.frame = { x: 18, y: 100, width: 720, height: 820 }
+    state.frame = { x: 18, y: 100, width: 780, height: 820 }
     const h = makeHarness()
-    // 挂载后 adjust：复核 is_main_window_visible=true → 继续 → default 480 + 保顶边
+    // 挂载后 adjust：复核 is_main_window_visible=true → 继续 → default 520 + 保顶边
     const calls = await drainSetMainFrame(h)
     expect(calls.length).toBe(1)
     expect(calls[0].args?.height).toBe(WINDOW.DEFAULT_HEIGHT)
-    // 顶边锚定：顶边 100+820=920 保持，y = 920-480
+    // 顶边锚定：顶边 100+820=920 保持，y = 920-520
     expect(calls[0].args?.y).toBe(920 - WINDOW.DEFAULT_HEIGHT)
     h.wrapper.unmount()
   })
 
   it('Rust 权威可见性为 false（真隐藏）时跳过 set_main_frame', async () => {
     state.rustVisible = false
-    state.frame = { x: 18, y: 100, width: 720, height: 820 }
+    state.frame = { x: 18, y: 100, width: 780, height: 820 }
     const h = makeHarness()
     await h.settle()
     // 不经 drainSetMainFrame（会清空记录）：直接断言原始 invokes
@@ -183,7 +183,7 @@ describe('useExtensionHeight', () => {
 
   it('auto 增高底边出屏上移顶边，离开 auto 还原进入前顶边', async () => {
     const h = makeHarness()
-    await drainSetMainFrame(h) // 初始 default 480 已达标，清空记录
+    await drainSetMainFrame(h) // 初始 default 520 已达标，清空记录
 
     // 进入 auto：内容撑到 800（CHROME 76 + 800 → clamp maxHeight 800）
     h.setContentHeight(800)
@@ -194,7 +194,7 @@ describe('useExtensionHeight', () => {
     // 底边 780-800=-20 < visBottom 0+40 → 上移：顶边 = min(0+40+800, 982) = 840，y = 840-800
     expect(calls[0].args?.y).toBe(40)
 
-    // 离开 auto 回 default：顶边还原进入前 780，y = 780-480
+    // 离开 auto 回 default：顶边还原进入前 780，y = 780-520
     h.activeExtension.value = null
     calls = await drainSetMainFrame(h)
     expect(calls.length).toBe(1)
@@ -207,7 +207,7 @@ describe('useExtensionHeight', () => {
     const h = makeHarness()
     await drainSetMainFrame(h)
 
-    h.setContentHeight(300) // 76+300=376 < DEFAULT 480 → 钳到 480，底边 300 ≥ 40 不上移
+    h.setContentHeight(300) // 76+300=376 < DEFAULT 520 → 钳到 520，底边 300 ≥ 40 不上移
     h.activeExtension.value = AUTO_EXT
     let calls = await drainSetMainFrame(h)
     expect(calls[0].args?.height).toBe(WINDOW.DEFAULT_HEIGHT)
@@ -225,21 +225,21 @@ describe('useExtensionHeight', () => {
     await drainSetMainFrame(h)
 
     // 窗口被外部移动（如 present 重定位）：focus 后丢弃缓存、以实际为准
-    state.frame = { x: 100, y: 50, width: 720, height: 480 }
+    state.frame = { x: 100, y: 10, width: 780, height: 520 }
     focusCb()?.({ payload: true })
     h.activeExtension.value = FIXED_EXT
     const calls = await drainSetMainFrame(h)
     expect(calls.length).toBe(1)
     expect(calls[0].args?.height).toBe(820)
-    // 实际顶边 50+480=530 保持，x 跟随实际 100
+    // 实际顶边 10+520=530 保持，x 跟随实际 100
     expect(calls[0].args?.y).toBe(530 - 820)
     expect(calls[0].args?.x).toBe(100)
     h.wrapper.unmount()
   })
 
   it('连续切换 fixed→default 每次都下发目标高度', async () => {
-    // 顶边 880（y 400 + h 480）：fixed 820 底边 60 不出屏，几何合法
-    state.frame = { x: 18, y: 400, width: 720, height: 480 }
+    // 顶边 880（y 360 + h 520）：fixed 820 底边 60 不出屏，几何合法
+    state.frame = { x: 18, y: 360, width: 780, height: 520 }
     const h = makeHarness()
     await drainSetMainFrame(h)
 
@@ -278,10 +278,10 @@ describe('useExtensionHeight', () => {
     // happy-dom 的 performance.now 距窗口创建仅数十 ms，须受控时钟保证超出抑制窗口
     const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => 10_000)
     const h = makeHarness()
-    await drainSetMainFrame(h) // 初始 default 480 达标无 invoke，缓存锚定 (18, 780)
+    await drainSetMainFrame(h) // 初始 default 520 达标无 invoke，缓存锚定 (18, 780)
 
     // 拖动 <80px：实际 frame 变化（不经 set_main_frame），onMoved 到达且超出抑制窗口
-    state.frame = { x: 40, y: 320, width: 720, height: 480 } // 顶边 800，Δx/Δtop 均 <80
+    state.frame = { x: 40, y: 280, width: 780, height: 520 } // 顶边 800，Δx/Δtop 均 <80
     moveCb()?.()
 
     h.activeExtension.value = FIXED_EXT
@@ -304,7 +304,7 @@ describe('useExtensionHeight', () => {
     await drainSetMainFrame(h) // invoke set_main_frame，lastFrameSetAt = 10000
 
     // 同刻到达的移动事件（动画中间态，距逻辑目标 <80px）：缓存不失效
-    state.frame = { x: 40, y: -60, width: 720, height: 820 } // 顶边 760，Δx/Δtop 均 <80
+    state.frame = { x: 40, y: -60, width: 780, height: 820 } // 顶边 760，Δx/Δtop 均 <80
     moveCb()?.()
 
     h.activeExtension.value = null
