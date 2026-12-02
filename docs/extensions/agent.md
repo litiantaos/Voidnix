@@ -144,6 +144,7 @@ defineConfig(AGENT_CONFIG_PATH, {
 - **恒定间距**：末条消息距输入岛恒为 `--space`（gap 提供）
 - **渐隐贴合**：渐隐精确贴合 footer 区域
 - **同步增长**：textarea 自动撑高时三者（spacer / 渐隐 / textarea）同步增长
+- **聚焦**：`onMounted` / `onActivated` / 窗口获焦（`window-focused`）三入口补聚焦——窗口隐藏（未 key）时跳过（聚焦可编辑元素会触发 WebKit 抢前台，由获焦事件补齐）；窗口内再进入（最近使用 / 工具列表 / 扩展切换）无获焦事件，KeepAlive 重激活也无 mount，由 `onActivated` 与 `onMounted` 一并补齐（同 notes / translate）。子视图 / 模态弹窗期间不抢焦
 
 ### 斜杠命令（输入区）
 

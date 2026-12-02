@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { nextTick } from 'vue'
+import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
 import type { AgentMessage } from '@/types/agent'
 import { CMD } from '@/commands'
 import { pinyinReady } from '@/utils/fuzzy'
@@ -502,5 +502,69 @@ describe('agent View 文件粘贴', () => {
     // 初始位置 → 不加前导空格
     await paste('abc', 0)
     expect(el.value).toBe(`${ref}abc`)
+  })
+})
+
+describe('agent View 激活聚焦', () => {
+  let wrapper: VueWrapper | null = null
+  /** 模拟主搜索框：进入扩展前焦点所在（happy-dom blur 后 activeElement 为 null，会使 hasFocus 误判） */
+  let searchAnchor: HTMLInputElement | null = null
+
+  afterEach(() => {
+    wrapper?.unmount()
+    wrapper = null
+    searchAnchor?.blur()
+    searchAnchor?.remove()
+    searchAnchor = null
+    vi.restoreAllMocks()
+  })
+
+  it('窗口内再进入（KeepAlive 重激活）聚焦输入框', async () => {
+    // 复刻 ContentView 的 KeepAlive：切走停用（DOM 移入缓存容器）、再进入重激活。
+    // 窗口已 key 时没有 window-focused，缓存命中也不再 mount——聚焦只能由 onActivated 补。
+    const show = ref(true)
+    const Host = defineComponent({
+      setup: () => () => h(KeepAlive, () => (show.value ? h(View) : null)),
+    })
+    wrapper = mount(Host, { attachTo: document.body })
+    await flushPromises()
+
+    const el = wrapper.find('textarea').element as HTMLTextAreaElement
+    // 进入扩展前焦点在主搜索框，模拟从最近使用 / 工具列表选中进入
+    searchAnchor = document.createElement('input')
+    document.body.appendChild(searchAnchor)
+    searchAnchor.focus()
+    expect(document.activeElement).toBe(searchAnchor)
+
+    show.value = false
+    await nextTick()
+    show.value = true
+    await nextTick()
+    await nextTick()
+
+    expect(document.activeElement).toBe(el)
+  })
+
+  it('窗口未聚焦（隐藏态唤起中）不抢焦，交由 window-focused 补', async () => {
+    // 隐藏窗口里聚焦可编辑元素会触发 WebKit 抢前台，mount / onActivated 都必须保留 hasFocus 守卫
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    const show = ref(true)
+    const Host = defineComponent({
+      setup: () => () => h(KeepAlive, () => (show.value ? h(View) : null)),
+    })
+    wrapper = mount(Host, { attachTo: document.body })
+    await flushPromises()
+
+    searchAnchor = document.createElement('input')
+    document.body.appendChild(searchAnchor)
+    searchAnchor.focus()
+
+    show.value = false
+    await nextTick()
+    show.value = true
+    await nextTick()
+    await nextTick()
+
+    expect(document.activeElement).toBe(searchAnchor)
   })
 })

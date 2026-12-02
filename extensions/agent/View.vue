@@ -532,12 +532,16 @@ async function onContentClick(e: MouseEvent) {
   }
 }
 
-// 窗口隐藏（未 key）时跳过 mount 聚焦（见 onWinFocused 注释），由窗口获焦事件补聚焦
-onMounted(() =>
-  nextTick(() => {
-    if (document.hasFocus()) textareaRef.value?.focus()
-  }),
-)
+/// 聚焦输入框。窗口隐藏（未 key）时跳过（见 onWinFocused 注释），由窗口获焦事件补聚焦。
+function maybeFocusInput() {
+  if (appStore.activeSubview || appStore.isDialogOpen) return
+  if (!document.hasFocus()) return
+  nextTick(() => textareaRef.value?.focus())
+}
+onMounted(maybeFocusInput)
+/// 窗口内再进入（最近使用 / 工具列表 / 扩展切换）：窗口已 key 不会有 window-focused，
+/// KeepAlive 命中缓存也不再 mount——onActivated 是唯一补齐点（notes / translate 同范式）。
+onActivated(maybeFocusInput)
 
 /// Ctrl+C 中止当前 agent run（macOS 复制是 Cmd+C，Ctrl+C 不冲突）
 /// 审批快捷键（Enter 放行 / Esc 拒绝）由全局 showConfirm 弹窗的 BaseDialog confirm
