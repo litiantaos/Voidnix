@@ -703,7 +703,7 @@ mod imp {
         custom_height: f64,
         prev_pid: Option<i32>,
     ) -> Result<(), String> {
-        // 优先级:显式传入 > focus 唯一源记录的（snap-panel show 时 capture）
+        // 优先级:显式传入 > focus 唯一源记录的（overlay show 时 capture）
         let fallback_pid = crate::platform::focus::captured_pid();
         let prev_pid = prev_pid.filter(|&p| p > 0).unwrap_or(fallback_pid);
         let cg_pid = find_topmost_window_pid();

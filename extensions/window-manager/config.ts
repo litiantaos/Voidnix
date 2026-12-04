@@ -4,11 +4,18 @@ import { CMD } from '@/commands'
 import { defineConfig } from '@/runtime/storage'
 
 /// window-manager 扩展自管配置（持久化至 extensions/window-manager/config.json）。
-export const config = defineConfig('extensions/window-manager/config', {
+export const CONFIG_PATH = 'extensions/window-manager/config'
+export const config = defineConfig(CONFIG_PATH, {
   enabled: false,
   customWidth: 1200,
   customHeight: 800,
+  // 窗口切换器（Option+Tab）：独立于 snap 功能；键位注册 / Rust 钩子均以此为开关
+  switcherEnabled: true,
 })
+
+/// 窗口切换器快捷键 id（键位覆盖 settings.shortcutOverrides 的键）与默认键位
+export const SWITCHER_SHORTCUT_ID = 'window-switcher'
+export const SWITCHER_SHORTCUT_DEFAULT = 'Alt+Tab'
 
 /// 自定义尺寸 floor/cap（权威在 native/mod.rs WIDTH_BOUNDS/HEIGHT_BOUNDS，
 /// 须手动同步，check:wm-bounds CI 强制约束）。
@@ -41,15 +48,25 @@ watch(
 )
 
 watch(
+  () => config.switcherEnabled,
+  (enabled) => {
+    invoke(CMD.setSwitcherEnabled, { enabled }).catch((e: unknown) => {
+      console.error('[window-manager] setSwitcherEnabled failed:', e)
+    })
+  },
+  { immediate: true },
+)
+
+watch(
   () => config.enabled,
   (enabled) => {
     invoke(CMD.setWindowManagerEnabled, { enabled }).catch((e: unknown) => {
       console.error('[window-manager] setWindowManagerEnabled failed:', e)
     })
-    // 禁用时不销毁 snap-panel 窗口：WKWebView teardown 触发 C++ foreign exception
+    // 禁用时不销毁单窗口 overlay：WKWebView teardown 触发 C++ foreign exception
     //（非 ObjC NSException，objc2::exception::catch 无法拦截），前端 close()/destroy()
     // 均 abort 进程。窗口保持存活（alpha=0 + ignoresMouseEvents），drag monitor 已停。
-    // 重新启用时 build_snap_panel 幂等跳过 + configure_snap_panel 重配置 + drag monitor 重启。
+    // 重新启用时 prepare_window 幂等跳过（窗口已存在）+ drag monitor 重启。
     // 代价：一个空闲 WebContent 进程 ~30-50MB（可接受，优于崩溃）。
   },
   { immediate: true },

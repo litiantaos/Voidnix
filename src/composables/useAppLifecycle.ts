@@ -8,6 +8,7 @@ import { useAppStore } from '@/stores/app'
 import { useUpdateStore } from '@/stores/update'
 import { useSystemStore } from '@/stores/system'
 import { UPDATE } from '@/runtime/constants'
+import { effectiveShortcut, registerGlobalShortcut } from '@/runtime/shortcut'
 import { whenConfigReady } from '@/runtime/storage'
 import { t, resolveLocalized } from '@/runtime/i18n'
 import { formatShortcutKeys } from '@/utils/format'
@@ -25,10 +26,6 @@ export function useAppLifecycle(win: Win) {
   const appStore = useAppStore()
   const updateStore = useUpdateStore()
   const systemStore = useSystemStore()
-
-  function effectiveShortcut(id: string, fallback?: string): string {
-    return settings.getShortcutOverride(id) || fallback || ''
-  }
 
   let lastShortcutTime = 0
   function markSkip() {
@@ -72,17 +69,6 @@ export function useAppLifecycle(win: Win) {
   let updateTimer: ReturnType<typeof setTimeout> | null = null
   let lastCheckAt = 0
   let allGlobalShortcuts: ShortcutBinding[] = []
-
-  async function setupGlobalShortcut(id: string, shortcut: string) {
-    if (!isTauri) return
-    try {
-      await invoke(CMD.registerGlobalShortcut, { id, shortcut })
-      appStore.clearShortcutError(id)
-    } catch (e) {
-      const msg = String(e)
-      appStore.setShortcutError(id, msg)
-    }
-  }
 
   /// 启动注册失败（快捷键被 Raycast 等占用）改键引导：列出失败项，一键直达设置。
   /// 任何失败均 show 窗口承载引导——扩展快捷键冲突同样静默失效（用户无感知），
@@ -182,14 +168,17 @@ export function useAppLifecycle(win: Win) {
       // main.ts 消费（再 invoke 恒 false）；置位经单次 IPC，先于多轮 IPC 的配置回填落定
       if (!appStore.selfTestMode && !settings.onboarded) void showWindow()
 
-      await setupGlobalShortcut('main', settings.globalShortcut)
+      await registerGlobalShortcut('main', settings.globalShortcut)
 
       allGlobalShortcuts = getAllExtensions()
         .flatMap((e) => e.globalShortcuts || [])
         .filter((s) => s.id !== 'main')
 
+      // 功能关闭的绑定（isEnabled=false）不注册：关闭的功能不得吞掉全局按键；
+      // 其开关翻转时的注册 / 注销由扩展自行负责
       for (const sc of allGlobalShortcuts) {
-        await setupGlobalShortcut(sc.id, effectiveShortcut(sc.id, sc.default))
+        if (sc.isEnabled && !sc.isEnabled()) continue
+        await registerGlobalShortcut(sc.id, effectiveShortcut(sc.id, sc.default))
       }
 
       // 关键快捷键注册失败 → 改键引导（自测模式下窗口由测试脚本驱动，跳过）
@@ -199,7 +188,7 @@ export function useAppLifecycle(win: Win) {
         watch(
           () => settings.globalShortcut,
           async (newVal) => {
-            await setupGlobalShortcut('main', newVal)
+            await registerGlobalShortcut('main', newVal)
           },
         ),
       )
@@ -209,7 +198,8 @@ export function useAppLifecycle(win: Win) {
           () => settings.shortcutOverrides,
           async () => {
             for (const sc of allGlobalShortcuts) {
-              await setupGlobalShortcut(sc.id, effectiveShortcut(sc.id, sc.default))
+              if (sc.isEnabled && !sc.isEnabled()) continue
+              await registerGlobalShortcut(sc.id, effectiveShortcut(sc.id, sc.default))
             }
           },
           { deep: true },
@@ -447,16 +437,10 @@ export function useAppLifecycle(win: Win) {
       unlistenList.length = 0
 
       // 同步触发注销（fire-and-forget）：Tauri app 退出前会等待当前 task tick
-      void invoke(CMD.registerGlobalShortcut, {
-        id: 'main',
-        shortcut: '',
-      }).catch(() => {})
+      void registerGlobalShortcut('main', '')
 
       for (const sc of allGlobalShortcuts) {
-        void invoke(CMD.registerGlobalShortcut, {
-          id: sc.id,
-          shortcut: '',
-        }).catch(() => {})
+        void registerGlobalShortcut(sc.id, '')
       }
     }
   })

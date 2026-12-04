@@ -173,11 +173,13 @@ macro_rules! configure_app {
             crate::extensions::video::video_job_status,
             crate::extensions::video::video_probe,
             crate::extensions::video::video_run,
-            crate::extensions::window_manager::hide_snap_panel,
             crate::extensions::window_manager::set_frontmost_window_layout,
             crate::extensions::window_manager::set_snap_size,
             crate::extensions::window_manager::set_window_manager_enabled,
-            crate::extensions::window_manager::show_snap_panel,
+            crate::extensions::window_manager::window_switcher::close_window,
+            crate::extensions::window_manager::window_switcher::hide_window_switcher,
+            crate::extensions::window_manager::window_switcher::set_switcher_enabled,
+            crate::extensions::window_manager::window_switcher::switch_to_window,
             crate::extensions::zsh_autosuggestions::set_zsh_autosuggestions_enabled,
         ])
     };

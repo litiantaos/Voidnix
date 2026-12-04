@@ -1,5 +1,7 @@
 #[cfg(target_os = "macos")]
 pub mod autostart;
+#[cfg(target_os = "macos")]
+pub mod ax;
 pub mod click_monitor;
 pub mod distributed;
 #[cfg(target_os = "macos")]
@@ -7,6 +9,8 @@ pub mod elevate;
 #[cfg(target_os = "macos")]
 pub mod focus;
 pub mod frontmost_watcher;
+#[cfg(target_os = "macos")]
+pub mod image;
 #[cfg(target_os = "macos")]
 pub mod input;
 #[cfg(target_os = "macos")]
@@ -17,6 +21,8 @@ pub mod pasteboard;
 pub mod path_guard;
 pub mod perm_drag;
 pub mod permission;
+#[cfg(target_os = "macos")]
+pub mod process;
 #[cfg(target_os = "macos")]
 pub mod selection;
 #[cfg(target_os = "macos")]

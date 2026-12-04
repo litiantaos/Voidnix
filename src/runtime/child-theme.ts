@@ -1,7 +1,7 @@
 /// 子窗口主题初始化（无 Pinia 依赖）。
 ///
 /// main 窗口走 runtime/theme.ts（settings store 驱动）；
-/// screenshot / snap-panel / pin 等独立入口窗口用此轻量版本：
+/// screenshot / window-switcher / pin 等独立入口窗口用此轻量版本：
 /// 读 main 缓存的 appearance → 写 DOM data-theme → 监听 appearance-changed 事件。
 ///
 /// Rust 侧已通过 apply_cached_appearance 设 NSWindow appearance（驱动 prefers-color-scheme），

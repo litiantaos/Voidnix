@@ -1,87 +1,96 @@
 <template>
-  <!-- 铺满固定尺寸窗口；进出场由原生 alpha + 位移动画，前端不参与 -->
-  <div
-    class="snap-panel p-3 radius-panel flex gap-3 h-screen w-screen mica-tint items-center overflow-hidden"
-    style="-webkit-app-region: no-drag"
-  >
-    <div v-for="group in groups" :key="group.id" class="snap-group p-1 shrink-0 h-14 w-14">
-      <template v-if="group.nested">
-        <div class="snap-nested" h="full" w="full" relative>
-          <!-- 全屏：中心镂空环；居中：cell×0.78 压小，同色 fill-8 -->
-          <div
-            class="snap-zone snap-ring"
-            inset="0"
-            absolute
-            :class="{ 'snap-hover': hoveredLayout === group.zones[0].layout }"
-            :data-layout="group.zones[0].layout"
-            @click="onZone(group.zones[0].layout)"
-          />
-          <div
-            class="snap-zone snap-inset"
-            absolute
-            z="1"
-            :class="{ 'snap-hover': hoveredLayout === group.zones[1].layout }"
-            :data-layout="group.zones[1].layout"
-            @click.stop="onZone(group.zones[1].layout)"
-          />
-        </div>
-      </template>
-      <template v-else>
-        <div :class="['w-full h-full grid gap-0.5', group.gridClass]">
-          <template v-for="zone in group.zones" :key="zone.layout">
+  <!-- 单窗口 overlay 内的顶部布局条；不再拥有自己的 NSWindow -->
+  <Transition name="snap-bar">
+    <div
+      v-if="visible"
+      class="snap-panel p-3 radius-panel flex gap-3 h-20 items-center overflow-hidden"
+      :class="{ 'snap-exit': exiting }"
+      :style="{
+        width: panelWidth + 'px',
+        top: snapData.top + 'px',
+        boxShadow: 'var(--shadow-overlay)',
+      }"
+      style="-webkit-app-region: no-drag"
+    >
+      <div v-for="group in groups" :key="group.id" class="snap-group p-1 shrink-0 h-14 w-14">
+        <template v-if="group.nested">
+          <div class="snap-nested" h="full" w="full" relative>
+            <!-- 全屏：中心镂空环；居中：cell×0.78 压小，同色 fill-8 -->
             <div
-              v-if="zone.layout === 'custom'"
-              class="snap-zone custom-zone flex-center"
-              :class="{ 'snap-hover': hoveredLayout === zone.layout }"
-              :data-layout="zone.layout"
-              @click="onZone(zone.layout)"
-            >
-              <svg
-                viewBox="0 0 20 20"
-                width="20"
-                height="20"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.5"
-              >
-                <path
-                  d="M2 7 L2 4 A2 2 0 0 1 4 2 L7 2 M13 2 L16 2 A2 2 0 0 1 18 4 L18 7 M18 13 L18 16 A2 2 0 0 1 16 18 L13 18 M7 18 L4 18 A2 2 0 0 1 2 16 L2 13"
-                />
-              </svg>
-            </div>
-            <div
-              v-else-if="zone.layout === 'prev-display' || zone.layout === 'next-display'"
-              class="snap-zone custom-zone flex-center"
-              :class="{ 'snap-hover': hoveredLayout === zone.layout }"
-              :data-layout="zone.layout"
-              @click="onZone(zone.layout)"
-            >
-              <svg
-                viewBox="0 0 20 20"
-                width="16"
-                height="16"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <path v-if="zone.layout === 'prev-display'" d="M12 4 L6 10 L12 16" />
-                <path v-else d="M8 4 L14 10 L8 16" />
-              </svg>
-            </div>
-            <div
-              v-else
-              class="snap-zone"
-              :class="{ 'snap-hover': hoveredLayout === zone.layout }"
-              :data-layout="zone.layout"
-              @click="onZone(zone.layout)"
+              class="snap-zone snap-ring"
+              inset="0"
+              absolute
+              :class="{ 'snap-hover': hoveredLayout === group.zones[0].layout }"
+              :data-layout="group.zones[0].layout"
+              @click="onZone(group.zones[0].layout)"
             />
-          </template>
-        </div>
-      </template>
+            <div
+              class="snap-zone snap-inset"
+              absolute
+              z="1"
+              :class="{ 'snap-hover': hoveredLayout === group.zones[1].layout }"
+              :data-layout="group.zones[1].layout"
+              @click.stop="onZone(group.zones[1].layout)"
+            />
+          </div>
+        </template>
+        <template v-else>
+          <div :class="['w-full h-full grid gap-0.5', group.gridClass]">
+            <template v-for="zone in group.zones" :key="zone.layout">
+              <div
+                v-if="zone.layout === 'custom'"
+                class="snap-zone custom-zone flex-center"
+                :class="{ 'snap-hover': hoveredLayout === zone.layout }"
+                :data-layout="zone.layout"
+                @click="onZone(zone.layout)"
+              >
+                <svg
+                  viewBox="0 0 20 20"
+                  width="20"
+                  height="20"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                >
+                  <path
+                    d="M2 7 L2 4 A2 2 0 0 1 4 2 L7 2 M13 2 L16 2 A2 2 0 0 1 18 4 L18 7 M18 13 L18 16 A2 2 0 0 1 16 18 L13 18 M7 18 L4 18 A2 2 0 0 1 2 16 L2 13"
+                  />
+                </svg>
+              </div>
+              <div
+                v-else-if="zone.layout === 'prev-display' || zone.layout === 'next-display'"
+                class="snap-zone custom-zone flex-center"
+                :class="{ 'snap-hover': hoveredLayout === zone.layout }"
+                :data-layout="zone.layout"
+                @click="onZone(zone.layout)"
+              >
+                <svg
+                  viewBox="0 0 20 20"
+                  width="16"
+                  height="16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path v-if="zone.layout === 'prev-display'" d="M12 4 L6 10 L12 16" />
+                  <path v-else d="M8 4 L14 10 L8 16" />
+                </svg>
+              </div>
+              <div
+                v-else
+                class="snap-zone"
+                :class="{ 'snap-hover': hoveredLayout === zone.layout }"
+                :data-layout="zone.layout"
+                @click="onZone(zone.layout)"
+              />
+            </template>
+          </div>
+        </template>
+      </div>
     </div>
-  </div>
+  </Transition>
 </template>
 
 <script setup lang="ts">
@@ -93,10 +102,21 @@ interface SnapData {
   w: number
   h: number
   screens: number
+  /// 距 overlay 窗口顶部的 CSS 像素：菜单栏高度 + 间距（Rust 注入）
+  top: number
 }
 
-const snapData = ref<SnapData>({ w: 800, h: 600, screens: 1 })
+const snapData = ref<SnapData>({ w: 800, h: 600, screens: 1, top: 8 })
 const hoveredLayout = ref<string | null>(null)
+/// 布局条显隐：由 Rust overlay 事件驱动，不再调用原生 show/hide
+const visible = ref(false)
+/// 离场前奏：先自身收缩淡出，随后 NSWindow alpha 淡出
+const exiting = ref(false)
+/// 与 native panel_width_for 同源：24 + n*56 + (n-1)*12
+const panelWidth = computed(() => {
+  const n = snapData.value.screens > 1 ? 6 : 5
+  return 24 + n * 56 + (n - 1) * 12
+})
 
 interface ZoneDef {
   layout: string
@@ -180,30 +200,71 @@ async function handleShow() {
       w: data.w ?? snapData.value.w,
       h: data.h ?? snapData.value.h,
       screens: data.screens ?? 1,
+      top: data.top ?? snapData.value.top,
     }
   }
-  await invoke(CMD.showSnapPanel)
+  visible.value = true
+  exiting.value = false
+}
+
+function handlePrehide() {
+  if (!visible.value) return
+  exiting.value = true
 }
 
 function handleHide() {
   hoveredLayout.value = null
-  invoke(CMD.hideSnapPanel).catch(() => {})
+  visible.value = false
+  exiting.value = false
 }
 
 onMounted(() => {
   window.addEventListener('__snap_panel_show', handleShow)
+  window.addEventListener('__snap_panel_prehide', handlePrehide)
   window.addEventListener('__snap_panel_hide', handleHide)
   window.addEventListener('__snap_mouse', handleSnapMouse)
 })
 
 onUnmounted(() => {
   window.removeEventListener('__snap_panel_show', handleShow)
+  window.removeEventListener('__snap_panel_prehide', handlePrehide)
   window.removeEventListener('__snap_panel_hide', handleHide)
   window.removeEventListener('__snap_mouse', handleSnapMouse)
 })
 </script>
 
 <style scoped>
+.snap-panel {
+  position: fixed;
+  left: 50%;
+  background: var(--panel-fill);
+  border: 1px solid var(--panel-border);
+  z-index: 2;
+  transform: translateX(-50%);
+}
+.snap-bar-enter-active {
+  transition:
+    opacity 0.24s cubic-bezier(0.2, 0.9, 0.3, 1.18),
+    transform 0.24s cubic-bezier(0.2, 0.9, 0.3, 1.18);
+}
+.snap-bar-leave-active {
+  transition:
+    opacity 0.13s var(--ease-in),
+    transform 0.13s var(--ease-in);
+}
+.snap-bar-enter-from,
+.snap-bar-leave-to {
+  opacity: 0;
+  transform: translateX(-50%) translateY(-12px) scale(0.94);
+}
+/* 离场前奏：Vue 先收缩淡出，随后窗口 alpha 淡出 */
+.snap-panel.snap-exit {
+  opacity: 0;
+  transform: translateX(-50%) translateY(-8px) scale(0.96);
+  transition:
+    opacity 0.13s var(--ease-in),
+    transform 0.13s var(--ease-in);
+}
 /*
  * 矩形默认 fill-8 / 悬浮 fill-18（前三组一致）。
  *

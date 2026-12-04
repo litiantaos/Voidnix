@@ -23,37 +23,6 @@ mod inner {
     use crate::extensions::window_manager::platform::do_get_screens;
     use crate::extensions::window_manager::ScreenInfo;
 
-    #[link(name = "CoreFoundation", kind = "framework")]
-    extern "C" {
-        fn CFRunLoopTimerCreate(
-            alloc: *mut std::ffi::c_void,
-            fire_date: f64,
-            interval: f64,
-            flags: u32,
-            order: i64,
-            callout: unsafe extern "C" fn(*mut std::ffi::c_void, *mut std::ffi::c_void),
-            context: *mut std::ffi::c_void,
-        ) -> *mut std::ffi::c_void;
-        fn CFRunLoopAddTimer(
-            rl: *mut std::ffi::c_void,
-            timer: *mut std::ffi::c_void,
-            mode: *mut std::ffi::c_void,
-        );
-        fn CFRunLoopRemoveTimer(
-            rl: *mut std::ffi::c_void,
-            timer: *mut std::ffi::c_void,
-            mode: *mut std::ffi::c_void,
-        );
-        fn CFAbsoluteTimeGetCurrent() -> f64;
-        fn CFRunLoopGetCurrent() -> *mut std::ffi::c_void;
-        static kCFRunLoopCommonModes: *mut std::ffi::c_void;
-        fn CFRelease(cf: *mut std::ffi::c_void);
-    }
-
-    struct SendTimer(*mut std::ffi::c_void);
-    unsafe impl Send for SendTimer {}
-    unsafe impl Sync for SendTimer {}
-
     // ── 静态状态 ──────────────────────────────────────────────────────────
 
     /// 配对持有 monitor 对象 + 其 handler block（H5，同 click_monitor.rs）。
@@ -71,9 +40,12 @@ mod inner {
     unsafe impl Sync for MonitorHandles {}
 
     static ENABLED: AtomicBool = AtomicBool::new(false);
+    /// 面板显示后，鼠标先离开顶部触发区再回到顶部即关闭；避免唤出瞬间自关。
+    static TOP_CLOSE_ARMED: AtomicBool = AtomicBool::new(false);
+    /// 顶部关闭后抑制再次唤出，直到鼠标离开触发区；否则同一次回顶会“关了又开”。
+    static TOP_CLOSE_SUPPRESS: AtomicBool = AtomicBool::new(false);
     static APP: Mutex<Option<AppHandle>> = Mutex::new(None);
     static MONITOR: Mutex<Option<MonitorHandles>> = Mutex::new(None);
-    static HIDE_TIMER: Mutex<Option<SendTimer>> = Mutex::new(None);
 
     struct SnapState {
         custom_width: f64,
@@ -91,7 +63,6 @@ mod inner {
 
     const TRIGGER_ZONE_HEIGHT: f64 = 6.0;
     const PANEL_TOP_GAP: f64 = 8.0;
-    const HIDE_DELAY_SEC: f64 = 0.4;
 
     /// 与 SnapPanel.vue 同步：p-3×2 + n×w-14 + (n-1)×gap-3；高 p-3×2 + h-14 = 80。
     /// n = 5（单屏）/ 6（多屏，末组 prev/next display）。
@@ -114,11 +85,6 @@ mod inner {
 
     fn current_screen_count() -> usize {
         do_get_screens().len().max(1)
-    }
-
-    /// 面板尺寸（show/hide 动画 target 权威源，按当前屏数动态宽）。
-    pub(crate) fn panel_dimensions() -> (f64, f64) {
-        (panel_width_for(current_screen_count()), panel_height())
     }
 
     // ── 屏幕工具 ──────────────────────────────────────────────────────────
@@ -183,118 +149,73 @@ mod inner {
 
     // ── 面板 show/hide ────────────────────────────────────────────────────
 
+    /// 单窗口 overlay：布局条和切换器共用 `window-switcher` 这一 NSWindow/WebView。
+    const OVERLAY_LABEL: &str = "window-switcher";
     fn get_snap_window(app: &AppHandle) -> Option<WebviewWindow> {
-        app.get_webview_window("snap-panel")
+        app.get_webview_window(OVERLAY_LABEL)
     }
 
-    fn show_panel(app: &AppHandle, screen: &ScreenInfo) {
-        let Some(window) = get_snap_window(app) else {
-            return;
-        };
-        let raw = match window.ns_window() {
-            Ok(r) => r,
-            Err(_) => return,
-        };
+    /// 兼容旧调用：单窗后不需要再抬独立 snap 窗口。
+    pub fn switcher_shown(_app: &AppHandle) {}
 
+    /// 兼容旧调用：单窗后布局条与切换器同显隐，无宽限。
+    pub fn switcher_closed() {}
+
+    fn show_panel(app: &AppHandle, _screen: &ScreenInfo) {
+        // 记录原前台应用 PID：布局命令据此定位要操作的窗口。
+        crate::platform::focus::capture_frontmost();
+        lock_or_recover(&STATE).visible = true;
+        TOP_CLOSE_ARMED.store(false, Ordering::SeqCst);
+        // 单窗口：布局条与切换器同窗；由切换器 show 统一注入 snap + switcher 数据
+        crate::extensions::window_manager::window_switcher::show_for_snap(app);
+    }
+
+    /// 注入布局条数据并显示（由切换器 show_impl 在同一窗口调用）。
+    pub fn inject_show(app: &AppHandle) {
+        // 布局面板开关关闭时，不把布局条注入同窗 overlay
+        if !ENABLED.load(Ordering::SeqCst) {
+            return;
+        }
+        lock_or_recover(&STATE).visible = true;
+        TOP_CLOSE_ARMED.store(false, Ordering::SeqCst);
         let state = lock_or_recover(&STATE);
         let cw = state.custom_width;
         let ch = state.custom_height;
         drop(state);
-
-        // 记录原前台应用 PID,layout 命令需要据此定位要操作的窗口。
-        // SnapPanel 不调 makeKeyWindow(只接收鼠标 hover/click),也不 activate
-        // NSApp —— 原前台 app 全程是 frontmost + key,菜单栏 / 输入焦点不动。
-        // PID 存入 platform::focus 唯一源。
-        crate::platform::focus::capture_frontmost();
-
         let screen_count = current_screen_count();
-        let target = compute_panel_rect(screen);
-        // SAFETY: ns_window 经 as_ref().unwrap()（raw 来自 ns_window() Ok 分支，非空）；
-        // setFrame_display:setAlphaValue:setIgnoresMouseEvents: 均为 NSWindow 标准方法
-        unsafe {
-            let ns_window = raw.cast::<NSWindow>().as_ref().unwrap();
-            ns_window.setFrame_display(target, true);
-            ns_window.setAlphaValue(0.0);
-            ns_window.setIgnoresMouseEvents(false);
+        // 布局条在 overlay 内固定定位：距窗口顶部 = 菜单栏高度 + 间距，
+        // 与 compute_panel_rect/is_in_panel_area 的同屏 inset 保持一致。
+        let (mx, my) = get_mouse_location();
+        let top = find_screen_for_point(mx, my)
+            .map(|screen| screen_top_inset(&screen) + PANEL_TOP_GAP)
+            .unwrap_or(PANEL_TOP_GAP);
+        if let Some(window) = get_snap_window(app) {
+            let _ = window.eval(format!(
+                "window.__snapPanelData={{w:{},h:{},screens:{},top:{:.0}}};window.dispatchEvent(new CustomEvent('__snap_panel_show'));",
+                cw as i32, ch as i32, screen_count, top
+            ));
         }
+    }
 
-        let _ = window.eval(format!(
-            "window.__snapPanelData={{w:{},h:{},screens:{}}};window.dispatchEvent(new CustomEvent('__snap_panel_show'));",
-            cw as i32, ch as i32, screen_count
-        ));
+    /// 离场前奏：让 Vue 先播自身收缩/淡出，再走 NSWindow alpha 淡出。
+    pub fn inject_prehide(app: &AppHandle) {
+        if let Some(window) = get_snap_window(app) {
+            let _ = window.eval("window.dispatchEvent(new CustomEvent('__snap_panel_prehide'))");
+        }
+    }
 
-        let mut state = lock_or_recover(&STATE);
-        state.visible = true;
+    /// 隐藏布局条（由切换器 hide_impl 在同一窗口调用）。
+    pub fn inject_hide(app: &AppHandle) {
+        lock_or_recover(&STATE).visible = false;
+        if let Some(window) = get_snap_window(app) {
+            let _ = window.eval("window.dispatchEvent(new CustomEvent('__snap_panel_hide'))");
+        }
     }
 
     fn hide_panel_impl(app: &AppHandle) {
-        cancel_hide_timer();
-
-        let Some(window) = get_snap_window(app) else {
-            return;
-        };
-        let _ = window.eval("window.dispatchEvent(new CustomEvent('__snap_panel_hide'))");
-
         lock_or_recover(&STATE).visible = false;
-
-        // 焦点归还不在此处：hide 经 Vue → hide_snap_panel 做 alpha 淡出，
-        // 动画结束后再 restore_captured，避免中途抢焦点导致离场卡顿。
-    }
-
-    // ── Hide timer ────────────────────────────────────────────────────────
-
-    unsafe extern "C" fn hide_timer_callback(
-        _timer: *mut std::ffi::c_void,
-        _info: *mut std::ffi::c_void,
-    ) {
-        let app_opt = lock_or_recover(&APP).clone();
-        let Some(app) = app_opt else { return };
-        let app_clone = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            hide_panel_impl(&app_clone);
-        });
-    }
-
-    fn schedule_hide_timer() {
-        let mut guard = lock_or_recover(&HIDE_TIMER);
-        if guard.is_some() {
-            return;
-        }
-        // SAFETY: CFRunLoopTimerCreate/Create 系列为 CoreFoundation C API；
-        // callout = hide_timer_callback（unsafe extern "C" fn，签名匹配）；
-        // context 传 null。timer null 检查后 CFRunLoopAddTimer 加入当前 runloop
-        // （本函数在主线程调用），所有权转入 SendTimer 由 cancel 时 CFRelease
-        unsafe {
-            let now = CFAbsoluteTimeGetCurrent();
-            let timer = CFRunLoopTimerCreate(
-                std::ptr::null_mut(),
-                now + HIDE_DELAY_SEC,
-                0.0,
-                0,
-                0,
-                hide_timer_callback,
-                std::ptr::null_mut(),
-            );
-            if timer.is_null() {
-                return;
-            }
-            let rl = CFRunLoopGetCurrent();
-            CFRunLoopAddTimer(rl, timer, kCFRunLoopCommonModes);
-            *guard = Some(SendTimer(timer));
-        }
-    }
-
-    fn cancel_hide_timer() {
-        let mut guard = lock_or_recover(&HIDE_TIMER);
-        if let Some(st) = guard.take() {
-            // SAFETY: st.0 是已创建的 CFRunLoopTimer（start 时 null 检查通过），
-            // 同一 runloop + common modes 配对 Remove；CFRelease 释放 timer 所有权
-            unsafe {
-                let rl = CFRunLoopGetCurrent();
-                CFRunLoopRemoveTimer(rl, st.0, kCFRunLoopCommonModes);
-                CFRelease(st.0);
-            }
-        }
+        // 单窗口 A：布局条与切换器一起出现/消失
+        crate::extensions::window_manager::window_switcher::hide_for_snap(app);
     }
 
     // ── 鼠标事件 ──────────────────────────────────────────────────────────
@@ -333,22 +254,34 @@ mod inner {
         let visible = lock_or_recover(&STATE).visible;
 
         if visible {
-            let in_area = screen
+            let in_trigger = screen
                 .as_ref()
-                .is_some_and(|s| is_in_trigger_zone(mx, my, s) || is_in_panel_area(mx, my, s));
-            if in_area {
-                cancel_hide_timer();
-                forward_mouse_to_snap_panel(mx, my);
-            } else {
-                schedule_hide_timer();
-            }
-        } else {
-            if let Some(screen) = screen {
-                if is_in_trigger_zone(mx, my, &screen) {
-                    let app_opt = lock_or_recover(&APP).clone();
-                    if let Some(app) = app_opt {
-                        show_panel(&app, &screen);
+                .is_some_and(|s| is_in_trigger_zone(mx, my, s));
+            if in_trigger {
+                // 唤出后鼠标先离开顶部（armed），再次回到顶部 = 关闭整个 overlay
+                if TOP_CLOSE_ARMED.load(Ordering::SeqCst) {
+                    TOP_CLOSE_SUPPRESS.store(true, Ordering::SeqCst);
+                    if let Some(app) = lock_or_recover(&APP).clone() {
+                        hide_panel_impl(&app);
                     }
+                }
+            } else {
+                TOP_CLOSE_ARMED.store(true, Ordering::SeqCst);
+                let in_area = screen.as_ref().is_some_and(|s| is_in_panel_area(mx, my, s));
+                // 单窗口 A：布局条与切换器同显隐，鼠标离开布局条不收起 overlay
+                if in_area {
+                    forward_mouse_to_snap_panel(mx, my);
+                }
+            }
+        } else if let Some(screen) = screen {
+            let in_trigger = is_in_trigger_zone(mx, my, &screen);
+            if !in_trigger {
+                // 离开顶部后才解除关闭抑制，下一次回顶才会重新唤出
+                TOP_CLOSE_SUPPRESS.store(false, Ordering::SeqCst);
+            } else if !TOP_CLOSE_SUPPRESS.load(Ordering::SeqCst) {
+                let app_opt = lock_or_recover(&APP).clone();
+                if let Some(app) = app_opt {
+                    show_panel(&app, &screen);
                 }
             }
         }
@@ -425,7 +358,6 @@ mod inner {
 
     pub fn stop() {
         ENABLED.store(false, Ordering::SeqCst);
-        cancel_hide_timer();
 
         let mut guard = lock_or_recover(&MONITOR);
         if let Some(mh) = guard.take() {
@@ -441,7 +373,7 @@ mod inner {
 
         let app_opt = lock_or_recover(&APP).take();
         if let Some(app) = &app_opt {
-            // 仅当 snap-panel 当前可见时才隐藏 + restore focus。
+            // 仅当 overlay 当前可见时才隐藏 + restore focus。
             // 用户在主窗口设置界面点开关关闭时 panel 并未显示，无条件 hide_panel_impl
             // 会触发 restore_captured() → deactivate self → 主窗口失焦隐藏（回归）。
             hide_panel(app);
@@ -457,10 +389,6 @@ mod inner {
     }
 
     /// 面板逻辑可见（show 后至 hide 发起前）；供 hide 动画结束时条件 restore。
-    pub fn is_panel_visible() -> bool {
-        lock_or_recover(&STATE).visible
-    }
-
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -500,9 +428,6 @@ mod inner {
 #[cfg(not(target_os = "macos"))]
 mod inner {
     use tauri::AppHandle;
-    pub(crate) fn panel_dimensions() -> (f64, f64) {
-        (0.0, 0.0)
-    }
     pub fn set_size(_cw: f64, _ch: f64) {}
     pub fn start(_app: AppHandle) {}
     pub fn stop() {}
@@ -510,17 +435,10 @@ mod inner {
         false
     }
     pub fn hide_panel(_app: &AppHandle) {}
-    pub fn is_panel_visible() -> bool {
-        false
-    }
-}
-
-pub fn panel_dimensions() -> (f64, f64) {
-    inner::panel_dimensions()
-}
-
-pub fn is_panel_visible() -> bool {
-    inner::is_panel_visible()
+    pub fn switcher_shown(_app: &AppHandle) {}
+    pub fn switcher_closed() {}
+    pub fn inject_show(_app: &AppHandle) {}
+    pub fn inject_hide(_app: &AppHandle) {}
 }
 
 pub fn set_snap_size(custom_width: f64, custom_height: f64) {
@@ -537,4 +455,29 @@ pub fn stop_drag_monitor() {
 
 pub fn hide_panel(app: &tauri::AppHandle) {
     inner::hide_panel(app);
+}
+
+pub fn inject_show(app: &tauri::AppHandle) {
+    inner::inject_show(app);
+}
+
+pub fn inject_prehide(app: &tauri::AppHandle) {
+    #[cfg(target_os = "macos")]
+    inner::inject_prehide(app);
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
+pub fn inject_hide(app: &tauri::AppHandle) {
+    inner::inject_hide(app);
+}
+
+/// 联动切换器已呈现：抬升 snap 面板并取消隐藏计时。
+pub fn on_switcher_shown(app: &tauri::AppHandle) {
+    inner::switcher_shown(app);
+}
+
+/// 联动切换器已关闭：给 snap 面板留出回顶部点布局的宽限期。
+pub fn on_switcher_closed() {
+    inner::switcher_closed();
 }

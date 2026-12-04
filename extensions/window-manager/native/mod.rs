@@ -1,7 +1,9 @@
 use crate::runtime::registry::Extension;
 use serde::{Deserialize, Serialize};
 
+mod platform;
 mod window_snap;
+pub mod window_switcher;
 
 /// 自定义尺寸 floor/cap（权威源，TS config.ts BOUNDS 须手动同步，
 /// check:wm-bounds CI 强制约束）。
@@ -17,102 +19,31 @@ impl Extension for WindowManagerExtension {
         "window-manager"
     }
 
-    // snap-panel 窗口创建 deferred 到 bootstrap 后（spawn_blocking 不阻塞 join_all）。
+    // 单窗口 overlay 创建 deferred 到 bootstrap 后（spawn_blocking 不阻塞 join_all）。
     // 读 config.json 判断 enabled：仅启用时创建（省一个常驻 WebContent 进程 ~30-50MB）。
     // build 与 configure 分两步：build 在 worker 线程（内部 dispatch 到空闲主线程，无死锁），
     // configure 在 run_on_main_thread 闭包内（apply_mica_material 需 MainThreadMarker）。
     async fn setup(&self, app: &tauri::AppHandle) -> tauri::Result<()> {
+        // 窗口切换器快捷键钩子：无条件注册，是否生效由前端键位注册决定
+        //（switcherEnabled 为 false 时前端注销键位，钩子永不触发）；面板窗口首次
+        // 唤出才创建（非用户零成本）。
+        window_switcher::register_shortcut_hook();
         let app_clone = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            // 读 config.json：未启用则跳过创建
             let enabled = crate::runtime::storage::ext_data_dir(&app_clone, "window-manager")
                 .ok()
                 .and_then(|d| std::fs::read_to_string(d.join("config.json")).ok())
                 .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
                 .and_then(|v| v.get("enabled").and_then(|b| b.as_bool()))
                 .unwrap_or(false);
-            if !enabled {
-                return;
+            if enabled {
+                // 单窗口 overlay：布局条与切换器共用；预建避免首次 hover 冷启动
+                window_switcher::prepare_window(&app_clone);
             }
-            build_snap_panel(&app_clone);
-            let (tx, rx) = std::sync::mpsc::channel();
-            let app2 = app_clone.clone();
-            let _ = app_clone.run_on_main_thread(move || {
-                configure_snap_panel(&app2);
-                let _ = tx.send(());
-            });
-            let _ = rx.recv_timeout(std::time::Duration::from_secs(10));
         });
         Ok(())
     }
 }
-
-/// snap-panel 窗口配置：Mica 材质底 + NonactivatingPanel + 跨 Space + 原生阴影。
-/// 窗口尺寸精简为面板大小（show_panel 定位），CSS box-shadow 会被窗口裁剪故用原生阴影。
-#[cfg(target_os = "macos")]
-fn configure_snap_panel(app: &tauri::AppHandle) {
-    use objc2_app_kit::{NSWindow as SnapNSWindow, NSWindowCollectionBehavior};
-    use tauri::Manager;
-    let Some(window) = app.get_webview_window("snap-panel") else {
-        return;
-    };
-    let Ok(raw) = window.ns_window() else { return };
-    let raw = raw.cast::<SnapNSWindow>();
-    let Some(ns_window) = (unsafe { raw.as_ref() }) else {
-        return;
-    };
-    // Mica 材质底（contentView 圆角 10 + NSVisualEffectView + 子视图非透明 + 窗口本体透明）
-    crate::platform::window::apply_mica_material(ns_window, 10.0);
-    // 强制主题在 snap-panel 也生效（读 set_window_appearance 缓存）
-    crate::platform::window::apply_cached_appearance(&window);
-    // SAFETY: raw 来自 window.ns_window()（上方 Ok 分支保证句柄有效）；ns_window 经
-    // as_ref Some 分支二次非空校验。所有 msg_send 均为 NSWindow 标准选择子
-    // （setLevel:/setCollectionBehavior/setAlphaValue/orderFrontRegardless/setHasShadow:
-    // /setAcceptsMouseMovedEvents:），参数类型匹配。convert_to_panel 内部自管 null 检查。
-    unsafe {
-        crate::platform::panel::convert_to_panel(raw.cast());
-        ns_window.setLevel(objc2_app_kit::NSStatusWindowLevel + 1);
-        let behavior = NSWindowCollectionBehavior::FullScreenAuxiliary
-            | NSWindowCollectionBehavior::Transient
-            | NSWindowCollectionBehavior::CanJoinAllSpaces;
-        ns_window.setCollectionBehavior(behavior);
-        ns_window.setIgnoresMouseEvents(true);
-        let _: () = objc2::msg_send![ns_window, setAcceptsMouseMovedEvents: true];
-        ns_window.setAlphaValue(0.0);
-        ns_window.orderFrontRegardless();
-        ns_window.setHasShadow(true);
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn configure_snap_panel(_app: &tauri::AppHandle) {}
-
-/// 仅创建 snap-panel 窗口（WebviewWindowBuilder::build），不含材质/面板配置。
-/// 可在任意非主线程调用：build 内部 dispatch 到主线程，主线程 run loop 空闲时执行。
-/// **禁止**在 run_on_main_thread 同步闭包内调用——build 的 dispatch + 同步等待
-/// 会与正在执行该闭包的主线程死锁（主线程卡死 → 整个 UI 无响应）。
-/// 材质配置（configure_snap_panel）需 MainThreadMarker，须在主线程闭包内单独调用。
-#[cfg(target_os = "macos")]
-fn build_snap_panel(app: &tauri::AppHandle) {
-    use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
-    if app.get_webview_window("snap-panel").is_some() {
-        return;
-    }
-    let url = WebviewUrl::App("snap-panel.html".into());
-    let _ = WebviewWindowBuilder::new(app, "snap-panel", url)
-        .title("")
-        .inner_size(600.0, 300.0)
-        .resizable(false)
-        .decorations(false)
-        .transparent(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .visible(false)
-        .build();
-}
-
-#[cfg(not(target_os = "macos"))]
-fn build_snap_panel(_app: &tauri::AppHandle) {}
 
 /// 单屏几何。
 ///
@@ -284,8 +215,6 @@ mod tests {
     }
 }
 
-mod platform;
-
 #[tauri::command]
 pub async fn set_frontmost_window_layout(
     app: tauri::AppHandle,
@@ -308,20 +237,19 @@ pub async fn set_window_manager_enabled(
     app: tauri::AppHandle,
     enabled: bool,
 ) -> Result<(), String> {
-    // build 在 tokio worker（闭包外）：WebviewWindowBuilder::build 内部 dispatch 到
-    // 空闲主线程，无死锁。禁止放进 run_on_main_thread 同步闭包——build 的 dispatch +
-    // 同步等待会与正在执行闭包的主线程死锁（主线程卡死 → UI 无响应）。
     if enabled {
-        build_snap_panel(&app);
+        // 运行时首次启用预建 overlay（与 setup 同款幂等路径：已存在则跳过），
+        // 首次 hover 不冷启动。build 内部 dispatch 到主线程，须在 worker 线程调用
+        //（禁止放进 run_on_main_thread 同步闭包——build 的 dispatch + 同步等待
+        // 会与正在执行闭包的主线程死锁）。
+        let app_prebuild = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            window_switcher::prepare_window(&app_prebuild);
+        });
     }
-    // configure_snap_panel 需 MainThreadMarker（apply_mica_material），必须在主线程；
-    // do_set_window_manager_enabled 启停 drag monitor 也需主线程。
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     let app_clone = app.clone();
     app.run_on_main_thread(move || {
-        if enabled {
-            configure_snap_panel(&app_clone);
-        }
         platform::do_set_window_manager_enabled(&app_clone, enabled);
         let _ = tx.send(());
     })
@@ -334,115 +262,4 @@ pub async fn set_window_manager_enabled(
 #[tauri::command]
 pub fn set_snap_size(width: f64, height: f64) {
     platform::do_set_snap_size(width, height);
-}
-
-/// snap-panel 进出场：淡入淡出 + 轻微纵向位移动画（尺寸固定，无 reflow）。
-/// 进：自上滑入 + fade in（easeOut）；出：上移淡出（easeIn）。系统浮层手感。
-const SNAP_PANEL_ANIM_SECS: f64 = 0.2;
-/// AppKit 坐标 y 向上；正值 = 起点/终点更靠屏幕上方（自顶缘滑入/滑出）。
-const SNAP_PANEL_SLIDE_PT: f64 = 10.0;
-
-#[tauri::command]
-pub async fn show_snap_panel(app: tauri::AppHandle) -> Result<(), String> {
-    use objc2_foundation::{NSPoint, NSRect, NSSize};
-    use tauri::Manager;
-    let (tx, rx) = std::sync::mpsc::channel::<()>();
-    let app_clone = app.clone();
-    app.run_on_main_thread(move || {
-        if let Some(w) = app_clone.get_webview_window("snap-panel") {
-            let (pw, ph) = window_snap::panel_dimensions();
-            // SAFETY: setFrame/setAlpha/makeKeyAndOrderFront 均为 NSWindow 标准方法。
-            // show_panel 已把窗口放到满尺寸目标位；此处只抬高 y 作滑入起点，宽高不变。
-            unsafe {
-                if let Ok(raw) = w.ns_window() {
-                    if let Some(ns) = raw.cast::<objc2_app_kit::NSWindow>().as_ref() {
-                        let cur = ns.frame();
-                        // 锁定满尺寸（避免前次离场残留半透明小帧）
-                        let x = cur.origin.x + cur.size.width / 2.0 - pw / 2.0;
-                        let y = cur.origin.y + cur.size.height / 2.0 - ph / 2.0;
-                        ns.setFrame_display(
-                            NSRect::new(
-                                NSPoint::new(x, y + SNAP_PANEL_SLIDE_PT),
-                                NSSize::new(pw, ph),
-                            ),
-                            false,
-                        );
-                        ns.setAlphaValue(0.0);
-                        // NonactivatingPanel：makeKey 不抢前台 app
-                        let _: () = objc2::msg_send![
-                            ns,
-                            makeKeyAndOrderFront: std::ptr::null::<objc2::runtime::AnyObject>()
-                        ];
-                        // 滑入落位：淡入 + 下滑到目标位
-                        crate::platform::window::animate_panel(
-                            ns,
-                            Some(1.0),
-                            NSRect::new(NSPoint::new(x, y), NSSize::new(pw, ph)),
-                            SNAP_PANEL_ANIM_SECS,
-                            true,
-                        );
-                    }
-                }
-            }
-        }
-        let _ = tx.send(());
-    })
-    .map_err(|e| e.to_string())?;
-    rx.recv_timeout(std::time::Duration::from_secs(10))
-        .map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn hide_snap_panel(app: tauri::AppHandle) -> Result<(), String> {
-    use objc2_foundation::{NSPoint, NSRect, NSSize};
-    use tauri::Manager;
-    let (tx, rx) = std::sync::mpsc::channel::<()>();
-    let app_clone = app.clone();
-    app.run_on_main_thread(move || {
-        if let Some(w) = app_clone.get_webview_window("snap-panel") {
-            let (pw, ph) = window_snap::panel_dimensions();
-            // SAFETY: setIgnoresMouseEvents / frame 均为 NSWindow 标准 API。
-            unsafe {
-                if let Ok(raw) = w.ns_window() {
-                    if let Some(ns) = raw.cast::<objc2_app_kit::NSWindow>().as_ref() {
-                        ns.setIgnoresMouseEvents(true);
-                        let cur = ns.frame();
-                        let x = cur.origin.x + cur.size.width / 2.0 - pw / 2.0;
-                        let y = cur.origin.y + cur.size.height / 2.0 - ph / 2.0;
-                        // 终点：上移 10pt + 淡出，宽高仍满尺寸
-                        crate::platform::window::animate_panel(
-                            ns,
-                            Some(0.0),
-                            NSRect::new(
-                                NSPoint::new(x, y + SNAP_PANEL_SLIDE_PT),
-                                NSSize::new(pw, ph),
-                            ),
-                            SNAP_PANEL_ANIM_SECS,
-                            false,
-                        );
-                    }
-                }
-            }
-            // 焦点归还等动画结束，避免中途抢前台
-            #[cfg(target_os = "macos")]
-            {
-                let delay = std::time::Duration::from_secs_f64(SNAP_PANEL_ANIM_SECS + 0.02);
-                let app_restore = app_clone.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(delay);
-                    let _ = app_restore.run_on_main_thread(|| {
-                        if !window_snap::is_panel_visible() {
-                            crate::platform::focus::restore_captured();
-                        }
-                    });
-                });
-            }
-        }
-        let _ = tx.send(());
-    })
-    .map_err(|e| e.to_string())?;
-    rx.recv_timeout(std::time::Duration::from_secs(10))
-        .map_err(|e| e.to_string())?;
-    Ok(())
 }

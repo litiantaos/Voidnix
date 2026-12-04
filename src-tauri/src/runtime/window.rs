@@ -338,7 +338,7 @@ pub fn set_window_appearance(app: tauri::AppHandle, mode: String) {
             let _ = (&window, &mode);
         }
     });
-    // 广播主题变更：invisible 子窗口（screenshot/snap-panel）的 setAppearance 不会触发
+    // 广播主题变更：invisible 子窗口（screenshot/window-switcher）的 setAppearance 不会触发
     // WKWebView matchMedia change 事件，pin 窗口根本没有 setAppearance。
     // 统一靠事件通知所有子窗口前端更新 DOM data-theme。
     let _ = app.emit("appearance-changed", &mode_for_emit);

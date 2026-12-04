@@ -76,7 +76,7 @@ static PLACEMENT_VIS: Mutex<Option<PlacementVis>> = Mutex::new(None);
 
 /// 最近一次 set_window_appearance 锁定的 mode（"light"/"dark"/"auto"）。
 /// None = 未设置（首次启动，等价跟随系统）。invisible 创建的子窗口（screenshot/
-/// snap-panel）经 apply_cached_appearance 据此设原生 appearance；visible 创建的
+/// window-switcher）经 apply_cached_appearance 据此设原生 appearance；visible 创建的
 /// pin 窗口不可设（setAppearance 死锁），改由前端 get_cached_appearance 命令读取。
 static WINDOW_APPEARANCE: Mutex<Option<String>> = Mutex::new(None);
 
@@ -491,8 +491,8 @@ pub fn restore_window_order(window: &tauri::WebviewWindow, make_key: bool) {
 
 /// window 级动画原语：单 group 同步 **alpha + frame**（NSAnimationContext + 窗口
 /// animator，系统曲线）。窗口 alpha/位移由窗口服务器合成，不经 AppKit view 重绘
-/// 管线（view 层动画在该场景实测不提交渲染）；snap-panel 进出场与 toast 行进出场/
-/// 堆叠补位共用。`alpha` 为 None 时仅动画 frame（toast 旧行补位不动 alpha）。
+/// 管线（view 层动画在该场景实测不提交渲染）；window-manager overlay 进出场与
+/// toast 行进出场/堆叠补位共用。`alpha` 为 None 时仅动画 frame（toast 旧行补位不动 alpha）。
 pub fn animate_panel(
     ns_window: &NSWindow,
     alpha: Option<f64>,
@@ -534,8 +534,8 @@ pub fn animate_panel(
 /// transparent:true 只让 WKWebView canvas 透明，CALayer 默认仍 opaque 会盖住材质）。
 /// 鼠标穿透由 [`capture_mouse_events`] / SkyLight event shape 处理，不在此层。
 ///
-/// corner_radius 经 contentView CALayer 裁剪：主窗口 16（= radius-window）/
-/// snap-panel 10（= radius-panel）。
+/// corner_radius 经 contentView CALayer 裁剪：主窗口 16（= radius-window）。
+/// （窗口管理 overlay 不走 Mica——整屏 BehindWindow 模糊代价高，实底 CSS 承担。）
 /// 材质：HeaderView 比 Popover 更密、白染更重，花壁纸上色噪更少仍保留实时模糊。
 /// 不用 UnderWindowBackground(21)（近不透明、静态染壁纸色）；不用 WindowBackground(12)
 /// （Apple 定性 opaque，无模糊透出）。
@@ -607,7 +607,7 @@ pub fn apply_window_appearance(window: &tauri::WebviewWindow, mode: &str) {
     use objc2_app_kit::{NSAppearance, NSAppearanceCustomization};
     use objc2_foundation::ns_string;
 
-    // 缓存 mode：invisible 子窗口（screenshot/snap-panel）经 apply_cached_appearance
+    // 缓存 mode：invisible 子窗口（screenshot/window-switcher）经 apply_cached_appearance
     // 据此设原生 appearance；pin 窗口经 get_cached_appearance 命令由前端读取。
     *lock_or_recover(&WINDOW_APPEARANCE) = Some(mode.to_string());
 
@@ -627,7 +627,7 @@ pub fn apply_window_appearance(window: &tauri::WebviewWindow, mode: &str) {
     ns_window.setAppearance(appearance.as_deref());
 }
 
-/// invisible 创建的子窗口（screenshot/snap-panel）调用：按缓存的 mode 设原生 appearance。
+/// invisible 创建的子窗口（screenshot/window-switcher）调用：按缓存的 mode 设原生 appearance。
 /// pin 窗口 visible 创建不调此函数（setAppearance 死锁），改由前端 get_cached_appearance 读取。
 pub fn apply_cached_appearance(window: &tauri::WebviewWindow) {
     // mode 独立语句绑定：guard 在分号处 drop 释放锁，避免 if let scrutinee 临时值

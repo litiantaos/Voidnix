@@ -158,3 +158,91 @@ fn parse_key_code(name: &str) -> Option<u16> {
         _ => return None,
     })
 }
+
+// ── 全局修饰键监听（窗口切换器「松手确认」）─────────────────────────────
+//
+// 全局快捷键只上报按键 Pressed/Released，Option 修饰键单独松开不会形成快捷键
+// 事件；Cmd+Tab 式交互需要 flagsChanged 监听。同时装 global + local：
+// - global 覆盖面板失 key（事件发往其它 app）的情形；
+// - local 覆盖 NonactivatingPanel 作为 key window 时事件发往本 app 的情形。
+// 回调在 AppKit 事件线程调用，闭包自行决定是否切主线程。
+
+use block2::RcBlock;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags};
+use std::ptr::NonNull;
+use std::sync::Arc;
+
+type GlobalOptionBlock = RcBlock<dyn Fn(NonNull<NSEvent>)>;
+type LocalOptionBlock = RcBlock<dyn Fn(NonNull<NSEvent>) -> *mut NSEvent>;
+
+/// 成对持有的 Option 松开监听（monitor token + handler block 必须同生命周期，
+/// 否则 block 被释放后事件回调悬垂）。
+pub struct OptionReleaseMonitors {
+    global: Option<Retained<AnyObject>>,
+    local: Option<Retained<AnyObject>>,
+    _blocks: (GlobalOptionBlock, LocalOptionBlock),
+}
+
+/// 当前是否按住 Option（NSEvent 修饰键状态）。
+pub fn option_is_down() -> bool {
+    NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Option)
+}
+
+/// 事件的修饰键状态是否已不含 Option。flagsChanged 的 flags 是变化后的状态。
+fn option_released(event: NonNull<NSEvent>) -> bool {
+    // SAFETY: 回调期间 event 有效
+    !unsafe { event.as_ref() }
+        .modifierFlags()
+        .contains(NSEventModifierFlags::Option)
+}
+
+/// 监听全局 / 本 app 的 Option 松开；返回成对监听器，须经
+/// [`remove_option_release`] 注销。`callback` 在 Option 不再按住的 flagsChanged 时调用。
+pub fn on_option_release<F>(callback: F) -> OptionReleaseMonitors
+where
+    F: Fn() + Send + Sync + 'static,
+{
+    let callback = Arc::new(callback);
+    let global_cb = callback.clone();
+    let global_block = RcBlock::new(move |event: NonNull<NSEvent>| {
+        if option_released(event) {
+            global_cb();
+        }
+    });
+    let local_cb = callback;
+    let local_block = RcBlock::new(move |event: NonNull<NSEvent>| {
+        if option_released(event) {
+            local_cb();
+        }
+        event.as_ptr()
+    });
+    let global = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(
+        NSEventMask::FlagsChanged,
+        &global_block,
+    );
+    // SAFETY: block 返回传入的合法 event 指针（原样放行）
+    let local = unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+            NSEventMask::FlagsChanged,
+            &local_block,
+        )
+    };
+    OptionReleaseMonitors {
+        global,
+        local,
+        _blocks: (global_block, local_block),
+    }
+}
+
+/// 注销 [`on_option_release`] 返回的监听器。
+pub fn remove_option_release(monitors: &OptionReleaseMonitors) {
+    // SAFETY: token 来自对应 add...Monitor，只 remove 一次
+    if let Some(monitor) = &monitors.global {
+        unsafe { NSEvent::removeMonitor(monitor) };
+    }
+    if let Some(monitor) = &monitors.local {
+        unsafe { NSEvent::removeMonitor(monitor) };
+    }
+}

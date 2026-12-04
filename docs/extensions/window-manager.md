@@ -1,14 +1,17 @@
 # window-manager
 
-拖动窗口，自动分屏。鼠标移至**任意屏**顶部中心触发区滑出 snap 面板，点击分区将前台窗口贴到对应布局。
+拖动窗口，自动分屏。鼠标移至**任意屏**顶部中心触发区，与窗口切换器共用同一个全屏 overlay：顶部布局条、中间切换器，两者同窗独立。
 
 ## 能力
 
 - 开关：`config.enabled`（watch immediate → `set_window_manager_enabled`）
-- **snap-panel 窗口生命周期**：`setup` 读 config.json，`enabled=true` 才懒创建窗口（省一个常驻 WebContent 进程）；禁用不销毁——WKWebView teardown 抛 C++ foreign exception，仅停 drag monitor + 隐藏（alpha=0）；重新启用时 build 幂等跳过 + 重配置
+- **单窗口 overlay 生命周期**：布局条与切换器共用一个 `window-switcher` NSWindow/WebView；布局启用即预建（启动配置启用走 `setup`，运行时开关翻转到启用走 `set_window_manager_enabled` 内 spawn_blocking `prepare_window`，幂等跳过已存在窗口——首次 hover 不冷启动）；切换器快捷键首次唤出才创建；禁用只停 drag monitor，不再销毁 WKWebView（teardown 会抛 C++ foreign exception）
 - 自定义尺寸：`customWidth` / `customHeight`（floor/cap 权威在 `native/mod.rs`，CI `check:wm-bounds` 镜像 TS `BOUNDS`）
 - 布局：四角 / 上下半 / 左右半 / 全屏 / 居中 / 自定义居中尺寸
 - **多屏**：布局相对窗口所在屏；多屏时面板末组提供 prev/next display（相对几何映射到邻屏）
+- **窗口切换器**：`Option+Tab` 唤出同一个全屏 overlay，按应用分组浏览全部窗口缩略图，按住 Option 循环、松开切换
+- **同窗同显隐**：顶部悬浮与 `Option+Tab` 都打开这唯一一个 overlay；布局条在顶、切换器居中；点外部 / Esc / 选窗口 / 点布局一起关闭
+- **设置分组**：「窗口布局」（布局面板开关 / 自定义尺寸）与「窗口切换」（切换面板开关 / 快捷键，无副标题）分开显示
 
 ## 多屏坐标
 
@@ -41,10 +44,13 @@
 
 ## 架构
 
-- `native/mod.rs`：扩展入口、命令、`ScreenInfo`、snap-panel 进出场动画
+- `native/mod.rs`：扩展入口、命令、`ScreenInfo`；单窗口 overlay 预建
 - `native/platform.rs`：枚屏、布局计算、AX / AppleScript 应用
-- `native/window_snap.rs`：全局/本地 mouseMoved、触发区、面板 show/hide
-- `windows/SnapPanel.vue`：分区 UI；`__snapPanelData.screens > 1` 时显示跨屏组
+- `native/window_snap.rs`：全局/本地 mouseMoved、触发区；向同窗 overlay 注入布局条 show/hide
+- `native/window_switcher.rs`：唯一 overlay 窗口——枚举 / 分组 / 缩略图采集与缓存 / 同窗 show-hide（注入布局条 + 切换器）/ 快捷键钩子
+- `windows/SnapPanel.vue`：顶部布局条（嵌入 overlay）；`__snapPanelData.screens > 1` 时显示跨屏组
+- `windows/SwitcherPanel.vue` + `switcherLogic.ts`：中间切换器 UI 与纯逻辑（大图 + 窗口胶片 / 导航 / 初始下标映射）
+- `windows/WindowManagerOverlay.vue`：单窗口根——外部取消 / 两个子面板
 - `View.vue` / `config.ts`：设置页 + defineConfig
 
 需**设备控制权限**（AX）；未授权时走 System Events AppleScript。
@@ -53,8 +59,83 @@
 
 - `set_frontmost_window_layout` — layout + 可选 custom 尺寸 + prev_pid
 - `set_window_manager_enabled` / `set_snap_size`
-- `show_snap_panel` / `hide_snap_panel` — 仅动画与焦点归还，定位由 `window_snap::show_panel` 完成
+- `close_window` — 选中窗口的 `AXCloseButton` → `AXPress`；AX 失败经 WindowServer 轮询复核（窗口消失 = 已关），前端移除并顺延选中
+- `hide_window_switcher` — overlay 取消（淡出 + 焦点归还；两个视图一起关）
+- `switch_to_window` — pid + wid：overlay 淡出（不归还焦点）+ 后台聚焦序列
 
 ## 面板尺寸
 
-`p-3×2 + n×w-14 + (n−1)×gap-3`，高固定 80。单屏 n=5（352），多屏 n=6（420）。Rust `panel_dimensions()` 与 Vue 组数同步。
+`p-3×2 + n×w-14 + (n−1)×gap-3`，高固定 80。单屏 n=5（352），多屏 n=6（420）。Rust `panel_width_for()` 与 Vue 组数同步。
+
+## 窗口切换器（window switcher）
+
+`Option+Tab` 唤出覆盖面板，**像台前调度一样按应用分组**展示**全部**窗口（含其它 Space / 已最小化）的缩略图：每个 app 一张卡片，多窗口卡片的大图底部常显窗口胶片；**按住 Option 循环、松开即切到当前选中**（与系统 Cmd+Tab 同语义）。解决台前调度两个痛点：不占屏（按需唤出的覆盖层）、不限数量（全部窗口自适应网格，无搜索框）。独立于 snap 功能：`config.switcherEnabled`（默认开）控制键位注册。
+
+### 交互
+
+- 唤出：`globalShortcuts` id=`window-switcher`（默认 `Alt+Tab`，设置页可改键）；按住 Option 期间再按 Tab = **下一个应用**，`←→` / `↑↓` 可继续导航；**松开 Option = 提交当前选中并关闭面板**（Cmd+Tab 语义）。show 在途（冷启动等页面 / 枚举）的连按记 pending，面板呈现后补前进一项，不并发建窗
+- **每个 app 一张卡片**：大图显示选中窗口；**所有多窗口卡片**的大图底部常显一条**窗口胶片**——该 app 全部窗口的完整小缩略图（56×35，横向滚动；仅当前选中卡片的项 focus-ring 描边），叠在大图内、不额外占卡片高度；单窗口 app 无胶片，所有卡片等高，无空白行。没有当前窗口圆点，无搜索框、无按键提示
+- **点击卡片大图 / 标题 = 切到当前展示的窗口**；**点击胶片小图 = 直接切到该窗口**（悬浮小图只更新大图 / 标题，不切换）。悬浮卡片切换应用组，并恢复该组上次停留的窗口
+- 初始选中由 Rust 判定并随数据下发（`initialIndex`）：主窗未隐藏且前台 app 有窗口入列 → 平铺次项（上一窗口，Cmd+Tab 语义）；**当前窗口不在列表内**（从主界面唤出——主窗自身是 NonactivatingPanel、被排除；或前台 app 无窗口入列）→ 首项已是上一窗口，选首项
+- **关闭窗口**：选中卡片大图右上角 × 或 `Cmd+W`；`AXCloseButton` → `AXPress`，成功后本地移除并顺延选中（卡片阵列走 `TransitionGroup` FLIP 补位；窗口胶片双层——外层 `Transition` 整条淡出收起（缩到单窗时不再瞬时卸载）、内层 FLIP 行内补位），面板不关闭；**AX 失败 ≠ 未关闭**（目标窗口拆除期 AXPress 常在动作送达后报错、或窗口已被其它途径关闭）——Rust 以 WindowServer 事实轮询复核（150ms × 5，覆盖 app 异步关窗的动画期），窗口消失即视为已关并移除，仍存活（无关闭按钮 / app 拒绝关闭）才保留原卡片并记录错误
+- 键盘：`←→` 切换应用卡片、`↑↓` 卡片内轮换窗口（单窗口卡片退化为切换应用）、`Enter` 立即切换、`Esc` 关闭；选中项自动滚动到卡片 / 胶片可见位置
+- 鼠标：悬浮卡片（唤出后 250ms 内忽略合成 `mouseenter`，防 WebKit 按旧指针位置补发造成幽灵选中）切换应用；悬浮胶片小图预览该窗口；胶片可横向滚动（trackpad / 竖直滚轮自动转横向），窗口超过 4 个时可滚动查看；点主图 / 胶片即切换、点压暗空白取消。大图切换用 `Transition` 交叉淡入；小图叠在大图底部（非堆叠竖条），不额外占行、不互相遮挡、可目视比较
+- 取消（Esc / 点空白 / **面板失去 key**——点击另一块屏上的 app、系统弹窗抢焦点）淡出：Esc / 点空白把焦点还给唤出前的 app，失 key 路径不抢回已交给别处的焦点；切换 / 松手提交则直接聚焦目标（不归还）
+- 面板宽度随卡片数量自适应，上限取卡片宽的整数倍（4 × 280 + 左右各 1px 描边 = 1122px，否则余量被居中分到左右两侧、边距上下窄左右宽）；四周边距统一由卡片的 16px（Dialog p-4）内边距承担；无录屏权限时仅显示一行提示，瓦片回退 app 图标
+- 面板材质遵循设计系统：`panel-fill` / `panel-border` / `shadow-overlay` / `radius-panel`（实底，不透桌面）；缩略图井用 `fill-8` 底 + `border` 描边（媒体井在实底面板上须比 fill-ctrl/divider 深一档才可辨），选中用 `focus-ring-color` 单线，胶片底部用 dialog-chrome 渐隐；不在业务里硬编码 hex / rgba / color-mix
+
+松手提交链路：`show_impl` 的 `hold` 模式（仅快捷键路径）在面板呈现后安装 `platform/input.rs::on_option_release`（NSEvent 全局 + 本 app 双侧 `flagsChanged`），`hide_impl` 负责移除；监听回调切主线程后 `eval` 派发 `__switcher_commit`，前端复用点击同一条 `switch_to_window` 路径。面板呈现时若 Option 已松开（快速点按），直接派发 commit，不等不会到来的 flagsChanged。`hold=false` 用于 snap 联动等非按住场景。
+
+### 单窗口 overlay（One NSWindow / One WebView）
+
+- 布局条与切换器共用 `window-switcher` 一个 NSWindow/WebView；根组件 `WindowManagerOverlay.vue` 统一承载外部取消、`SnapPanel` 与 `SwitcherPanel`；不绘制整屏压暗层。
+- `window_snap::show_panel` 只负责触发区状态与 `window_switcher::show_for_snap`；切换器 `show_impl` 在同一窗口依次注入 `__snapPanelData/__snap_panel_show` 与 `__switcherData/__switcher_show`，两面板共享同一次 alpha/位移动画与 key 生命周期。
+- 关闭：`hide_impl` 先让 NSWindow alpha 淡出（两个面板保持在画面里一起淡出），淡出结束后再派发 `__switcher_hide` 与 `__snap_panel_hide`；点外部 / Esc / 选窗口 / 点布局均收起整个 overlay，不再有两个窗口的 orderFront、焦点交接或各自 hide 时序。
+- 顶部布局条在 overlay 内用 DOM 固定定位（z 层在切换器上方），不再有独立小窗；鼠标离开布局条不收起 overlay（模态层），布局条的 hover 仍由 Rust mouseMoved 转发。
+- 设置里的「跟随窗口布局面板显示」删除：两个视图总是一起出现、一起消失；布局开关只控制顶部条是否参与，切换器开关只控制中间面板。
+- 布局点击：`set_frontmost_window_layout` 应用后 `window_snap::hide_panel` 收起整个 overlay；切换器选窗口：`switch_to_window` 收起整个 overlay 并聚焦目标；此后重新悬浮顶部再点布局。
+
+### 枚举与分组（`native/window_switcher.rs`）
+
+准入口径取自 AltTab（`lwouis/alt-tab-macos`）的 WindowServer 批量事实，而非 AX：**macOS 27 上被台前调度收起的 app 其 `AXWindows` 为空**，按 AX 枚举会漏掉全部收起窗口（Safari / 微信 / 邮件 / WPS…），AX 只能服务当前在屏的 app。
+
+- **CG 层**：`CGWindowListCopyWindowInfo(All | ExcludeDesktopElements)` 前台到后台序；过滤 layer≠0 / 本进程 / alpha<0.05 / 边长<40（与 `find_topmost_window_pid` 同阈值）；提供 z 序、尺寸与在屏标志
+- **进程准入** `app_admission`（每 pid 一次）：无 `NSRunningApplication` 的进程（`textunderstandingd` 等守护进程、ExtensionKit 扩展）、`Prohibited` 后台进程（XPC 服务如 SafariPlatformSupport.Helper / 输入法游标服务全在此列——曾用 Carbon `GetProcessInformation.processType == 'XPC!'` 判定，该 API 对部分进程直接 SIGSEGV，已移除）、系统 `com.apple.WindowManager`（台前调度条带的缩略窗在屏且真实存在，不是切换目标）；Regular / Accessory 一视同仁（菜单栏 app 的真实窗口如 UU远程 需纳入）
+- **WindowServer 事实** `platform::skylight::query_windows`：`SLSWindowQueryWindows` 一次批量 IPC 取 ordered-in / minimized（tag bit 60）/ app-hidden（tag bit 39）/ fullscreen（Space 类型 0x20）/ parent / alpha / 标题；`space_window_ids` 经 `SLSCopyWindowsWithOptionsAndTags` 逐 Space 取含不可见窗口的归属集合；`visible_space_window_ids` 只取各显示器 `Current Space`；`stage_app_ids` 解析 `WindowManagerInfo.windowSets` 得台前调度舞台 app 集合
+- **窗口准入** `is_real_window`：`alpha > 0 && parent == 0` 硬过滤后，ordered-in / 最小化 / app 隐藏任一成立即真实（点击可恢复 / 切换）。其余 ordered-out 且未最小化 / 未隐藏的窗口按 Space 归属判定：
+  - 挂在**当前可见 Space** → `orderOut:` / `show:false` 幽灵（关闭窗口、Chrome 地址栏下拉、菜单栏 app 辅助窗；实测 UU远程 / 微信关闭窗），切换必然落空，**排除**（即便 app 在台前调度舞台集合、窗口有标题）；
+  - 只属于**其它 Space** → 跨 Space 的真实窗口，保留；
+  - 不属于任何 Space → 台前调度收起，以「app 在舞台集合 且 WindowServer 有标题」放行（Safari「登录 · 智办」、邮件、WPS 这类），否则幽灵
+- **可见 Space 判据**：AltTab `PhantomWindowDetector` 的「ordered-out on a visible Space = phantom」；不再用 AX 窗口集合担保——AX 对收起 / 其它 Space 的 app 常为空，既不能证明也不能排除，而且每 app 一次 IPC 会拖慢枚举；AX 现在只服务前台 app 的聚焦窗口
+- 标题取 WindowServer（不经 app、跨 Space / 收起窗口都有），回退 `kCGWindowName`，UI 再回退 app 名；聚焦窗口经前台 app 的 `AXFocusedWindow` 判定
+- **分组定序**（纯函数 `order_groups`）：按 pid 分组；组内聚焦窗口置顶、其余保持 z 序；组间前台 app 组在前、其余按首窗口 z 序（≈ 最近使用）。初始下标由纯函数 `initial_flat_index` 判定（主窗未隐藏且前台 app 有窗口入列才选次项）
+- 全部窗口跨 Space 纳入：切换到其它 Space 的窗口由 SkyLight 前置顺带切 Space
+
+### 缩略图
+
+- 采集走私有 `CGSHWCaptureWindowList(.fullSize | .bestResolution | .ignoreGlobalClipShape)`（`platform::skylight::capture_window`，AltTab 同款）：直接取**窗口自身表面**而非合成后的屏幕帧——被台前调度堆叠在前台窗口之下的窗口也是原始分辨率。同步 IPC，实测 20–80ms/窗，show 后台线程内**顺序采集**（串行天然限流，不冲击 WindowServer）。不用 SCK：`captureImageWithFilter` 对被系统缩放显示的窗口交出的是缩放后的条带帧（斜、糊），且异步桥带来所有权 / 并发 / 悬垂缓冲三类坑；不用 `CGWindowListCreateImage`：14 起废弃且拿不到其它 Space 窗口内容
+- 全尺寸帧经 `platform::image::scaled_jpeg` 等比缩进 `THUMB_MAX_W×THUMB_MAX_H`（440×275 px）后编码 JPEG data URL（透明角落合成白底）
+- **可用性判定**（不可用帧不入缓存，保留在屏时的好帧）：被台前调度收起（ordered-out）的窗口没有全尺寸表面，采集只得到「全尺寸画布上一小块快照」（不透明像素占比 < 50%）或全透明 / 近全白（非白像素占比 < 0.5%）——均视为不可用
+- **wid → data URL 缓存**两条写入路径：show 时全量采集；前台 app 激活时后台补缓存。后台目标集 = **前台 app 的在屏窗口 + 本轮新上屏窗口 + 尚无缓存的窗口**，其余已有可用帧的在屏窗口不重复采；单飞（一次只跑一个采集任务），快速切 app 不堆叠 WindowServer IPC。观察者在首次唤出切换器 / snap 唤出时注册，常驻；`switcherEnabled=false` 时空转零采集（回调按开关早退），重新启用即自动恢复。激活通知在转场开始时触发，转场中的窗口交出缩放残帧：首采延迟 0.8s，失败的窗口隔 0.5s 只重试自身（成功的不重采），至多 3 轮；非前台窗口失败时保留旧帧。收起的窗口系统只留一份**带透视的缩小条带快照**（即 SCK 会交出的斜糊帧），不能作兜底——无缓存的收起窗口回退 app 图标，上过一次舞台即有清晰帧。每次 show 按 live wid 集合 `retain`，关闭的窗口不累积
+- 无录屏权限：不采集，`thumbnails=false` 让前端显示提示，瓦片回退 app 图标
+- 投递：首帧快照内联缓存缩略图，实时采集经 `window.eval` 的 `__switcher_thumb` 事件逐张覆盖（前端先解码再换 src，避免空白闪烁）；`SHOW_GEN` 代次守卫（hide / 再次 show 后到达的帧只缓存不投递）
+- **打开期间实时刷新**：show 的阻塞线程在首轮采集后每 1s 重采**在屏**的、首轮采到有效帧的窗口，每轮最多 6 张轮转（窗口多时不整轮占满 WindowServer），面板关闭即停——无定时器机制，只是同一个阻塞线程的循环
+
+### 覆盖窗口 `window-switcher`
+
+- 唯一入口 `window-switcher.html` → `src/entries/window-switcher.ts`（Vue + 主题 + i18n，不使用 Pinia store）；页面根为 `WindowManagerOverlay.vue`，同时挂载 `SnapPanel` 与 `SwitcherPanel`。布局启用（启动配置或运行时开关）即 `prepare_window` 预建，切换器首次唤出才创建；之后常驻不 orderOut
+- **capability**：`core:default` + `core:webview:allow-set-webview-focus`（`getCurrentWebview().setFocus()` 不在 `core:webview:default` 内；缺了 responder 链接不上，键盘进不了页面）
+- 原生：`convert_to_panel`（NonactivatingPanel：拿 key 不激活 NSApp）+ `NSStatusWindowLevel+1` + `FullScreenAuxiliary|Transient|CanJoinAllSpaces`；**光标屏全帧**；全屏透明窗不铺 Mica（整屏 BehindWindow 模糊代价高），布局条/切换器均为实底 panel-fill + shadow-overlay（不再压暗整屏，也不透桌面）；`animate_panel` alpha 淡入淡出 0.15s。一个窗口同时承载两个面板，省一套 NSWindow + WKWebView/WebContent
+- show 前主窗可见则 `hide_main`（其 restore 把焦点还给原 app）；`PREV_PID` 为本模块独立静态（不碰主窗 `PREV_FRONT_PID` 唯一源）。主窗可见时当前窗口不在列表内，初始选中取首项（见「交互」）
+- 焦点丢失即取消：`on_window_event(Focused(false))` → 淡出且不归还焦点；show 后 500ms 宽限期内延迟复核（`isKeyWindow`），避免 `hide_main` 的异步焦点归还被误判为「用户切走」，同时不放过宽限期内真实的快速切走
+- 快捷键钩子无条件注册（`setup`），是否触发由前端键位注册决定：`ShortcutBinding.isEnabled`（框架字段，`useAppLifecycle` 启动注册与覆盖重注册均据此跳过）+ 扩展 `setup` 内 watch 开关翻转注册 / 注销（等配置回填后再做首次注册）
+
+### 聚焦序列（`platform::focus::focus_window`，AltTab 同款）
+
+公开 API 组合（`NSRunningApplication.activate` + `kAXRaiseAction`）自 macOS 14 起跨 app 不保证拿到 key，且无法指定目标窗口 / 跨 Space 切换，故：
+
+1. 已最小化先 AX `AXMinimized=false`
+2. SkyLight `_SLPSSetFrontProcessWithOptions(psn, wid, kCPSUserGenerated)`：前置进程 + 仅抬升该窗口（跨 Space 自动切换）+ `SLPSPostEventRecordTo` 合成窗口外 mouse-down/up 使其成为 key（`platform/skylight.rs::set_front_window`）
+3. AX `kAXRaiseAction` 在 app 自身窗口栈内置顶；SLS 被拒时回退 `activate_app_by_pid`
+
+全部为目标进程 / WindowServer IPC，在 `spawn_blocking` 执行；面板淡出与聚焦并行。

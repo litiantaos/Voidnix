@@ -91,7 +91,7 @@ export function defineConfig<T extends object>(
 ): T {
   const config = reactive(structuredClone(defaults)) as T
 
-  // 仅 main 窗口持久化：pin/screenshot/snap-panel 等子窗口无 store 权限，
+  // 仅 main 窗口持久化：pin/screenshot/window-switcher 等子窗口无 store 权限，
   // 也无需持久化（配置统一由 main 读写）；子窗口走纯内存 reactive，避免
   // store.load 权限错误 + onCloseRequested→destroy 权限错误
   if (isTauri && getCurrentWindow().label !== 'main') {

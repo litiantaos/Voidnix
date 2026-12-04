@@ -30,12 +30,9 @@ NAV_DELAY = 0.12
 ESC_DELAY = 0.3
 TOGGLE_GAP = 1.0
 
-# ── snap-panel 尺寸（与 window_snap.rs panel_dimensions 同步）─────────────────
-
-_SNAP_W_MIN = 300
-_SNAP_W_MAX = 460
-_SNAP_H_MIN = 65
-_SNAP_H_MAX = 100
+# ── 窗口管理 overlay 几何（与 window_snap.rs / SnapPanel.vue 同步）──────────────
+# 布局条宽：24 + n*56 + (n-1)*12（n=5 单屏 / 6 多屏）；
+# 其余几何常量（zone 偏移 / 触发区）直接内联在 _wm_overlay_info / snap_bar_zone_point。
 
 # ── 修饰符 ────────────────────────────────────────────────────────────────────
 
@@ -144,7 +141,7 @@ def voidnix_window_bounds():
 
 
 def count_voidnix_windows() -> int:
-    """统计屏幕上可见的 Voidnix 窗口数（含 overlay / snap-panel）。"""
+    """统计屏幕上可见的 Voidnix 窗口数（含主窗 / 窗口管理 overlay / 截图 overlay）。"""
     wl = Quartz.CGWindowListCopyWindowInfo(
         Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID
     )
@@ -159,58 +156,91 @@ def count_voidnix_windows() -> int:
     return count
 
 
-# ── snap-panel 检测 ───────────────────────────────────────────────────────────
+# ── 窗口管理 overlay 检测 ──────────────────────────────────────────────────────
+# 单窗口 overlay（label=window-switcher）：整屏 NonactivatingPanel，level 取
+# NSStatusWindowLevel+1 → CGWindowList 中 layer=26（截图 overlay=25、toast=27、
+# 主窗=3，layer 是唯一稳定判据）。布局条与切换器均为 overlay 内 DOM，无独立小窗；
+# overlay 隐藏后不 orderOut（alpha=0 仍在 OnScreenOnly 列表），须以 alpha 判可见。
 
-def snap_panel_exists() -> bool:
-    """检测 snap-panel 窗口是否已创建（含 alpha=0 不可见状态）。"""
-    wl = Quartz.CGWindowListCopyWindowInfo(
-        Quartz.kCGWindowListOptionAll, Quartz.kCGNullWindowID
-    )
+_WM_OVERLAY_LAYER = 26
+
+
+def _wm_overlay_info(alpha_min: float, on_screen_only: bool):
+    """按 layer+alpha 查 overlay 窗口，返回 (x, y, w, h)；未找到返回 None。"""
+    option = (Quartz.kCGWindowListOptionOnScreenOnly if on_screen_only
+              else Quartz.kCGWindowListOptionAll)
+    wl = Quartz.CGWindowListCopyWindowInfo(option, Quartz.kCGNullWindowID)
     for w in wl:
         if w.get('kCGWindowOwnerName', '') != 'Voidnix':
+            continue
+        if w.get('kCGWindowLayer', -1) != _WM_OVERLAY_LAYER:
+            continue
+        if w.get('kCGWindowAlpha', 0) < alpha_min:
             continue
         bounds = w.get('kCGWindowBounds', {})
         bw = bounds.get('Width', 0)
         bh = bounds.get('Height', 0)
-        if bw > 200 and bh > 50 and not (bw > 680 and bh > 400):
-            return True
-    return False
+        if bw > 680 and bh > 400:  # 整屏 overlay（排除布局中途的退化帧）
+            return (bounds.get('X', 0), bounds.get('Y', 0), bw, bh)
+    return None
+
+
+def snap_panel_exists() -> bool:
+    """检测窗口管理 overlay 窗口是否已创建（含 alpha=0 不可见状态）。"""
+    return _wm_overlay_info(0.0, on_screen_only=False) is not None
 
 
 def is_snap_panel_visible() -> bool:
-    """检测 snap-panel 是否可见（alpha > 0 且尺寸匹配面板）。"""
-    wl = Quartz.CGWindowListCopyWindowInfo(
-        Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID
-    )
-    for w in wl:
-        if w.get('kCGWindowOwnerName', '') != 'Voidnix':
-            continue
-        alpha = w.get('kCGWindowAlpha', 0)
-        bounds = w.get('kCGWindowBounds', {})
-        bw = bounds.get('Width', 0)
-        bh = bounds.get('Height', 0)
-        if (alpha > 0.5 and _SNAP_W_MIN <= bw <= _SNAP_W_MAX
-                and _SNAP_H_MIN <= bh <= _SNAP_H_MAX):
-            return True
-    return False
+    """检测窗口管理 overlay 是否可见（alpha > 0.5 且整屏尺寸匹配）。"""
+    return _wm_overlay_info(0.5, on_screen_only=True) is not None
 
 
 def snap_panel_visible_bounds():
-    """读取可见 snap-panel 的 bounds (x, y, w, h)，不可见返回 None。"""
-    wl = Quartz.CGWindowListCopyWindowInfo(
-        Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID
-    )
-    for w in wl:
-        if w.get('kCGWindowOwnerName', '') != 'Voidnix':
-            continue
-        alpha = w.get('kCGWindowAlpha', 0)
-        bounds = w.get('kCGWindowBounds', {})
-        bw = bounds.get('Width', 0)
-        bh = bounds.get('Height', 0)
-        if (alpha > 0.5 and _SNAP_W_MIN <= bw <= _SNAP_W_MAX
-                and _SNAP_H_MIN <= bh <= _SNAP_H_MAX):
-            return (bounds.get('X', 0), bounds.get('Y', 0), bw, bh)
-    return None
+    """读取可见 overlay 的 bounds (x, y, w, h)，不可见返回 None。"""
+    return _wm_overlay_info(0.5, on_screen_only=True)
+
+
+def menu_bar_inset() -> float:
+    """主屏菜单栏高度（CG 顶缘向下的像素数）。AppKit 不可得时回退 39（刘海屏典型值）。"""
+    try:
+        import AppKit
+        screen = AppKit.NSScreen.mainScreen()
+        if screen is None:
+            return 39.0
+        f = screen.frame()
+        v = screen.visibleFrame()
+        inset = f.size.height - v.origin.y - v.size.height
+        return inset if 0 < inset < 200 else 39.0
+    except Exception:
+        return 39.0
+
+
+def display_count() -> int:
+    """在线显示器数量（多屏时布局条多一组跨屏 zone，宽 352 → 420）。"""
+    try:
+        import AppKit
+        return len(AppKit.NSScreen.screens()) or 1
+    except Exception:
+        return 1
+
+
+def snap_bar_zone_point(zone: str):
+    """布局条 zone 的屏幕点击点（CG 坐标），overlay 不可见返回 None。
+
+    布局条在 overlay 内水平居中、顶部 = 菜单栏高度 + 8px 间距（与 window_snap.rs
+    compute_panel_rect / inject_show 同源）；zone 偏移与 SnapPanel.vue 几何同步：
+    p-3 + group(p-1)×w-14 + gap-3 → halves-h（左右分屏）左/右 zone 中心 ≈
+    布局条左上角 +163 / +188，垂直中心 +40。
+    """
+    overlay = snap_panel_visible_bounds()
+    if overlay is None:
+        return None
+    ox, oy, ow, _ = overlay
+    panel_w = 420.0 if display_count() > 1 else 352.0
+    bar_x = ox + (ow - panel_w) / 2.0
+    bar_y = oy + menu_bar_inset() + 8.0
+    offsets = {'left': 163.0, 'right': 188.0}
+    return (bar_x + offsets[zone], bar_y + 40.0)
 
 
 # ── 键盘输入 ──────────────────────────────────────────────────────────────────
@@ -386,7 +416,7 @@ def voidnix_pid():
 
 
 def move_mouse_to_snap_trigger(x: float, y: float):
-    """专用：移动鼠标到 snap-panel 触发区，三路投递最大化命中率。"""
+    """专用：移动鼠标（三路投递最大化命中率）；窗口管理触发区为屏幕顶缘 6px 中央。"""
     point = Quartz.CGPoint(x, y)
     Quartz.CGWarpMouseCursorPosition(point)
     time.sleep(0.05)
@@ -539,7 +569,7 @@ def measure_memory(tracker: WebContentTracker) -> dict:
         }
 
 
-# ── Finder 辅助（snap-panel 布局验证目标窗口）─────────────────────────────────
+# ── Finder 辅助（窗口管理布局验证目标窗口）────────────────────────────────────
 
 def finder_pid():
     """获取 Finder 进程 PID。"""
@@ -612,7 +642,7 @@ def kill_voidnix():
 
 
 def trigger_snap_panel(screen_w: float, attempts: int = 5, interval: float = 0.35) -> bool:
-    """触发 snap-panel 显示，带重试克服 CGEvent 非确定性捕获。"""
+    """触发窗口管理 overlay 显示（鼠标移入顶部中央触发区），带重试克服 CGEvent 非确定性捕获。"""
     for i in range(attempts):
         move_mouse_to_snap_trigger(screen_w / 2, 100)
         time.sleep(0.08)

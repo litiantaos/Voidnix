@@ -95,6 +95,11 @@ export interface ShortcutBinding {
   id: string
   /** 默认组合（如 'cmd+shift+s'），可被用户覆盖。 */
   default?: string
+  /**
+   * 功能是否启用：为 false 时框架不注册该键位（启动注册与覆盖变更重注册均跳过），
+   * 避免关闭的功能仍吞掉全局按键。开关翻转时的注册 / 注销由扩展自行负责。
+   */
+  isEnabled?: () => boolean
   onExecute: (wasVisible: boolean) => void
 }
 

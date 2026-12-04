@@ -45,14 +45,13 @@ export default defineConfig(async ({ command }) => ({
       input: {
         main: resolve(import.meta.dirname, 'index.html'),
         screenshot: resolve(import.meta.dirname, 'screenshot.html'),
-        'snap-panel': resolve(import.meta.dirname, 'snap-panel.html'),
+        'window-switcher': resolve(import.meta.dirname, 'window-switcher.html'),
         pin: resolve(import.meta.dirname, 'pin.html'),
         clip: resolve(import.meta.dirname, 'clip.html'),
       },
       output: {
         // vendor 分包：跨版本缓存边界 + 按需加载。
-        // vue 独立 chunk 供所有入口共享；pinia 仅 main 入口消费，不混入 vendor
-        // 以免子窗口（screenshot/snap-panel/pin）被迫加载 Pinia 运行时。
+        // vue 独立 chunk 供所有入口共享；pinyin / markdown 按需分包。
         manualChunks(id) {
           if (!id.includes('node_modules')) return
           if (id.includes('pinyin-pro')) return 'pinyin'

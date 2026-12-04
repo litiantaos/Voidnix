@@ -17,7 +17,7 @@ import { useSettingsStore, type Appearance } from '@/stores/settings'
 ///
 /// 跨窗口三类路径：
 /// - main：settings.appearance（reactive + watch + 持久化），驱动全局 set_window_appearance
-/// - screenshot/snap-panel：Rust 设原生 appearance（invisible 创建，apply_cached_appearance 安全），
+/// - screenshot/window-switcher：Rust 设原生 appearance（invisible 创建，apply_cached_appearance 安全），
 ///   但 WKWebView 在 invisible 状态下不派发 matchMedia change，无法实时响应主题切换；
 ///   改监听 appearance-changed 事件 + 读 get_cached_appearance 更新 DOM
 /// - pin：visible 创建不可设 setAppearance（刚 build 的 WKWebView 上触发 prefers-color-scheme
@@ -63,7 +63,7 @@ export function initTheme() {
     return
   }
 
-  // 子窗口（screenshot/snap-panel/pin）：settings.appearance 恒 'auto' 不可用。
+  // 子窗口（screenshot/window-switcher/pin）：settings.appearance 恒 'auto' 不可用。
   // 读 get_cached_appearance 获取 main 的强制值；监听 appearance-changed 事件实时响应切换。
   applyDomTheme('auto')
   invoke<Appearance | null>(CMD.getCachedAppearance)
@@ -77,7 +77,7 @@ export function initTheme() {
   }).catch(() => {})
 
   // auto 模式下响应系统外观切换（Rust 设原生 appearance=None 时 matchMedia 随系统）。
-  // screenshot/snap-panel invisible 时 WKWebView 不派发 matchMedia change，
+  // screenshot/window-switcher invisible 时 WKWebView 不派发 matchMedia change，
   // 但窗口可见时会补一次；pin 无原生 appearance 故 auto 时 matchMedia 始终反映系统。
   mql?.addEventListener('change', () => {
     invoke<Appearance | null>(CMD.getCachedAppearance)

@@ -37,6 +37,11 @@
   --color-dialog-overlay: rgba(0, 0, 0, 0.4);
   --dialog-fill: rgb(255 255 255 / 0.97);
   --dialog-border: rgb(215 215 222 / 0.65);
+  /* overlay 面板（布局条/切换器）：必须完全不透明，避免透出桌面与 backdrop-filter 闪烁 */
+  --panel-fill: #ffffff;
+  /* 系统窗口式细黑描边；hover 加深而不是变浅 */
+  --panel-border: rgb(0 0 0 / 0.22);
+  --panel-border-hover: rgb(0 0 0 / 0.36);
 
   --color-danger: #ec6a6e;
   --color-warning: #d9891a;
@@ -79,6 +84,9 @@
   --shadow-panel: 0 4px 24px rgb(var(--shadow-ink) / 0.1), 0 2px 6px rgb(var(--shadow-ink) / 0.06);
   --shadow-dialog:
     0 8px 32px rgb(var(--shadow-ink) / 0.14), 0 2px 8px rgb(var(--shadow-ink) / 0.08);
+  /* overlay 面板：比 dialog 更深更远，和桌面有明确层级分离 */
+  --shadow-overlay:
+    0 16px 48px rgb(var(--shadow-ink) / 0.24), 0 4px 12px rgb(var(--shadow-ink) / 0.14);
 
   /* 卡片：微环 + 近乎无偏移的柔和扩散（衬边界，不造抬升） */
   --shadow-card:
@@ -158,6 +166,10 @@
   --color-dialog-overlay: rgba(0, 0, 0, 0.55);
   --dialog-fill: rgb(40 40 44 / 0.97);
   --dialog-border: rgb(90 90 100 / 0.5);
+  --panel-fill: #28282c;
+  /* 深色面板用系统窗同款浅色发丝边（纯黑在深底上不可见） */
+  --panel-border: rgb(255 255 255 / 0.16);
+  --panel-border-hover: rgb(255 255 255 / 0.3);
 
   /* 语义色略提亮（深色可读性） */
   --color-danger: #f0757a;
@@ -206,6 +218,7 @@
   --shadow-bar: 0 2px 28px rgb(var(--shadow-ink) / 0.36), 0 1px 2px rgb(var(--shadow-ink) / 0.28);
   --shadow-panel: 0 4px 24px rgb(var(--shadow-ink) / 0.44), 0 2px 6px rgb(var(--shadow-ink) / 0.32);
   --shadow-dialog: 0 8px 32px rgb(var(--shadow-ink) / 0.56), 0 2px 8px rgb(var(--shadow-ink) / 0.4);
+  --shadow-overlay: 0 16px 48px rgb(0 0 0 / 0.72), 0 4px 12px rgb(0 0 0 / 0.48);
   --shadow-card:
     0 0 0 1px rgba(255 255 255 / 0.06), 0 0 16px rgb(var(--shadow-ink) / 0.28),
     0 1px 4px rgb(var(--shadow-ink) / 0.2);
@@ -301,7 +314,7 @@ body {
   overflow: hidden;
 }
 
-/* 窗壳玻璃高光环：仅 mica-shell（主窗），mica-tint（snap-panel）无环 */
+/* 窗壳玻璃高光环：仅 mica-shell（主窗） */
 .mica-shell {
   box-shadow: var(--mica-ring-shadow);
 }

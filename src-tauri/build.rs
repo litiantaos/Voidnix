@@ -35,12 +35,12 @@ fn main() {
     tauri_build::build()
 }
 
-/// 编译 native/screenshot_overlay.mm 为 libscreenshot_overlay.a。
-/// 提供 CALayer 直贴 CGImage 的工业级背景层桥（替代 PNG/JPEG 编码 + WebView img 加载）。
-fn build_screenshot_overlay(out_dir: &str) {
-    let mm_src = "../extensions/screenshot/native/screenshot_overlay.mm";
-    let mm_obj = Path::new(out_dir).join("screenshot_overlay.o");
-    let lib_path = Path::new(out_dir).join("libscreenshot_overlay.a");
+/// 编译 ObjC++ 桥为静态库（clang++ `-fobjc-arc -fmodules -std=c++17`，ar 归档），
+/// 链接指定 frameworks。各桥独立归档 / 独立 `-mmacosx-version-min`，互不牵制：
+/// 截图桥 11.0（CALayer 背景层），录屏桥 15.0（SCRecordingOutput 最低版本）。
+fn compile_objcxx(out_dir: &str, mm_src: &str, name: &str, min_version: &str, frameworks: &[&str]) {
+    let mm_obj = Path::new(out_dir).join(format!("{name}.o"));
+    let lib_path = Path::new(out_dir).join(format!("lib{name}.a"));
 
     let compile = Command::new("clang++")
         .args([
@@ -48,67 +48,52 @@ fn build_screenshot_overlay(out_dir: &str) {
             "-fobjc-arc",
             "-fmodules",
             "-std=c++17",
-            "-mmacosx-version-min=11.0",
+            &format!("-mmacosx-version-min={min_version}"),
             "-o",
             mm_obj.to_str().unwrap(),
             mm_src,
         ])
         .status()
-        .expect("failed to invoke clang++ for screenshot_overlay.mm");
+        .unwrap_or_else(|e| panic!("failed to invoke clang++ for {mm_src}: {e}"));
     assert!(compile.success(), "clang++ failed to compile {mm_src}");
 
     let _ = std::fs::remove_file(&lib_path);
     let ar = Command::new("ar")
         .args(["rcs", lib_path.to_str().unwrap(), mm_obj.to_str().unwrap()])
         .status()
-        .expect("failed to invoke ar for libscreenshot_overlay.a");
-    assert!(ar.success(), "ar failed to archive libscreenshot_overlay.a");
+        .unwrap_or_else(|e| panic!("failed to invoke ar for lib{name}.a: {e}"));
+    assert!(ar.success(), "ar failed to archive lib{name}.a");
 
     println!("cargo:rustc-link-search=native={out_dir}");
-    println!("cargo:rustc-link-lib=static=screenshot_overlay");
-    println!("cargo:rustc-link-lib=framework=QuartzCore");
-    println!("cargo:rustc-link-lib=framework=ImageIO");
-    println!("cargo:rerun-if-changed=../extensions/screenshot/native/screenshot_overlay.mm");
+    println!("cargo:rustc-link-lib=static={name}");
+    for fw in frameworks {
+        println!("cargo:rustc-link-lib=framework={fw}");
+    }
+    println!("cargo:rerun-if-changed={mm_src}");
 }
 
-/// 编译 native/record.mm 为 libscreen_recorder.a（录屏桥：ScreenCaptureKit +
+/// native/screenshot_overlay.mm → libscreenshot_overlay.a：CALayer 直贴 CGImage 的
+/// 工业级背景层桥（替代 PNG/JPEG 编码 + WebView img 加载）。
+fn build_screenshot_overlay(out_dir: &str) {
+    compile_objcxx(
+        out_dir,
+        "../extensions/screenshot/native/screenshot_overlay.mm",
+        "screenshot_overlay",
+        "11.0",
+        &["QuartzCore", "ImageIO"],
+    );
+}
+
+/// native/record.mm → libscreen_recorder.a：录屏桥（ScreenCaptureKit +
 /// SCRecordingOutput 直写 MP4）。
-///
-/// 与截图 overlay 桥分开归档/编译：`-mmacosx-version-min=15.0` 是
-/// SCRecordingOutput 的最低可用版本（截图桥仍是 11.0，互不牵制）。
 fn build_screen_recorder(out_dir: &str) {
-    let mm_src = "../extensions/screenshot/native/record.mm";
-    let mm_obj = Path::new(out_dir).join("record.o");
-    let lib_path = Path::new(out_dir).join("libscreen_recorder.a");
-
-    let compile = Command::new("clang++")
-        .args([
-            "-c",
-            "-fobjc-arc",
-            "-fmodules",
-            "-std=c++17",
-            "-mmacosx-version-min=15.0",
-            "-o",
-            mm_obj.to_str().unwrap(),
-            mm_src,
-        ])
-        .status()
-        .expect("failed to invoke clang++ for record.mm");
-    assert!(compile.success(), "clang++ failed to compile {mm_src}");
-
-    let _ = std::fs::remove_file(&lib_path);
-    let ar = Command::new("ar")
-        .args(["rcs", lib_path.to_str().unwrap(), mm_obj.to_str().unwrap()])
-        .status()
-        .expect("failed to invoke ar for libscreen_recorder.a");
-    assert!(ar.success(), "ar failed to archive libscreen_recorder.a");
-
-    println!("cargo:rustc-link-search=native={out_dir}");
-    println!("cargo:rustc-link-lib=static=screen_recorder");
-    println!("cargo:rustc-link-lib=framework=ScreenCaptureKit");
-    println!("cargo:rustc-link-lib=framework=AVFoundation");
-    println!("cargo:rustc-link-lib=framework=CoreMedia");
-    println!("cargo:rerun-if-changed=../extensions/screenshot/native/record.mm");
+    compile_objcxx(
+        out_dir,
+        "../extensions/screenshot/native/record.mm",
+        "screen_recorder",
+        "15.0",
+        &["ScreenCaptureKit", "AVFoundation", "CoreMedia"],
+    );
 }
 
 /// 链接 macOS 私有 framework SkyLight（用于 Space 迁移私有 API）。

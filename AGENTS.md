@@ -100,7 +100,7 @@ E2E 对 Vite dev server（CI 自动执行 `bunx playwright install` + `bun run t
 **三层架构**：
 
 - **Layer 1（应用自测）**：`src/runtime/self-test.ts`，在真实 app 内部运行（环境变量 `VOIDNIX_SELF_TEST=1` 触发），直接调用 `searchEngine.search()` / `getAllExtensions()` / `invoke()` 等真实 API 做断言。覆盖：扩展注册完整性（26 扩展/id 无重复/order 唯一）、搜索引擎正确性（calculator 算式 / base64 解码 / keyword 入口 / 空查询 / 无结果）、扩展视图渲染冒烟（逐个激活 19 个 mainView，检查 console.error 无关键异常）、Tauri 命令可达性（无副作用探测调用）、窗口管理运行时启用（`setWindowManagerEnabled` disable→enable toggle，8s 超时检测 Mutex 重入死锁）、扩展功能正确性（clipboard 历史 / system-status / proxy / homebrew / video / awake / clean-mode 状态查询，ip / time / uuid / currency 即时答案；网络依赖项失败 skip 不 fail）、搜索延迟基线（代表性 query 耗时断言）。报告经 plugin-store 写到 `config/test-report.json`
-- **Layer 2（系统冒烟）**：CGEvent 驱动真实 UI，验证窗口显隐 / 全局快捷键 / snap-panel 全链路 / 搜索 UI / 扩展视图渲染。每步返回结构化 `TestResult`（pass/fail/skip），汇总为统一报告。逐阶段内存采样输出趋势（非仅终点）
+- **Layer 2（系统冒烟）**：CGEvent 驱动真实 UI，验证窗口显隐 / 全局快捷键 / 窗口管理 overlay 全链路 / 搜索 UI / 扩展视图渲染。每步返回结构化 `TestResult`（pass/fail/skip），汇总为统一报告。逐阶段内存采样输出趋势（非仅终点）
 - **Layer 3（性能压测，`--perf [N]`）**：N 轮全场景工作负载循环（全局搜索 / 工具列表 / 快捷键 / 扩展视图 / hide/show），每轮逐阶段采内存快照，输出多轮趋势表 + drift 分析，定位 compositing layer 累积与回收。工作负载顺序刻意安排：快捷键在扩展视图之前（快捷键含 hide_window，若此时 FP 已超 350M 阈值会触发 navigate 重载，重载期间 WKWebView 不可交互）。合并自原 `wk-mem-test.py`。**内存结论只看 release 模式**：dev 模式下 Vite HMR / UnoCSS 开发态样式注入使每次视图变更重建整页合成树，WebContent graphics 可虚高至 GB 级（实测 5 轮 1.6G），release 同负载零累积——`--dev --perf` 只用于功能/时序验证，内存数据无效
 
 ```bash
@@ -211,7 +211,7 @@ LaunchAgent 常驻方案，监控 release 构建主进程 + 扩展子进程的 R
 
 `LSUIElement=true` + `ActivationPolicy::Accessory` 隐藏于 Dock。
 
-**样式**：`platform/window.rs::apply_main_window_style`（setup 内一次性）= `apply_mica_material(ns, 16)` + `setHasShadow(true)` + `convert_to_panel`。即 Mica + contentView 圆角 16（`radius-window`）+ 原生阴影 + 冷雾 tint（见 [设计系统](docs/design.md)）。snap-panel 经 `apply_mica_material(ns, 10)` 对齐 `radius-panel`。appearance 跟随主题（`apply_window_appearance`：auto=None 跟随系统并驱动 WKWebView prefers-color-scheme，light/dark 强制覆盖）。**跨窗口**：`set_window_appearance` 是全局副作用命令（一次应用所有窗口），仅由 main 的 `theme.ts` 驱动；invisible 创建的子窗口（screenshot/snap-panel）由 Rust 经 `apply_cached_appearance` 设原生 appearance；pin 窗口 visible 创建不可设（setAppearance 在刚 build 的 WKWebView 上触发 prefers-color-scheme 重算死锁主线程），改由前端读 `get_cached_appearance` 命令拿 main 缓存值直接设 DOM data-theme。
+**样式**：`platform/window.rs::apply_main_window_style`（setup 内一次性）= `apply_mica_material(ns, 16)` + `setHasShadow(true)` + `convert_to_panel`。即 Mica + contentView 圆角 16（`radius-window`）+ 原生阴影 + 冷雾 tint（见 [设计系统](docs/design.md)）。window-manager 单窗口 overlay 不铺原生 Mica：布局条与切换器均为实底 `panel-fill` + `shadow-overlay`；不再有独立 snap-panel 窗。appearance 跟随主题（`apply_window_appearance`：auto=None 跟随系统并驱动 WKWebView prefers-color-scheme，light/dark 强制覆盖）。**跨窗口**：`set_window_appearance` 是全局副作用命令（一次应用所有窗口），仅由 main 的 `theme.ts` 驱动；invisible 创建的子窗口（screenshot/window-switcher）由 Rust 经 `apply_cached_appearance` 设原生 appearance；pin 窗口 visible 创建不可设（setAppearance 在刚 build 的 WKWebView 上触发 prefers-color-scheme 重算死锁主线程），改由前端读 `get_cached_appearance` 命令拿 main 缓存值直接设 DOM data-theme。
 
 **panel 转换**：`platform/panel::convert_to_panel` 置 `NSWindowStyleMaskNonactivatingPanel`（点击/makeKey 不自动激活）。
 
@@ -236,7 +236,7 @@ LaunchAgent 常驻方案，监控 release 构建主进程 + 扩展子进程的 R
 - **隐藏时释放 compositing layer**：`ContentView` 监听 `window-hiding` 事件 toggle `content-visibility:hidden` on contentRef——forced layout 释放全子树（结果列表 + 扩展视图）tile backing（IOSurface，PURGE=N 不可回收），DOM 保留（show 时 compositor 同步恢复 pending 变更不闪烁、状态冻结无缝继续）。滚动保留双保险：`contain-intrinsic-size:auto` 常驻声明而非仅 hidden 帧声明（last remembered size 只在「已声明 auto 值且正常渲染」的帧记录，仅 hidden 同帧声明则从未记录，forced layout 会使 scroll 容器 clamp scrollTop——唤起后滚动归顶根因）；`clearCache` 另在 flush 前后保存/回填 scrollTop 兜底引擎实现差异
 - **隐藏后 CSS 动画冻结**：WKWebView 隐藏（alpha=0）期间渲染时钟冻结，CSS 动画停在隐藏帧、恢复可见后不推进（WebKit 已知行为，loading 图标静止）。`useAppLifecycle` focus 分支（窗口获焦，覆盖全部 show 路径）调 `utils/dom.ts::resumeInfiniteAnimations` 重启全部无限循环动画：inline `animation-name` 置 none → forced reflow → 还原，旧动画注销重建、时间轴归零重走；有限动画（进出场过渡）冻结在近终态、重启反而跳变，不处理
 - **不卸载 KeepAlive、不清空 results**：窗口隐藏唤起是无缝继续——卸载/清空会清空扩展视图状态与列表 DOM。主快捷键由前端先重置回主界面再 show（见 show 策略），扩展快捷键直达目标视图。KeepAlive 状态保留语义见「扩展视图加载」节。`focusHandler` 后台刷新补增量：空 query 走 `loadDefaultResults`、非空 query 走 `rerunSearch` 静默重跑（不传 onUpdate，最终结果一次性应用，无增量 partial 中间态——partial 会把完整列表先换成较短中间态，致列表闪烁 + scrollTop 被收缩 clamp + 选中越界归零）。应用新结果经 `stableMerge` 稳定合并：内容取新结果、顺序以隐藏前列表为基（query 不变时排序已定，`increment_use_count` 的加权变化只在下次新搜索生效，唤起时零重排零跳位）；新条目插同组尾部、消失条目 final 时移除（partial 缺席视为未到达不收缩列表）；选中按条目身份（extId+id）跟随兜底移除错位。`loadDefaultResults` 后台刷新分支（获焦/图标就绪/缓存变更，非显式重置）同策略，显式重置路径（主快捷键 fresh / 清空输入 / 非主界面入口返回）仍规范序 + 归首项，且**同步落固定行**（最近屏 + 提示行）——默认列表异步到达前（IPC + 缓存扫描约 10-50ms）残留的上一会话结果（如剪贴板记录）仍占据列表且可被回车执行，退出 OCR 视图（ESC/goHome）后紧接的回车会把残留剪贴板记录直接粘贴出去（无 toast 即关窗），同步替换杜绝该窗口
-- **WebContent 内存阈值重载**：窗口隐藏（`hide_window` 命令，及不经该命令的 Rust 端直调路径 `hide_and_paste`（粘贴与文本回退复制共用）/`pasteboard_paste_text` 同样对齐触发）后 detached OS thread（不占 tokio worker）异步查 `runtime/window.rs::webcontent_footprint`（`proc_pid_rusage` 读 WebContent XPC 的 physical footprint；**精确归属**——主线程经 `_webProcessIdentifier` SPI（respondsToSelector 门控）收集全部 webview 的 WebContent pid 逐 pid取 max，WebContent 进程级外部归属被 SIP 全封（rpid/audit_token/launchctl procinfo/KERN_PROCARGS2/文件映射均不可得），启动时间启发式会把其它 app 的 WebContent 吃进来（Safari 多标签等重量级存在误触发 hide 后重载）；SPI 不可用时保守回退 `webcontent_footprint_scan` 启动时间下限口径——误差方向单一，只误触发不漏检，且不设上限覆盖 navigate 重载/crash 恢复后创建的新进程（曾因上限窗口漏检 2.2G 进程）），超 350M 时 Rust 直接 `navigate("about:blank")` → 100ms → `navigate(原 URL)`——`reload()` 不释放 tile backing（IOSurface），必须先 blank 销毁旧 layer tree 再重建（等同 Safari 内存压力 tab 重建）。纯 Rust 闭环，无 command 注册、无前端事件。超阈值先等 3s 复测（agent 流式的易失性合成面峰值会自行回收）且窗口仍隐藏才重载（hide → show → 重载竞态守卫；高频使用期 hide→show 间隔常 <3.5s，重载被可见性守卫拦住属设计权衡——不打断用户，水位在低频期回收）；重载守卫（`window::register_reload_guard`，扩展 setup 注册，agent 消费——run 进行中否决重载直到 run 结束，隐藏不打断流式输出）+ hide 代次计数（多次 hide 的等待线程只有最新者执行重载）。navigate 重载后 `main.ts` 重新执行，自测的二次触发由 `test.rs` 的 AtomicBool 一次性守卫防御；重载清零全部 JS 模块单例，需跨重载存活的扩展状态须自行落盘（agent 会话：messages/sessionId 落扩展 config，boot 回填后恢复并 abort 孤儿 run，见 [agent.md](docs/extensions/agent.md)）；激活扩展由 app store 经 sessionStorage 恢复（同浏览会话跨导航存活，冷启动新会话不恢复），重载后回到隐藏前视图
+- **WebContent 内存阈值重载**：窗口隐藏（`hide_window` 命令，及不经该命令的 Rust 端直调路径 `hide_and_paste`（粘贴与文本回退复制共用）/`pasteboard_paste_text`/`window_switcher::show_impl`（切换器唤出前隐藏主窗）同样对齐触发）后 detached OS thread（不占 tokio worker）异步查 `runtime/window.rs::webcontent_footprint`（`proc_pid_rusage` 读 WebContent XPC 的 physical footprint；**精确归属**——主线程经 `_webProcessIdentifier` SPI（respondsToSelector 门控）收集全部 webview 的 WebContent pid 逐 pid取 max，WebContent 进程级外部归属被 SIP 全封（rpid/audit_token/launchctl procinfo/KERN_PROCARGS2/文件映射均不可得），启动时间启发式会把其它 app 的 WebContent 吃进来（Safari 多标签等重量级存在误触发 hide 后重载）；SPI 不可用时保守回退 `webcontent_footprint_scan` 启动时间下限口径——误差方向单一，只误触发不漏检，且不设上限覆盖 navigate 重载/crash 恢复后创建的新进程（曾因上限窗口漏检 2.2G 进程）），超 350M 时 Rust 直接 `navigate("about:blank")` → 100ms → `navigate(原 URL)`——`reload()` 不释放 tile backing（IOSurface），必须先 blank 销毁旧 layer tree 再重建（等同 Safari 内存压力 tab 重建）。纯 Rust 闭环，无 command 注册、无前端事件。超阈值先等 3s 复测（agent 流式的易失性合成面峰值会自行回收）且窗口仍隐藏才重载（hide → show → 重载竞态守卫；高频使用期 hide→show 间隔常 <3.5s，重载被可见性守卫拦住属设计权衡——不打断用户，水位在低频期回收）；重载守卫（`window::register_reload_guard`，扩展 setup 注册，agent 消费——run 进行中否决重载直到 run 结束，隐藏不打断流式输出）+ hide 代次计数（多次 hide 的等待线程只有最新者执行重载）。navigate 重载后 `main.ts` 重新执行，自测的二次触发由 `test.rs` 的 AtomicBool 一次性守卫防御；重载清零全部 JS 模块单例，需跨重载存活的扩展状态须自行落盘（agent 会话：messages/sessionId 落扩展 config，boot 回填后恢复并 abort 孤儿 run，见 [agent.md](docs/extensions/agent.md)）；激活扩展由 app store 经 sessionStorage 恢复（同浏览会话跨导航存活，冷启动新会话不恢复），重载后回到隐藏前视图
 
 **焦点管理**——`is_app_active()` 四道判定：
 
@@ -270,8 +270,9 @@ LaunchAgent 常驻方案，监控 release 构建主进程 + 扩展子进程的 R
 
 `runtime/shortcut.rs`，快捷键 id 驱动（前端传 id + shortcut，Rust 自管注册表 + 录制模态 + 扩展钩子）。
 
-- 默认 Option 基：`Option+Space` 呼出，`Option+C/S/T/A/F/N` = 剪贴板 / 截屏 / 翻译 / Agent / 访达工具 / 记事本
+- 默认 Option 基：`Option+Space` 呼出，`Option+C/S/T/A/F/N` = 剪贴板 / 截屏 / 翻译 / Agent / 访达工具 / 记事本，`Option+Tab` = 窗口切换
 - 键位唯一：每个 id 只注册一条键位；与其它 id 已注册键位重复时显式报错（避免注册表半更新）
+- 可选 `isEnabled` 谓词：为 false 时框架启动注册与覆盖变更重注册均跳过（关闭的功能不吞全局按键）；开关翻转时的注册 / 注销由扩展自行负责，注册失败统一经 `runtime/shortcut.ts::registerGlobalShortcut` 落 `appStore.shortcutErrors`
 - dev 构建（debug）注册时经 `cfg!(debug_assertions)` 自动叠加 `Shift`，与 prod（release）区分且可并存；叠加须经 `Shortcut::new` 重算 id（id 是 mods/key 派生值，只改 mods 会带旧 id 进注册表）
 - dev/prod 数据目录按 bundle id 隔离，配置默认值一致
 - **注册失败引导**：`useAppLifecycle` 等 `config/settings` 回填后一次性注册全部快捷键，失败项记入 `appStore.shortcutErrors`；启动即有失败时弹改键引导（markdown 列出失败键位，确认直达设置；设置页主快捷键行标红提示）。任何失败（含仅扩展快捷键冲突）都自动 show 窗口承载引导——扩展快捷键冲突同样静默失效，且隐藏窗口中的弹窗会被「切扩展按取消收束」路径吞掉；自测模式跳过（窗口由测试脚本驱动）
@@ -380,7 +381,7 @@ LaunchAgent 常驻方案，监控 release 构建主进程 + 扩展子进程的 R
 - 堆叠上限 3 条（超限淘汰最旧）、默认 2000ms 自动离场；**每行独立 NSPanel**，最新在顶水平居中向下生长（macOS 通知堆叠语义，旧行下移补位）；无 hover 交互（点击穿透）
 - 锚定：所在屏（主窗 placement 屏优先、否则光标屏）visibleFrame **顶部中心**，行区顶下探 12px（HUD 位）。位置与主窗显隐/坐标无关——`toastAndHide` 的 show_toast 与 hide_window 两 invoke 到达序不保证（fetch IPC 并发），恒定锚定无竞态面；`toastAndHide` 侧另 await 顺序化双保险
 - **toast 层级高于应用自有覆盖层**：截图 overlay / 钉图在 `NSStatusWindowLevel`(25)、窗口管理 overlay 在 26，toast 取 `NSStatusWindowLevel + 2`(27)——浮层内的动作反馈（如取色复制 `C`）在浮层淡出期间即可见，无需先等覆盖层关闭；更上层系统 UI（菜单、屏幕保护级覆盖层）仍在其上
-- 进出场与堆叠补位动画统一复用 `platform/window.rs::animate_panel` 原语（NSWindow 级 window animator，snap-panel 进出场同源共用）：进场 250ms easeOut 淡入 + 自屏幕顶缘下滑 12pt；离场 180ms easeIn 淡出 + 下滑 12pt；旧行 window animator 平移补位。**view 层动画（NSView animator / CATransaction 隐式 / CABasicAnimation / NSTimer 逐帧 set+display）在此场景实测均不被渲染管线提交**，勿回退
+- 进出场与堆叠补位动画统一复用 `platform/window.rs::animate_panel` 原语（NSWindow 级 window animator，window-manager overlay 进出场同源共用）：进场 250ms easeOut 淡入 + 自屏幕顶缘下滑 12pt；离场 180ms easeIn 淡出 + 下滑 12pt；旧行 window animator 平移补位。**view 层动画（NSView animator / CATransaction 隐式 / CABasicAnimation / NSTimer 逐帧 set+display）在此场景实测均不被渲染管线提交**，勿回退
 - 到期调度：NSTimer 主 runloop 原生定时（fire → fade_out_row → 300ms 后 finish 销毁）；淘汰行 show 时即调度销毁收尾
 - **Rust 端路径的失败反馈**（菜单栏/快捷键操作，主窗隐藏态）：Rust emit 事件 + 扩展入口（`extensions/<id>/index.ts`）模块级常驻 `listen` → showToast（勿放 View/composable 的 KeepAlive 生命周期内——面板未打开过则监听不存在）。现有：screenshot 快捷键截屏失败（`screenshot-capture-failed`，文案即 Err 含权限指引）、screenshot 录屏收尾期间再按截屏快捷键（`screenshot-recording-stopping`，信息型 toast 走 i18n——Rust 侧 toast 文案一律不硬编码语言）、awake 菜单开关/熄屏策略失败（`awake-menu-failed`，Rust 侧过滤「取消」类文案——用户主动取消授权静默）、proxy 状态事件（`proxy-status`，toast 通道在扩展入口、视图内 coreError 红字在 useProxyPanel 双通道分工）
 - appearance 每次 show 读缓存一次性设置（瞬态不做监听）；行 panel 用后即销毁（close + Retained 回收，原生 NSPanel 无 WKWebView teardown 限制）
@@ -399,8 +400,8 @@ LaunchAgent 常驻方案，监控 release 构建主进程 + 扩展子进程的 R
 ### 扩展视图加载（切换性能 + 内存）
 
 - 扩展 View（mainView/subviews/searchBarAccessory）**静态 import** 进主 bundle（用户高频、固定集合，首次进入零卡顿）
-- **独立窗口多入口**：screenshot / snap-panel / pin / clip 窗口各自有独立 HTML 入口（`screenshot.html` / `snap-panel.html` / `pin.html` / `clip.html`）+ 轻量 TS 入口（`src/entries/`），只加载自身组件 + vendor + 主题 CSS，**不加载**扩展注册表 / pinyin / markdown / 搜索引擎。每个 WebContent 进程 JS 从 ~700K 降至 ~86-142K
-- **窗口按需创建**：screenshot 窗口由扩展 setup 创建（spawn_blocking 后台执行、不阻塞 bootstrap，`WebviewWindowBuilder`，WKWebView 预加载页面，快捷键触发即时响应）；snap-panel 窗口在 `set_window_manager_enabled(true)` 时懒创建，分两步避免主线程死锁：`build_snap_panel`（仅 `WebviewWindowBuilder::build`）在 worker 线程调用（build 内部 dispatch 到空闲主线程；**禁止**放进 `run_on_main_thread` 同步闭包——build 的 dispatch + 同步等待与执行闭包的主线程死锁，导致 UI 不响应），`configure_snap_panel`（`apply_mica_material` 需 `MainThreadMarker`）在 `run_on_main_thread` 闭包内调用；`false` 时**不销毁窗口**——WKWebView teardown 抛 C++ foreign exception（非 ObjC NSException，`objc2::exception::catch` 无法拦截），前端 `close()`/`destroy()` 均 abort 进程，改为仅停 drag monitor + 隐藏窗口（alpha=0），窗口保持存活，重新启用时 `build_snap_panel` 幂等跳过 + `configure_snap_panel` 重配置）；pin 窗口每次钉图创建、关闭时销毁
+- **独立窗口多入口**：screenshot / window-switcher / pin / clip 窗口各自有独立 HTML 入口（`screenshot.html` / `window-switcher.html` / `pin.html` / `clip.html`）+ 轻量 TS 入口（`src/entries/`），只加载自身组件 + vendor + 主题 CSS，**不加载**扩展注册表 / pinyin / markdown / 搜索引擎。每个 WebContent 进程 JS 从 ~700K 降至 ~86-142K
+- **窗口按需创建**：screenshot 窗口由扩展 setup 创建（spawn_blocking 后台执行、不阻塞 bootstrap，`WebviewWindowBuilder`，WKWebView 预加载页面，快捷键触发即时响应）；window-manager 单窗口 overlay（`window-switcher`）在布局启用时预建——启动配置启用走 setup、运行时开关翻转到启用走 `set_window_manager_enabled` 内 spawn_blocking `prepare_window`（幂等：窗口已存在即跳过；worker 线程 `build` + 主线程 `configure_window`；**禁止**在 `run_on_main_thread` 同步闭包内 build），同一 NSWindow/WebView 承载布局条与切换器；切换器首次唤出才懒创建；禁用只停 drag monitor + 隐藏，**不销毁窗口**——WKWebView teardown 抛 C++ foreign exception（非 ObjC NSException，`objc2::exception::catch` 无法拦截）；pin 窗口每次钉图创建、关闭时销毁
 - **子窗口主题**：独立入口窗口用 `runtime/child-theme.ts::initChildTheme`（无 Pinia 依赖，读 `get_cached_appearance` + 监听 `appearance-changed`），不初始化扩展系统
 - **vendor 分包 + pinyin 延迟加载**：`manualChunks` 拆 vendor(vue) / markdown(marked+dompurify) / pinyin 独立 chunk；pinyin-pro（拼音字典 289KB）改为首次 CJK 查询时 `import()` 异步加载，首屏零开销
 - **KeepAlive 状态保留**（`ContentView` 用 `KeepAlive`，`max=LIMITS.maxCachedViews`（12）、LRU 驱逐——覆盖最近使用 3 屏 + 当前 + 主/子视图父级余量；缓存实例 DOM 在内部存储容器内、不参与合成）：已访问扩展切换走 activate/deactivate 而非重挂载；KeepAlive 常驻（`v-if` 下沉到动态组件上），经主界面往返（如设置页重看引导的进出）与窗口隐藏唤起一律保留视图状态（选中/滚动位），仅 LRU 超限驱逐时清缓存。最近使用恢复直接命中同一实例（见窗口节「最近使用」）。列表选中语义（fresh 激活归首项 / 挂起、resume、subview 往返与窗口唤起保留）由 BaseList 组件层统一承载，规范见 [docs/extensions.md](docs/extensions.md)「UI 规约补充」——归零仅作用于 KeepAlive 树内自管列表（v-if 空态切换的 View 须保持 BaseList 常挂防归零旁路），标准列表受控于 MainView 不参与；动态置顶列表（clipboard）按 View 语义覆盖「窗口唤起保留」为会话结束即归位（`window-hiding` + 粘贴成功双锚，瞬时归零用 BaseList `reset()` 契约），完整语义见 [docs/extensions/clipboard.md](docs/extensions/clipboard.md)
@@ -484,11 +485,14 @@ src-tauri/src/
 └── platform/           # macOS 原生桥（零业务语义）
     ├── autostart.rs    # SMAppService（macOS 13+）注册主 app 为系统 Login Item（objc2 调用）
     ├── panel.rs        # NSPanel 转换
-    ├── skylight.rs     # Space 迁移（私有 API）
-    ├── focus.rs        # 焦点管理（PREV_FRONT_PID + is_app_active + restore_captured）
+    ├── skylight.rs     # SkyLight 私有 API（Space 迁移 + 可见 Space 窗口归属 + 窗口事实批量快照 + 全尺寸采集 + 前台窗口前置）
+    ├── focus.rs        # 焦点管理（PREV_FRONT_PID + is_app_active + restore_captured + focus_window 窗口级前置）
+    ├── ax.rs           # AX 窗口原语（AXWindows / AXFocusedWindow / _AXUIElementGetWindow / raise / unminimize）
+    ├── process.rs      # pid → PSN（ProcessServices；SLS 前置序列共用）
     ├── elevate.rs      # osascript 提权原语（do shell script 拼装 + 守卫执行器（click-outside/blur 抑制按并发计数进出）+ 取消/失败分类，proxy 与 awake 共用）
     ├── input.rs        # CGEvent 键盘注入（post_key + post_combo）
     ├── mem.rs          # 进程内存查询（proc_pid_rusage → WebContent physical footprint）
+    ├── image.rs        # CGImage 等比缩放 + JPEG 编码（窗口切换器缩略图）
     ├── pasteboard.rs   # NSPasteboard 原语统一
     ├── selection.rs    # AX 选中文本提取 + poll_clipboard
     ├── click_monitor.rs
@@ -496,7 +500,7 @@ src-tauri/src/
     ├── distributed.rs  # NSDistributedNotificationCenter 跨进程事件总线（proxy TUN 让渡即时对账）
     ├── perm_drag.rs    # 拖拽指引浮窗（独立 NSPanel 悬浮于设置窗口底部外侧，三个授权会话通用；图标即原生拖拽源）
     ├── permission.rs   # 系统权限原语 + 授权会话（详见 docs/permissions.md）
-    ├── window_list.rs  # CGWindowList 共享封装（screenshot / window-manager / 授权会话避让共用）
+    ├── window_list.rs  # CGWindowList 共享封装（screenshot / window-manager / 授权会话避让共用；含全量枚举）
     ├── window.rs       # 主窗口原生操作（NSWindow + 圆角 + NSOpenPanel + appearance 缓存）
     ├── sleep.rs        # 睡眠域原语：睡眠守护 daemon 循环体 + LaunchDaemon plist 生成（flag/beat 驱动 pmset disablesleep，恢复路径现实态判定 + app 心跳过期自愈 + 持有期持续校验自愈 + LoopVersion 令牌版本化，awake 经 elevate 安装）、App Nap 豁免活动持有、显示空闲睡眠豁免（IOPMAssertion PreventUserIdleDisplaySleep，dim/零亮度远程保活）、零亮度恢复目标/兜底亮度常量（默认 50%）、合盖检测（AppleClamshellState）、外接屏判定、displaysleepnow、内置面板亮度读写（DisplayServices 私有 framework）、电池状态解析（awake 消费）
     ├── toast.rs        # 原生 toast 浮窗（每行独立 NSPanel 毛玻璃卡片，顶部中心锚定/布局纯函数 + window 级 animator 进出场 + NSTimer 到期调度；主窗隐藏不影响展示）
@@ -508,7 +512,7 @@ src-tauri/src/
 ```
 src/
 ├── main.ts             # 入口（import.meta.glob eager 扫描扩展 + 注册文案 + 并行 setup）
-├── entries/            # 子窗口独立入口（screenshot/snap-panel/pin/clip，只加载自身组件，不经扩展系统）
+├── entries/            # 子窗口独立入口（screenshot/window-switcher/pin/clip，只加载自身组件，不经扩展系统）
 ├── commands.ts         # 命令名常量（CMD.xxx，禁止裸 invoke）
 ├── locales/            # 框架级文案（zh-CN.ts + en.ts + index.ts 注册）
 ├── runtime/            # 前端运行时

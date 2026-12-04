@@ -356,7 +356,7 @@ async function testCommandAvailability(): Promise<TestResult[]> {
 
 // ── E. 窗口管理运行时启用 ──────────────────────────────────────────────────────
 
-/// 覆盖回归：运行时 toggle WM 时，configure_snap_panel → apply_cached_appearance
+/// 覆盖回归：运行时 toggle WM 时，prepare_window → apply_cached_appearance
 /// 在主题已初始化（WINDOW_APPEARANCE = Some）下触发 Mutex 重入死锁，主线程永久卡死。
 /// 启动期创建路径因时序侥幸逃逸（configure 先于 setWindowAppearance 执行，缓存仍 None）。
 async function testWindowManagerRuntimeEnable(): Promise<TestResult[]> {
@@ -366,8 +366,8 @@ async function testWindowManagerRuntimeEnable(): Promise<TestResult[]> {
 
   results.push(
     await runTest('window-manager', '运行时启用 (主题已初始化)', async () => {
-      // 禁用→启用 toggle：configure_snap_panel 重跑，apply_cached_appearance 读
-      // WINDOW_APPEARANCE（Some）。若 Mutex 重入死锁存在，invoke 永久阻塞，超时即判失败。
+      // 禁用→启用 toggle：prepare_window 幂等重跑（apply_cached_appearance 读
+      // WINDOW_APPEARANCE = Some）。若 Mutex 重入死锁存在，invoke 永久阻塞，超时即判失败。
       // 同时验证禁用（停 drag monitor）不崩溃——窗口无法安全销毁，保持存活。
       await invoke<void>(CMD.setWindowManagerEnabled, { enabled: false }).catch(() => {})
       await Promise.race([

@@ -32,12 +32,19 @@
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import { focusSearchInput } from '@/stores/app'
+import { focusSearchInput, useAppStore } from '@/stores/app'
 import { t } from '@/runtime/i18n'
-import { config as wmConfig, clampWidth, clampHeight } from './config'
+import {
+  config as wmConfig,
+  clampWidth,
+  clampHeight,
+  SWITCHER_SHORTCUT_DEFAULT,
+  SWITCHER_SHORTCUT_ID,
+} from './config'
 import BaseSettingsList from '@/components/ui/BaseSettingsList.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import type { SettingItem } from '@/types/settings'
+import { useShortcutConfig } from '@/composables/useShortcutConfig'
 
 const widthInputRef = ref<InstanceType<typeof BaseInput>>()
 const heightInputRef = ref<InstanceType<typeof BaseInput>>()
@@ -45,6 +52,14 @@ const heightInputRef = ref<InstanceType<typeof BaseInput>>()
 const draftWidth = ref(String(wmConfig.customWidth))
 const draftHeight = ref(String(wmConfig.customHeight))
 const focusedField = ref<'width' | 'height' | null>(null)
+const appStore = useAppStore()
+
+// 快捷键项 id 即键位 id（BaseSettingsList 以 item.id 作 ShortcutInput 录制标识）
+const { value: switcherShortcutValue, update: handleSwitcherShortcutChange } = useShortcutConfig(
+  SWITCHER_SHORTCUT_ID,
+  SWITCHER_SHORTCUT_DEFAULT,
+)
+const switcherShortcutError = computed(() => appStore.shortcutErrors[SWITCHER_SHORTCUT_ID])
 
 const settingsItems = computed<SettingItem[]>(() => [
   {
@@ -56,13 +71,33 @@ const settingsItems = computed<SettingItem[]>(() => [
     update: (v: boolean) => {
       wmConfig.enabled = v
     },
-    group: t('common.group.general'),
+    group: t('windowManager.group.manage'),
   },
   {
     id: 'wm-custom-size',
     title: t('windowManager.customSize'),
     type: 'custom',
-    group: t('common.group.general'),
+    group: t('windowManager.group.manage'),
+  },
+  {
+    id: 'wm-switcher-enabled',
+    title: t('windowManager.switcher'),
+    type: 'toggle',
+    value: wmConfig.switcherEnabled,
+    update: (v: boolean) => {
+      wmConfig.switcherEnabled = v
+    },
+    group: t('windowManager.group.switcher'),
+  },
+  {
+    id: SWITCHER_SHORTCUT_ID,
+    title: t('windowManager.switcherShortcut'),
+    subtitle: switcherShortcutError.value ? t('settings.shortcutConflictHint') : undefined,
+    tone: switcherShortcutError.value ? 'danger' : undefined,
+    type: 'shortcut',
+    value: switcherShortcutValue.value,
+    update: handleSwitcherShortcutChange,
+    group: t('windowManager.group.switcher'),
   },
 ])
 

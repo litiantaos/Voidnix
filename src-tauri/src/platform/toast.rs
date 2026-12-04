@@ -6,7 +6,7 @@
 // 窗口管理 overlay=26，toast 取 +2）：浮层内的操作反馈（如取色复制 C）在浮层
 // 淡出期间即可见，无需等覆盖层关闭。
 // 进出场与堆叠补位动画复用 platform/window.rs::animate_panel 原语（window 级
-// animator，snap-panel 生产验证可靠；view 层动画在该场景实测不提交渲染）。
+// animator，与窗口管理 overlay 同源共用；view 层动画在该场景实测不提交渲染）。
 // 到期调度 NSTimer 主线程原生定时。视觉常量对齐 web 版 toast：px-3 / py-1.5 /
 // 13pt medium。
 

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "window-switcher",
+  "description": "Permissions for the window switcher overlay window",
+  "windows": ["window-switcher"],
+  "permissions": ["core:default", "core:webview:allow-set-webview-focus"]
+}

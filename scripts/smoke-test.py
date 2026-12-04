@@ -5,8 +5,8 @@
   Layer 1（应用自测）：app 内部直接调用 searchEngine / getAllExtensions / invoke 等真实 API，
     验证搜索正确性、扩展注册、视图渲染、命令可达性、扩展功能正确性、搜索延迟。
     经环境变量 VOIDNIX_SELF_TEST=1 触发，结果写到 app 数据目录 config/test-report.json。
-  Layer 2（系统冒烟）：CGEvent 驱动真实 UI 操作，验证窗口行为、全局快捷键、snap-panel、
-    搜索 UI、扩展视图。每步返回结构化 TestResult。逐阶段内存采样输出趋势。
+  Layer 2（系统冒烟）：CGEvent 驱动真实 UI 操作，验证窗口行为、全局快捷键、
+    窗口管理 overlay、搜索 UI、扩展视图。每步返回结构化 TestResult。逐阶段内存采样输出趋势。
   Layer 3（性能压测，--perf）：N 轮全场景工作负载循环 + 逐阶段内存快照，
     输出多轮趋势表，定位 compositing layer 累积。
 
@@ -35,7 +35,8 @@ from voidnix_test_lib import (
     SETTLE_INSTANT, SETTLE_DEFAULT, SETTLE_NETWORK, ESC_DELAY, TOGGLE_GAP,
     switch_to_ascii, restore_input_source,
     is_voidnix_visible, is_snap_panel_visible, snap_panel_exists,
-    snap_panel_visible_bounds, voidnix_window_bounds, count_voidnix_windows,
+    snap_bar_zone_point, voidnix_window_bounds,
+    count_voidnix_windows,
     type_text, press_enter, press_esc, press_down, press_up,
     clear_input, search_and_wait,
     show_window, hide_window, trigger_ext_shortcut,
@@ -584,10 +585,12 @@ def test_extension_views(rc: ResultCollector):
 
 
 def test_snap_panel(rc: ResultCollector):
-    """snap-panel 全链路：UI 点击启用 → 触发 → 隐藏 → 布局点击 → UI 点击禁用销毁。
+    """窗口管理 overlay 全链路：UI 点击启用 → 预建 → 触发 → 模态收起 → 布局点击 → UI 点击禁用。
 
     启用/禁用均通过鼠标点击 toggle 按钮模拟真实用户操作，走 config.ts watch →
     invoke(setWindowManagerEnabled) 前端路径——而非预写 config 绕过。
+    overlay 为单窗口（布局条 + 切换器同窗）：启用（启动配置或运行时开关）即预建；
+    收起语义是模态（Esc / 点空白 / 选目标），鼠标离开触发区不再自动隐藏。
     """
     w, h = screen_size()
 
@@ -601,25 +604,43 @@ def test_snap_panel(rc: ResultCollector):
     hide_window(DEV_MODE)
     time.sleep(TOGGLE_GAP)
 
-    if snap_panel_exists():
-        rc.add_pass('snap-panel', 'UI 点击启用后窗口已创建')
+    # 运行时启用即预建 overlay（worker 线程 build + 主线程 configure + 页面加载，
+    # 窗口常驻不销毁）；建窗异步，短轮询兜底
+    exists = snap_panel_exists()
+    if not exists:
+        for _ in range(10):
+            time.sleep(0.5)
+            if snap_panel_exists():
+                exists = True
+                break
+    if exists:
+        rc.add_pass('wm-overlay', 'UI 点击启用后 overlay 窗口已预建')
     else:
-        rc.add_fail('snap-panel', 'UI 点击启用后窗口已创建', '窗口未创建')
+        rc.add_fail('wm-overlay', 'UI 点击启用后 overlay 窗口已预建', '窗口未创建')
 
     # ── 触发区显示 ──
     triggered = trigger_snap_panel(w, attempts=5, interval=0.5)
     if triggered:
-        rc.add_pass('snap-panel', '触发区显示正常')
+        rc.add_pass('wm-overlay', '触发区显示正常')
     else:
-        rc.add_fail('snap-panel', '触发区显示正常', 'drag monitor 未触发')
+        rc.add_fail('wm-overlay', '触发区显示正常', 'drag monitor 未触发')
 
-    # 移出隐藏
+    # ── 模态语义：移出触发区不收起，点空白收起 ──
     move_mouse_to_snap_trigger(w / 2, h / 2)
     time.sleep(0.8)
-    if not is_snap_panel_visible():
-        rc.add_pass('snap-panel', '移出触发区后隐藏')
+    if is_snap_panel_visible():
+        rc.add_pass('wm-overlay', '移出触发区后保持显示（模态）')
     else:
-        rc.add_fail('snap-panel', '移出触发区后隐藏', '面板仍可见')
+        rc.add_fail('wm-overlay', '移出触发区后保持显示（模态）', 'overlay 意外消失')
+
+    # 点空白取消：取 (0.02w, 0.96h) ——中央切换器面板（92vw × 86vh 居中）与顶部
+    # 布局条都不覆盖该点，点击落在 overlay 根部即取消
+    click_at(w * 0.02, h * 0.96)
+    time.sleep(0.8)
+    if not is_snap_panel_visible():
+        rc.add_pass('wm-overlay', '点空白后收起')
+    else:
+        rc.add_fail('wm-overlay', '点空白后收起', 'overlay 仍可见')
 
     # 布局点击验证：左半屏 + 右半屏交替，两个不同方向各自验证位移
     # Finder 窗口记忆位置，用不同布局交替可避免「默认就在目标区域」的假阳性
@@ -629,45 +650,45 @@ def test_snap_panel(rc: ResultCollector):
     finder_ok = finder_window_bounds()
     if finder_ok and trigger_snap_panel(w, attempts=5):
         time.sleep(0.4)
-        panel = snap_panel_visible_bounds()
-        if panel:
-            # halves-h 组的左 zone center ≈ panel_x + 163
-            click_at(panel[0] + 163, panel[1] + 40)
+        zone = snap_bar_zone_point('left')
+        if zone:
+            # halves-h 组的左 zone center ≈ 布局条左上角 +163, +40
+            click_at(zone[0], zone[1])
             time.sleep(1.5)
             after = finder_window_bounds()
             if after and after[0] < w * 0.15 and after[2] < w * 0.6:
-                rc.add_pass('snap-panel', '布局点击生效 (Finder 移至左半屏)')
+                rc.add_pass('wm-overlay', '布局点击生效 (Finder 移至左半屏)')
             else:
-                rc.add_fail('snap-panel', '布局点击左半屏', f'Finder frame 不对: {after}')
+                rc.add_fail('wm-overlay', '布局点击左半屏', f'Finder frame 不对: {after}')
         else:
-            rc.add_fail('snap-panel', '布局点击左半屏', 'snap-panel bounds 读取失败')
+            rc.add_fail('wm-overlay', '布局点击左半屏', 'overlay bounds 读取失败')
     else:
-        rc.add_skip('snap-panel', '布局点击左半屏', '无法打开 Finder 或触发面板')
+        rc.add_skip('wm-overlay', '布局点击左半屏', '无法打开 Finder 或触发面板')
 
     # ── 右半屏（同一窗口换方向，验证不同布局按钮）──
     if trigger_snap_panel(w, attempts=5):
         time.sleep(0.4)
-        panel = snap_panel_visible_bounds()
-        if panel:
-            # halves-h 组的右 zone center ≈ panel_x + 188
-            click_at(panel[0] + 188, panel[1] + 40)
+        zone = snap_bar_zone_point('right')
+        if zone:
+            # halves-h 组的右 zone center ≈ 布局条左上角 +188, +40
+            click_at(zone[0], zone[1])
             time.sleep(1.5)
             after = finder_window_bounds()
             if after and after[0] > w * 0.4 and after[2] < w * 0.65:
-                rc.add_pass('snap-panel', '布局点击生效 (Finder 移至右半屏)')
+                rc.add_pass('wm-overlay', '布局点击生效 (Finder 移至右半屏)')
             else:
-                rc.add_fail('snap-panel', '布局点击右半屏', f'Finder frame 不对: {after}')
+                rc.add_fail('wm-overlay', '布局点击右半屏', f'Finder frame 不对: {after}')
         else:
-            rc.add_fail('snap-panel', '布局点击右半屏', 'snap-panel bounds 读取失败')
+            rc.add_fail('wm-overlay', '布局点击右半屏', 'overlay bounds 读取失败')
     else:
-        rc.add_skip('snap-panel', '布局点击右半屏', '触发面板失败')
+        rc.add_skip('wm-overlay', '布局点击右半屏', '触发面板失败')
 
     close_finder_windows()
     time.sleep(0.3)
 
     # ── 禁用：UI 点击 toggle OFF ──
-    # 禁用时 snap-panel 窗口保持存活（WKWebView teardown 抛 C++ foreign exception
-    # 无法安全销毁），仅停 drag monitor + 隐藏窗口。验证 drag monitor 停止即可。
+    # 禁用时 overlay 窗口保持存活（WKWebView teardown 抛 C++ foreign exception
+    # 无法安全销毁），仅停 drag monitor。验证 drag monitor 停止即可。
     show_window(DEV_MODE)
     _enter_ext('window', SETTLE_DEFAULT)
     time.sleep(0.3)
@@ -677,13 +698,13 @@ def test_snap_panel(rc: ResultCollector):
     hide_window(DEV_MODE)
     time.sleep(TOGGLE_GAP)
 
-    # drag monitor 停止验证：移到触发区，snap-panel 不应显示
-    move_mouse_to_snap_trigger(w / 2, 100)
+    # drag monitor 停止验证：移回顶部触发区（顶缘 6px），overlay 不应再被唤出
+    move_mouse_to_snap_trigger(w / 2, 2)
     time.sleep(1.0)
     if not is_snap_panel_visible():
-        rc.add_pass('snap-panel', 'UI 点击禁用后 drag monitor 已停止')
+        rc.add_pass('wm-overlay', 'UI 点击禁用后 drag monitor 已停止')
     else:
-        rc.add_fail('snap-panel', 'UI 点击禁用后 drag monitor 已停止', '面板仍可触发')
+        rc.add_fail('wm-overlay', 'UI 点击禁用后 drag monitor 已停止', '面板仍可触发')
 
     # 恢复 WM 配置为 disabled（无论禁用步骤是否成功，确保不残留）
     for bid in ['com.litiantao.voidnix', 'com.litiantao.voidnix.dev']:
@@ -700,8 +721,8 @@ def test_snap_panel(rc: ResultCollector):
 def ensure_wm_disabled():
     """启动前确保 WM 配置 enabled=false。
 
-    snap-panel 的启用/禁用由 test_snap_panel 通过 UI 点击 toggle 完成（模拟真实用户操作），
-    不再预写 config 绕过前端 watch → invoke 路径——该绕过正是此前三个 bug 逃逸的原因。
+    窗口管理 overlay 的启用/禁用由 test_snap_panel 通过 UI 点击 toggle 完成（模拟真实用户
+    操作），不再预写 config 绕过前端 watch → invoke 路径——该绕过正是此前三个 bug 逃逸的原因。
     """
     for bid in ['com.litiantao.voidnix', 'com.litiantao.voidnix.dev']:
         p = Path.home() / 'Library' / 'Application Support' / bid / 'extensions' / 'window-manager' / 'config.json'
@@ -849,7 +870,7 @@ def run_layer2(rc: ResultCollector):
         ('全局快捷键', test_global_shortcuts, None),
         ('搜索 UI', test_search_ui, '搜索 UI'),
         ('扩展视图', test_extension_views, '扩展视图'),
-        ('snap-panel', test_snap_panel, 'snap-panel'),
+        ('wm-overlay', test_snap_panel, 'wm-overlay'),
         ('内存基线', test_memory_baseline, None),
     ]
 
