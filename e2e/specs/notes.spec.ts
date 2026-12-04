@@ -706,8 +706,10 @@ test.describe('notes 记事本', () => {
     expect(typo.lineHeight).toBeGreaterThan(22)
     expect(typo.lineHeight).toBeLessThan(24)
 
-    // 阅读态可拖选复制;正文不回吃 ui-field 的 font-medium(agent 正文字重 400)
-    const readStyle = await page.locator('.notes-preview').evaluate((el) => {
+    // 阅读态可拖选复制——放行在 .markdown-body（外壳 notes-preview 属 UI chrome，
+    // 全局禁选策略见 theme.css 去web化节）；正文不回吃 ui-field 的
+    // font-medium(agent 正文字重 400)
+    const readStyle = await body.evaluate((el) => {
       const cs = getComputedStyle(el)
       return { userSelect: cs.userSelect, fontWeight: cs.fontWeight }
     })
