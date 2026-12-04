@@ -87,6 +87,12 @@
   min-width: 0;
   margin: 0;
   padding: 0;
+  /* 产出内容读面（命令输出 / web_search answer / reasoning）：可选 + I-beam。
+   * 这些面没有复制按钮，拖选 + Cmd+C 是唯一复制路径——全局禁选策略（theme.css）
+   * 的放行边界，工具步骤头行 / 轨道线仍是 chrome。视觉密度（text-xs muted）与
+   * 可选性正交：禁选去网页感，不去功能 */
+  cursor: text;
+  user-select: text;
   animation: agent-step-out-in 0.25s var(--ease-out) backwards;
 }
 

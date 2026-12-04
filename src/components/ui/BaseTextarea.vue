@@ -9,6 +9,10 @@
   >
     <textarea
       ref="textareaRef"
+      spellcheck="false"
+      autocomplete="off"
+      autocapitalize="off"
+      autocorrect="off"
       :value="modelValue"
       :placeholder="placeholder"
       :disabled="disabled"

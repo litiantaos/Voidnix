@@ -21,7 +21,7 @@
           @mouseenter="enterStack(gi)"
         >
           <div class="switcher-caption">
-            <img v-if="g.icon" :src="g.icon" alt="" class="switcher-app-icon" draggable="false" />
+            <img v-if="g.icon" :src="g.icon" alt="" class="switcher-app-icon" />
             <span class="switcher-app">{{ g.app }}</span>
             <span v-if="g.windows.length > 1" class="switcher-count tabular-nums">
               {{ g.windows.length }}
@@ -37,7 +37,6 @@
                 :src="thumbOf(topWindow(gi))"
                 alt=""
                 class="switcher-shot"
-                draggable="false"
               />
               <img
                 v-else-if="g.icon"
@@ -87,7 +86,7 @@
                     @mouseenter="previewWindow(gi, wi)"
                     @click.stop="activate(g, w)"
                   >
-                    <img v-if="thumbOf(w)" :src="thumbOf(w)" alt="" draggable="false" />
+                    <img v-if="thumbOf(w)" :src="thumbOf(w)" alt="" />
                     <img v-else-if="g.icon" :src="g.icon" alt="" class="switcher-mini-icon" />
                     <span v-else class="switcher-mini-fallback i-ri-window-line text-muted" />
                   </button>
@@ -463,8 +462,6 @@ onUnmounted(() => {
   position: relative;
   width: 280px;
   padding: 16px;
-  cursor: pointer;
-  user-select: none;
 }
 /* 卡片阵列 FLIP 布局过渡（增删卡片 / 换位平滑补位）。被移除的卡片脱流让兄弟
    即刻滑入新位；脱流静态位在居中容器会跳向中央，以收缩 + 快速淡出掩盖。 */
@@ -610,7 +607,6 @@ onUnmounted(() => {
   border-radius: 6px;
   box-shadow: var(--shadow-panel);
   opacity: 0.8;
-  cursor: pointer;
   transition:
     opacity var(--duration-fast) var(--ease-out),
     border-color var(--duration-fast) var(--ease-out);

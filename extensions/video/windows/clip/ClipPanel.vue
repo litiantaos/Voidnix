@@ -308,8 +308,7 @@ function onCardPointerDown(event: PointerEvent, index: number) {
   border-radius: var(--radius-ctrl);
   text-align: left;
   transition: background-color var(--duration-fast) var(--ease-out);
-  cursor: pointer; /* 卡身可点击（跳段/跳源）；拖拽光标只属于序号把手（.seg-handle） */
-  user-select: none; /* 防误选文本 */
+  /* 卡身可点击（跳段/跳源）；拖拽光标只属于序号把手（.seg-handle） */
 }
 
 .seg-body {
@@ -436,11 +435,10 @@ function onCardPointerDown(event: PointerEvent, index: number) {
   opacity: 0.55;
 }
 
-/* 素材行：该源段已全删 → 原生 disabled；整行降透明 + 默认光标，
+/* 素材行：该源段已全删 → 原生 disabled；整行降透明，
  * 与 BaseButton 禁用态同语义（hover 反馈由上方 :not(:disabled) 抑制）。 */
 .source-row:disabled {
   opacity: 0.5;
-  cursor: default;
 }
 
 .seg-index {

@@ -37,7 +37,6 @@
         rounded
         bg="surface"
         class="overlay-abs"
-        select="none"
         shadow
         :style="hoverSizeStyle"
       >
@@ -55,7 +54,6 @@
         rounded
         bg="surface"
         class="overlay-abs"
-        select="none"
         shadow
         :style="selSizeStyle"
       >

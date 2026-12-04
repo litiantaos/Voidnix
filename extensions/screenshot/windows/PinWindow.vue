@@ -3,7 +3,6 @@
     bg="transparent"
     h="screen"
     w="screen"
-    select="none"
     relative
     overflow="hidden"
     class="radius-panel"

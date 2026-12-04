@@ -7,7 +7,6 @@
     absolute
     z="50"
     :style="imgStyle"
-    draggable="false"
     @mousedown.stop
     @wheel.stop
   />

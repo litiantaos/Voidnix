@@ -1,7 +1,6 @@
 <template>
   <div
     ref="rootEl"
-    select="none"
     inset="0"
     fixed
     z="9999"
@@ -93,7 +92,6 @@
         flex
         gap="2"
         h="6"
-        select="none"
       >
         <div
           class="border border-soft border-solid"
@@ -166,6 +164,10 @@
       <textarea
         ref="textInputEl"
         v-model="textInput.value"
+        spellcheck="false"
+        autocomplete="off"
+        autocapitalize="off"
+        autocorrect="off"
         outline="none"
         border="~ none"
         bg="transparent"

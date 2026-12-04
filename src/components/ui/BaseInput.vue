@@ -16,6 +16,10 @@
     <input
       ref="inputRef"
       data-settings-control
+      spellcheck="false"
+      autocomplete="off"
+      autocapitalize="off"
+      autocorrect="off"
       :tabindex="disabled ? -1 : 0"
       :type="type"
       :value="modelValue"

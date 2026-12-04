@@ -3,7 +3,6 @@
     flex
     p="3"
     gap="3"
-    select="none"
     text="primary"
     :class="{ 'items-start': multilineTitle, 'items-center': !multilineTitle }"
   >

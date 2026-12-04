@@ -40,7 +40,7 @@
             v-for="(file, i) in images"
             :key="file"
             shrink="0"
-            class="cursor-pointer relative"
+            class="relative"
             :class="[
               stitchDirection === 'vertical' ? 'w-1/2 self-center' : 'h-full',
               file === currentPath ? 'stitch-selected' : '',
@@ -53,7 +53,6 @@
               :src="thumbCache.get(file)"
               class="block"
               :class="stitchDirection === 'vertical' ? 'w-full h-auto' : 'h-full w-auto max-w-none'"
-              draggable="false"
               alt=""
             />
             <div v-else class="flex-center h-12 w-full">
@@ -95,7 +94,7 @@
           items="center"
           gap="2"
           class="py-1"
-          :class="[{ 'border-t border-divider': i > 0 }, processing ? '' : 'cursor-pointer']"
+          :class="{ 'border-t border-divider': i > 0 }"
           :title="processing ? undefined : t('image.setCurrent')"
           @click="setCurrent(path)"
         >

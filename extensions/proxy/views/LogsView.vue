@@ -2,7 +2,7 @@
   <div ref="listRef" flex="~ col">
     <BaseList :items="filtered" v-model:selected-index="selectedIndex">
       <template #item="{ item }">
-        <div flex p="3" gap="3" text="xs" select="none" font="mono">
+        <div flex p="3" gap="3" text="xs" font="mono">
           <span shrink="0" w="12" flex justify="start" :class="levelColor(item.type)"
             >[{{ item.type }}]</span
           >

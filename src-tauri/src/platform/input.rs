@@ -246,3 +246,26 @@ pub fn remove_option_release(monitors: &OptionReleaseMonitors) {
         unsafe { NSEvent::removeMonitor(monitor) };
     }
 }
+
+// ── 文本输入行为（WKWebView 去 web 化）─────────────────────────────
+
+/// 禁用 WKWebView 文本输入的系统级自动改写：智能引号 / 智能破折号 / 文本替换 /
+/// 自动拼写改正。这些跟随系统「键盘 → 文本输入」全局偏好作用到 WebView 内的
+/// input/textarea，会把命令、算式、密码中的 ASCII 标点改写成花式字符（字节级
+/// 破坏输入，参考 stackoverflow.com/q/31455617）。app 域 defaults 优先于全局域，
+/// 只影响本应用（持久化到本应用 plist，不动系统与其他 app）；须在首个 WKWebView
+/// 创建前调用——WebContent 进程随 webview 启动时读取一次。与前端各输入控件显式
+/// 声明的 `spellcheck/autocorrect` 属性构成双保险（属性管元素级，本函数管进程级）。
+pub fn disable_automatic_text_rewrites() {
+    use objc2_foundation::{NSString, NSUserDefaults};
+    // NSUserDefaults 全 API 线程安全；键名均为系统常量字符串
+    let defaults = NSUserDefaults::standardUserDefaults();
+    for key in [
+        "NSAutomaticQuoteSubstitutionEnabled",
+        "NSAutomaticDashSubstitutionEnabled",
+        "NSAutomaticTextReplacementEnabled",
+        "NSAutomaticSpellingCorrectionEnabled",
+    ] {
+        defaults.setBool_forKey(false, &NSString::from_str(key));
+    }
+}

@@ -14,7 +14,7 @@
       >
         <template #item="{ item }">
           <!-- 紧凑单行（镜像 proxy 连接列表范式）：p-3 text-xs，名称 flex-1 + 大小右对齐 -->
-          <div p="3" flex gap="2" text="xs" select="none" items="center">
+          <div p="3" flex gap="2" text="xs" items="center">
             <i
               :class="item.icon"
               class="shrink-0"

@@ -5,6 +5,11 @@ mod runtime;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // WKWebView 文本输入去 web 化：启动即落 app 域 defaults 关断智能引号/破折号/
+    // 文本替换/自动改正（须在首个 webview 创建前，WebContent 进程启动时读取）。
+    // 见 platform/input.rs。
+    platform::input::disable_automatic_text_rewrites();
+
     // panic hook：持久化 panic 消息 + location 到 ~/Library/Logs/Voidnix/。
     // panic=abort 下默认仅打 stderr（常被 Popen PIPE 吞掉），macOS 崩溃报告对 stripped
     // binary 只有地址无符号。panic location 经 #[track_caller] 编译时嵌入，不受 strip 影响。

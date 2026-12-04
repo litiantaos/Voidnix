@@ -75,6 +75,7 @@
   --soft-chip-border-active: rgb(var(--cool-deep) / 0.2);
 
   --ui-active-fill: rgb(var(--cool) / 0.11);
+  --selection-fill: color-mix(in srgb, var(--color-accent) 24%, transparent);
 
   /*
    * elevation 三档（中性 ink）：bar 搜索栏/输入岛 · panel 浮层 · dialog 弹窗
@@ -198,6 +199,7 @@
   --soft-chip-border-hover: rgba(255, 255, 255, 0.16);
   --soft-chip-border-active: rgba(255, 255, 255, 0.13);
   --ui-active-fill: rgba(255, 255, 255, 0.1);
+  --selection-fill: color-mix(in srgb, var(--color-accent) 36%, transparent);
 
   --mica-shell-fill: rgb(20 20 22 / 0.86);
   --mica-fog-a: rgb(60 80 130 / 0.3);
@@ -258,6 +260,47 @@ body {
   background: transparent;
   color: var(--color-text-primary);
   overflow: hidden;
+}
+
+/*
+ * ── 指针与文本选择全局策略（桌面去 web 化，单一真相源）──
+ * 原生桌面词汇：箭头是默认指针，I-beam 只属于可编辑/可选文本，手型只属于链接（导航语义）。
+ * UI chrome（列表/按钮/标签/工具栏）一律禁拖选——拖选高亮是最强的「网页感」来源。
+ * user-select 与 cursor 均为可继承属性：默认值落 html 铺开全局，放行/例外就近声明——
+ * Uno 原子类与行内样式优先级天然更高，grab/resize/crosshair 等功能指针零介入。
+ * 详见 docs/design.md「去 web 化全局策略」。
+ */
+html {
+  cursor: default;
+  user-select: none;
+}
+
+/* 链接 = 导航 → 手型（markdown 链接点击经拦截走系统浏览器） */
+a[href] {
+  cursor: pointer;
+}
+
+/* 按钮恒箭头：防内容区 cursor:text 经继承渗入（如 markdown 代码块复制钮） */
+button {
+  cursor: default;
+}
+
+/* 可编辑文本：I-beam + 可选（搜索框 / BaseInput / BaseTextarea / OCR 编辑区）；
+ * 功能型 input（range 等）不在此列，保持箭头 */
+input:where(:not([type='range'], [type='checkbox'], [type='radio'], [type='file'])),
+textarea {
+  cursor: text;
+  user-select: text;
+}
+
+/* 选中高亮主题化（仅可选区可见）：accent 洗染，文字色不变 */
+::selection {
+  background: var(--selection-fill);
+}
+
+/* 图像一律不可拖出 webview（原散点 draggable="false" 与 markdown 图规则收编于此） */
+img {
+  -webkit-user-drag: none;
 }
 
 ::-webkit-scrollbar {
@@ -426,12 +469,20 @@ body {
 
 /* 不在此强制子项 z-index，避免压掉 search-bar 的 z-10 等 */
 
+/*
+ * 动效弱化（prefers-reduced-motion）：全局瞬时化，一处覆盖进出场 / 列表选中跟随 /
+ * 雾团漂移 / spinner。0.01ms 而非 0：transitionend / animationend 仍触发，Vue
+ * Transition 与 JS 跟随的时序探测不失效。原 mica-fog 专则并入此处（forwards
+ * 动画跳终态与静止值等价）。
+ */
 @media (prefers-reduced-motion: reduce) {
-  .mica-shell.mica-fog-run::before,
-  .mica-shell.mica-fog-run::after,
-  .mica-tint.mica-fog-run::before,
-  .mica-tint.mica-fog-run::after {
-    animation: none;
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
   }
 }
 
@@ -566,12 +617,6 @@ body {
   background: var(--color-fill-5);
   box-shadow: none;
   border: none;
-  cursor: default;
-}
-
-/* 子视图内标签即「回一级界面」入口（悬停 × 关闭与之分离） */
-.ext-tag.is-root-return {
-  cursor: pointer;
 }
 
 .ext-tag-icon,

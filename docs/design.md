@@ -8,6 +8,8 @@
 
 **例外**：功能遮罩 `mask-smoke`；标注调色板；文件类型/收藏等**内容辨识色**（palette）；图片预览叠加标识（image 序号徽标，主题无关的内容叠色）。
 
+**自解释优先**：避免不必要的次级标签、说明及描述性文本、辅助文案，让布局、视觉层级、间距和主操作自己完成解释（说明性文字仅出现在操作无法自明处，如错误原因、权限用途）。
+
 ## 基元（先改这里）
 
 - `--cool` / `--cool-deep`：冷相填充与 chip 描边
@@ -68,6 +70,19 @@
 ## 遮罩
 
 - `chrome-fade` 顶（冷相两点）· `chrome-fade-bottom` 底（多段无冷蓝）· `mask-smoke`
+
+## 去 web 化全局策略（指针 / 选择 / 输入 / 动效）
+
+单一真相在 `theme.css`（默认值落 `html`，经继承铺开）+ `platform/input.rs`（进程级输入行为）：
+
+- **指针**：箭头为默认；I-beam 只属于可编辑控件（`input` / `textarea`）与可选内容（`.markdown-body`）；手型只属于链接（导航语义，markdown 链接经拦截走系统浏览器）；功能指针（grab / resize / crosshair / move / `not-allowed`）按需以原子类或行内样式就近声明
+- **文本选择**：UI chrome 一律禁拖选（列表 / 按钮 / 标签 / 工具栏，原生应用同款——拖选高亮是最强的「网页感」来源）；放行三处——可编辑控件、`.markdown-body`（agent 回复 / 弹窗 markdown / notes 预览正文）、agent 步骤输出 `.agent-step-out`（命令输出 / answer / reasoning——无复制按钮的产出读面，拖选即唯一复制路径）；markdown 内部例外：`md-li-mark` / `md-code-lang` / `md-code-bar` 就近禁选
+- **选中高亮**：`::selection` → `--selection-fill`（accent 洗染，深浅两轨，仅可选区可见，文字色不变）
+- **输入控件**：全仓 input / textarea 统一声明 `spellcheck / autocomplete / autocapitalize / autocorrect` 全关——命令、算式、密码不被系统改写；进程级自动改写（智能引号 / 破折号 / 文本替换 / 拼写改正）由 Rust 启动期写 app 域 `NSAutomatic*` defaults 关断（`platform/input.rs::disable_automatic_text_rewrites`，须先于首个 webview 创建）
+- **动效弱化**：`prefers-reduced-motion` 全局瞬时化（0.01ms 保留事件触发），单一规则覆盖进出场 / 选中跟随 / 雾团 / spinner
+- **图像不可拖**：全局 `img { -webkit-user-drag: none }`（列表图标 / 预览图 / markdown 图统一，散点 `draggable="false"` 已收编）
+- **链接路由**：markdown 链接全局拦截走系统浏览器（`utils/links.ts` 文档级监听、`main.ts` 安装，仅 http/https；弹窗 / 动作面板 / agent / notes 预览共用，消费者不自拦——`renderMarkdown` 输出统一带 `target=_blank`，wry 对新窗口请求默认拒绝，不拦即哑点击）
+- **就近覆盖**：放行与例外一律在具体元素声明（类 / 行内样式优先级天然更高，`ui-disabled` 的 `cursor-not-allowed` 不受影响）；业务模板禁止再写装饰性 `cursor-pointer`——可点 ≠ 手型，可点性由 hover / 选中态视觉承载
 
 ## 组件
 

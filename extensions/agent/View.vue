@@ -6,12 +6,7 @@
     @configure="appStore.setActiveExtension('ai-providers', 'agent')"
   />
 
-  <div
-    v-else
-    class="agent-layout"
-    :style="{ '--agent-footer-reserve': footerReserve + 'px' }"
-    @click="onContentClick"
-  >
+  <div v-else class="agent-layout" :style="{ '--agent-footer-reserve': footerReserve + 'px' }">
     <!-- 空态：居中（顶部留白补偿搜索栏）-->
     <div v-if="displayMessages.length === 0" class="agent-empty">
       <h1 text="xl primary" font="bold">{{ t('agent.emptyTitle') }}</h1>
@@ -188,7 +183,6 @@ import {
   onDeactivated,
   watch,
 } from 'vue'
-import { open } from '@tauri-apps/plugin-shell'
 import { invoke } from '@tauri-apps/api/core'
 import { isAgentProviderReady } from './config'
 import { CMD } from '@/commands'
@@ -513,23 +507,6 @@ async function insertAtCursor(text: string, opts: { leadingSpace?: boolean } = {
   // 避免把焦点从用户刚点的位置抢回（WebKit 聚焦可激活应用）
   if (document.activeElement === el && document.hasFocus()) el.focus()
   el.setSelectionRange(caret, caret)
-}
-
-/// 拦截 markdown-body 内的链接点击：用系统浏览器打开（不在 webview 内导航）
-async function onContentClick(e: MouseEvent) {
-  const target = e.target as HTMLElement | null
-  const anchor = target?.closest?.('a') as HTMLAnchorElement | null
-  if (!anchor) return
-  const href = anchor.getAttribute('href') || ''
-  // 仅拦截 http/https（mailto/tel 等让浏览器默认处理）
-  if (!/^https?:\/\//i.test(href)) return
-  e.preventDefault()
-  e.stopPropagation()
-  try {
-    await open(href)
-  } catch (err) {
-    console.warn('Failed to open URL:', err)
-  }
 }
 
 /// 聚焦输入框。窗口隐藏（未 key）时跳过（见 onWinFocused 注释），由窗口获焦事件补聚焦。

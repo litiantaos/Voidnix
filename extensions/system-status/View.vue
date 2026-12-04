@@ -20,7 +20,7 @@
             text="xs secondary"
             font="medium"
             truncate
-            class="cursor-pointer hover:text-primary"
+            class="hover:text-primary"
             :title="t('systemStatus.clickToCopy')"
             @click="copyField(resolveModel(staticInfo.model), t('systemStatus.copiedModel'))"
           >
@@ -32,7 +32,7 @@
           <span
             text="xs muted"
             truncate
-            class="cursor-pointer hover:text-primary"
+            class="hover:text-primary"
             :title="t('systemStatus.clickToCopy')"
             @click="copyField(staticInfo.hostname, t('systemStatus.copiedHostname'))"
           >
@@ -315,7 +315,7 @@
             <span
               truncate
               tabular-nums
-              class="cursor-pointer hover:text-primary"
+              class="hover:text-primary"
               :title="t('systemStatus.clickToCopy')"
               @click="copyField(snapshot.local_ip, t('systemStatus.copiedLanIp'))"
             >

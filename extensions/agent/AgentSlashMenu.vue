@@ -51,7 +51,6 @@ function showEnglish(cmd: AgentSlashCommand): boolean {
   color: var(--color-text-secondary);
   font-size: 13px;
   line-height: 1.4;
-  cursor: default;
 }
 
 .agent-slash-item.is-active {

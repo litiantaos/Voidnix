@@ -83,6 +83,7 @@
       spellcheck="false"
       autocomplete="off"
       autocapitalize="off"
+      autocorrect="off"
       @input="onInput"
       @keydown="onKeydown"
       @focus="onFocusChange"

@@ -1,5 +1,7 @@
 /* ── Markdown 渲染样式：agent / ai-providers 等扩展共用 ── */
-/* 用法：容器加 class="markdown-body"，内容 v-html 渲染 */
+/* 用法：容器加 class="markdown-body"，内容 v-html 渲染。
+ * markdown-body 即「可选内容」容器：全局禁选策略（theme.css）下的文本放行区，
+ * I-beam / 拖选复制均在此生效；内部例外（md-li-mark / md-code-lang / md-code-bar）就近禁选。 */
 
 .markdown-body {
   display: flex;
@@ -10,6 +12,8 @@
   overflow-wrap: break-word;
   line-height: 1.65;
   color: var(--color-text-primary);
+  cursor: text;
+  user-select: text;
 }
 
 /* 直子块：margin 清零，间距只走父级 gap */
@@ -109,6 +113,7 @@
   color: var(--color-text-muted);
   text-align: left;
   white-space: nowrap;
+  cursor: default; /* 项目符号不可选，不用 I-beam 撒谎 */
   user-select: none;
 }
 .markdown-body .md-li-body {
@@ -154,6 +159,7 @@
   padding: 4px 6px 4px var(--space);
   border-bottom: 1px solid var(--accent-line-soft);
   background: transparent;
+  cursor: default; /* 语言标签 + 复制钮区不可选，不用 I-beam 撒谎 */
 }
 .markdown-body .md-code-lang {
   min-width: 0;
@@ -183,7 +189,6 @@
   background: transparent;
   color: var(--color-text-muted);
   font-size: 13px;
-  cursor: pointer;
   transition:
     background var(--duration-fast) var(--ease-out),
     color var(--duration-fast) var(--ease-out);

@@ -2,7 +2,7 @@
   <div
     ref="rootRef"
     data-settings-control
-    class="ui-ctrl soft-chip"
+    class="soft-chip ui-ctrl"
     flex
     gap="1.5"
     w="36"

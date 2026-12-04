@@ -13,7 +13,7 @@
             @focus="onFocus('width')"
             @blur="onBlur('width')"
           />
-          <span text="xs secondary" select="none">×</span>
+          <span text="xs secondary">×</span>
           <BaseInput
             ref="heightInputRef"
             type="number"

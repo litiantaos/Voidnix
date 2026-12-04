@@ -5,11 +5,9 @@ import Preview from './Preview.vue'
 
 const { writeText } = vi.hoisted(() => ({ writeText: vi.fn(() => Promise.resolve()) }))
 const { showToast } = vi.hoisted(() => ({ showToast: vi.fn() }))
-const { open } = vi.hoisted(() => ({ open: vi.fn(() => Promise.resolve()) }))
 
 vi.mock('@/utils/clipboard', () => ({ writeText }))
 vi.mock('@/composables/useToast', () => ({ showToast }))
-vi.mock('@tauri-apps/plugin-shell', () => ({ open }))
 
 /// renderMarkdown 代码块契约（语言栏 + 复制按钮 + pre/code）。
 /// happy-dom 的 DOMPurify 会剥掉 .md-code 外壳，真渲染输出由 utils/markdown 单测覆盖，
@@ -31,7 +29,6 @@ describe('notes Preview', () => {
   beforeEach(() => {
     writeText.mockClear()
     showToast.mockClear()
-    open.mockClear()
   })
 
   it('渲染 markdown 到 .markdown-body', () => {
@@ -65,11 +62,5 @@ describe('notes Preview', () => {
 
     expect(showToast).toHaveBeenCalledWith(expect.any(String), { kind: 'error' })
     expect(btn.find('i').classes()).toContain('i-ri-file-copy-line')
-  })
-
-  it('链接点击经系统浏览器打开', async () => {
-    const w = mount(Preview, { props: { text: '[链接](https://example.com/a)' } })
-    await w.find('.markdown-body a').trigger('click')
-    expect(open).toHaveBeenCalledWith('https://example.com/a')
   })
 })

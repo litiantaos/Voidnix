@@ -19,7 +19,7 @@
       <!-- 顶部拖动带：overlay 红绿灯安全区（32px），空白 mousedown 拖动窗口 / 双击缩放。
            原生 NSView 叠加方案不可行（WKWebView 独占 hit-test，外来视图收不到事件或
            破坏层级连红绿灯一起吞掉），手势判定只能在 web 层做 -->
-      <div class="pb-3 shrink-0 h-8 select-none" @mousedown="onHeaderDrag" />
+      <div class="pb-3 shrink-0 h-8" @mousedown="onHeaderDrag" />
 
       <!-- 主体：监视器 + 时间线段面板。间距两档：模块 12（px-3 外距 / pb-3 行距 / gap-3 卡距 / 卡内 p-3）、
            元素 8（gap-2：按钮组 / 卡片间隙与卡内边距） -->
@@ -138,7 +138,7 @@
         <div class="p-3 soft-card h-[120px] overflow-hidden">
           <canvas
             ref="timelineRef"
-            class="h-full w-full block cursor-pointer"
+            class="h-full w-full block"
             @pointerdown="onTimelinePointerDown"
             @pointermove="onTimelineHover"
             @pointerleave="onTimelineLeave"

@@ -221,7 +221,8 @@ export function useMaskStyles(options: {
     if (options.isHoveringSelectedShape.value) return 'move'
     if (options.isDragging.value) return 'grabbing'
     if (!options.activeTool.value) {
-      if (options.isHoveringAnyShape.value) return 'pointer'
+      // 悬停未选中形状：点击即选中（去 web 化——可点不等于手型，箭头）
+      if (options.isHoveringAnyShape.value) return 'default'
       const { x, y, w, h } = options.sel.value
       const cx = options.crossX.value,
         cy = options.crossY.value

@@ -53,26 +53,26 @@ export default defineConfig({
     /*
      * 面：数值真相在 theme.css :root + 类规则。
      * soft-surface：Uno 展开 fill/border/blur（acrylic 组合用）；类名再挂 theme 时以 theme saturate 为准。
-     * soft-chip / ui-active / mica-tint：仅占位扫描，完整面只在 theme.css。
+     * ui-active / mica-tint：仅占位扫描；soft-chip 完整面只在 theme.css（无 shortcut，
+     * 禁选由全局策略承担，见 theme.css「指针与文本选择全局策略」）。
      */
     // blur/saturate 与 theme --soft-surface-* 同值（40 / 1.35）
     'soft-surface':
       'border border-solid border-[var(--soft-surface-border)] bg-[var(--soft-surface-fill)] shadow-none backdrop-blur-[40px] backdrop-saturate-135',
     // 抬升卡：soft-surface + radius-panel；阴影见 theme .soft-card
     'soft-card': 'soft-surface radius-panel',
-    // 窗壳：纯白磨砂在 theme.css .mica-tint / .mica-shell
-    'soft-chip': 'select-none',
     'ui-active': 'border-0 shadow-none',
 
+    // 窗壳：纯白磨砂在 theme.css .mica-tint / .mica-shell
     'mica-tint': 'shadow-none',
     // box-shadow 由 theme.css .mica-shell 管（var(--mica-ring-shadow)，浅/深双轨）
     'mica-shell': 'radius-window overflow-hidden',
-    'mica-panel': 'soft-surface radius-panel select-none',
+    'mica-panel': 'soft-surface radius-panel',
     'mica-bar': 'soft-surface radius-panel',
 
     // 搜索栏 / 浮层 = soft-surface + elevation 档
     'acrylic-bar': 'soft-surface radius-panel !shadow-[var(--shadow-bar)]',
-    'acrylic-panel': 'soft-surface radius-panel select-none !shadow-[var(--shadow-panel)]',
+    'acrylic-panel': 'soft-surface radius-panel !shadow-[var(--shadow-panel)]',
     'dropdown-panel': 'acrylic-panel p-1',
 
     'fill-ctrl': 'bg-[var(--color-fill-4)]',
@@ -85,13 +85,12 @@ export default defineConfig({
 
     // ui-ctrl：壳（尺寸/字号）；面由 soft-chip 或 soft-surface / ui-field 另挂
     'ui-ctrl':
-      'h-7 px-3 radius-ctrl outline-none text-xs font-medium text-primary transition-[background-color,box-shadow,border-color] duration-150 ease-out select-none',
+      'h-7 px-3 radius-ctrl outline-none text-xs font-medium text-primary transition-[background-color,box-shadow,border-color] duration-150 ease-out',
     // ui-btn-inline：BaseButton size=inline（表单内联图标钮）——! 覆盖 ui-ctrl 壳的
     // h-7/px-3/text-primary（裸类并存胜负取决于生成顺序，勿去 !）；shrink 由基类 flex-none 兜底
     'ui-btn-inline': '!h-auto !px-1 !text-muted',
     // 大输入：soft-surface + theme .ui-field 描边/聚焦
-    'ui-field':
-      'radius-ctrl outline-none text-sm font-medium soft-surface text-primary select-none',
+    'ui-field': 'radius-ctrl outline-none text-sm font-medium soft-surface text-primary',
     'ui-disabled': 'cursor-not-allowed',
 
     'flex-center': 'flex items-center justify-center',

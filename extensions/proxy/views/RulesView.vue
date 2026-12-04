@@ -2,7 +2,7 @@
   <div flex="~ col">
     <BaseList :items="filtered" v-model:selected-index="selectedIndex">
       <template #item="{ item }">
-        <div flex p="3" gap="3" text="xs" select="none">
+        <div flex p="3" gap="3" text="xs">
           <span shrink="0" w="28" whitespace="nowrap" text="muted">{{ item.type }}</span>
           <span
             shrink="0"
