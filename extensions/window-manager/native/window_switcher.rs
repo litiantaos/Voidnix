@@ -1,4 +1,4 @@
-// Window switcher：Option+Tab 唤出覆盖面板，按应用分组展示所有窗口（含其它 Space /
+// Window switcher：Option+W 唤出覆盖面板，按应用分组展示所有窗口（含其它 Space /
 // 已最小化）的缩略图，点击或回车切到目标窗口。台前调度式分组，但不占屏、不限数量。
 //
 // Rust 负责：
@@ -72,8 +72,6 @@ mod imp {
     /// 本次面板由「悬浮顶部 snap 面板」联动唤出：hide 时通知 snap 面板进入宽限，
     /// 且 switch_to 要把布局目标更新为选中的窗口
     static SNAP_LINKED: AtomicBool = AtomicBool::new(false);
-    /// 切换器面板开关（前端 config watch 推送）：关闭时 overlay 只显示布局条
-    static SWITCHER_ENABLED: AtomicBool = AtomicBool::new(true);
     /// show 在途（ensure_window + 等页面 + 枚举 + 主线程呈现）：防冷启动连按起多个
     /// show 流程；期间的按键记入 [`PENDING_NEXT`]，呈现后前进一项
     static SHOWING: AtomicBool = AtomicBool::new(false);
@@ -633,11 +631,7 @@ mod imp {
         }
         let block: block2::RcBlock<dyn Fn(*mut AnyObject)> = block2::RcBlock::new(|_| {
             // 通知在发送线程回调；采集走阻塞线程，不占主线程。
-            // 切换器关闭（snap-only 用户）时观察者空转零采集——注册点覆盖 snap 唤出
-            // 路径（show_for_snap），若不以开关守卫，每次 app 激活都在为一个永不
-            // 显示的面板消耗 WindowServer IPC（回归记录）
             if VISIBLE.load(Ordering::SeqCst)
-                || !SWITCHER_ENABLED.load(Ordering::SeqCst)
                 || !crate::platform::permission::check_screen_recording()
             {
                 return;
@@ -732,10 +726,6 @@ mod imp {
     }
 
     /// 主线程预建单窗口 overlay（布局面板启用时 setup 调用，避免首次 hover 冷启动）。
-    pub fn set_enabled(enabled: bool) {
-        SWITCHER_ENABLED.store(enabled, Ordering::SeqCst);
-    }
-
     pub fn prepare_window(app: &AppHandle) {
         if ensure_window(app) {
             let app_for_main = app.clone();
@@ -864,10 +854,15 @@ mod imp {
         // 先记 show 时刻再置 VISIBLE：焦点丢失的宽限期判定依赖它
         *lock_or_recover(&SHOWN_AT) = Some(std::time::Instant::now());
         VISIBLE.store(true, Ordering::SeqCst);
-        // 切换器关闭（overlay 仅承载布局条）时不组装 / 注入切换器数据、不采集缩略图：
-        // 面板不可见，缩略图克隆、app 图标主线程编码、全量 data URL 的 JSON 序列化与
-        // 20–80ms/窗的 WindowServer 采集（show_flow 拿到空 wids 即跳过）都是纯浪费
-        let wids: Vec<u32> = if SWITCHER_ENABLED.load(Ordering::SeqCst) {
+        // 先注入布局条数据（__snapPanelData.top = 菜单栏高度 + 间距，随屏可变）：
+        // 切换面板 handleShow 在 __switcher_show 事件内读取，保证顶位新鲜
+        crate::extensions::window_manager::window_snap::inject_show(app);
+        // 无可切换窗口时不组装 / 不注入切换器数据：空态切换面板无意义（不呈现、
+        // 不做缩略图克隆 / 图标编码 / 序列化与采集），overlay 仅承载布局条；
+        // show_flow 拿到空 wids 即跳过采集
+        let wids: Vec<u32> = if ordered.is_empty() {
+            Vec::new()
+        } else {
             // 只持锁做缓存查找：app 图标编码走 AppKit 主线程，不应延长 THUMBS 锁持有。
             let base: Vec<(i32, Vec<SwitcherWindow>)> = {
                 let thumbs = lock_or_recover(&THUMBS);
@@ -916,11 +911,7 @@ mod imp {
                 .iter()
                 .flat_map(|g| g.windows.iter().map(|w| w.id))
                 .collect()
-        } else {
-            Vec::new()
         };
-        // 单窗口：同一 WebView 内注入布局条数据并显示；两面板共享窗口生命周期
-        crate::extensions::window_manager::window_snap::inject_show(app);
         // 由 snap 面板联动：保持兼容（单窗后无需抬独立 snap 窗口）
         if from_snap {
             crate::extensions::window_manager::window_snap::on_switcher_shown(app);
@@ -1181,7 +1172,7 @@ mod imp {
     /// show 在途（冷启动 / 枚举慢）的连按只记一步 pending，呈现后补前进，不再起第二个
     /// show 流程（竞态会重复建窗 / 重复注入导致选中抖动）。
     pub fn on_shortcut(app: &AppHandle) {
-        // 首次使用才注册后台采集：关闭切换器（不注册键位）的用户零成本
+        // 首次使用才注册后台采集：未唤出过面板的用户零成本
         register_background_capture();
         if VISIBLE.load(Ordering::SeqCst) {
             if app.get_webview_window(LABEL).is_some() {
@@ -1473,15 +1464,6 @@ mod imp {
             );
         }
     }
-}
-
-/// 切换器面板开关同步（overlay 仍可只由布局条使用）。
-#[tauri::command]
-pub fn set_switcher_enabled(enabled: bool) {
-    #[cfg(target_os = "macos")]
-    imp::set_enabled(enabled);
-    #[cfg(not(target_os = "macos"))]
-    let _ = enabled;
 }
 
 /// 预建单窗口 overlay（布局面板启用时 setup 调用）。

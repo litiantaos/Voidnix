@@ -38,9 +38,9 @@ export default defineExtension({
     {
       id: SWITCHER_SHORTCUT_ID,
       default: SWITCHER_SHORTCUT_DEFAULT,
-      // 功能关闭时不注册键位（框架启动注册 / 覆盖变更重注册均据此跳过）；
+      // 总开关（config.enabled）关闭时不注册键位：关闭的功能不吞全局按键；
       // 开关翻转时的注册 / 注销由下方 setup 的 watch 负责
-      isEnabled: () => config.switcherEnabled,
+      isEnabled: () => config.enabled,
       onExecute: () => {
         // Rust 端快捷键钩子已处理（未开 → 唤出；已开 → 下一项），前端仅声明键位
       },
@@ -49,19 +49,17 @@ export default defineExtension({
 
   setup: async () => {
     if (!isTauri) return
-    // 等配置回填后再决定初始注册：默认值（开）不是最终态，先注册再注销会留下
+    // 等配置回填后再决定初始注册：默认值（关）不是最终态，先注册再注销会留下
     // 短暂的可触发窗口。settings 一并等待，避免用默认键位覆盖用户自定义键位。
     await Promise.all([whenConfigReady(CONFIG_PATH), whenConfigReady('config/settings')])
 
     const syncShortcut = () => {
       void registerGlobalShortcut(
         SWITCHER_SHORTCUT_ID,
-        config.switcherEnabled
-          ? effectiveShortcut(SWITCHER_SHORTCUT_ID, SWITCHER_SHORTCUT_DEFAULT)
-          : '',
+        config.enabled ? effectiveShortcut(SWITCHER_SHORTCUT_ID, SWITCHER_SHORTCUT_DEFAULT) : '',
       )
     }
     syncShortcut()
-    watch(() => config.switcherEnabled, syncShortcut)
+    watch(() => config.enabled, syncShortcut)
   },
 })

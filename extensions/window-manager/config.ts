@@ -6,16 +6,15 @@ import { defineConfig } from '@/runtime/storage'
 /// window-manager 扩展自管配置（持久化至 extensions/window-manager/config.json）。
 export const CONFIG_PATH = 'extensions/window-manager/config'
 export const config = defineConfig(CONFIG_PATH, {
+  /// 总开关：门控整个功能（快捷键注册 + 顶部触发区 + 面板）
   enabled: false,
   customWidth: 1200,
   customHeight: 800,
-  // 窗口切换器（Option+Tab）：独立于 snap 功能；键位注册 / Rust 钩子均以此为开关
-  switcherEnabled: true,
 })
 
-/// 窗口切换器快捷键 id（键位覆盖 settings.shortcutOverrides 的键）与默认键位
+/// 面板唤出快捷键 id（键位覆盖 settings.shortcutOverrides 的键）与默认键位
 export const SWITCHER_SHORTCUT_ID = 'window-switcher'
-export const SWITCHER_SHORTCUT_DEFAULT = 'Alt+Tab'
+export const SWITCHER_SHORTCUT_DEFAULT = 'Alt+W'
 
 /// 自定义尺寸 floor/cap（权威在 native/mod.rs WIDTH_BOUNDS/HEIGHT_BOUNDS，
 /// 须手动同步，check:wm-bounds CI 强制约束）。
@@ -43,16 +42,6 @@ watch(
         console.error('[window-manager] setSnapSize failed:', e)
       },
     )
-  },
-  { immediate: true },
-)
-
-watch(
-  () => config.switcherEnabled,
-  (enabled) => {
-    invoke(CMD.setSwitcherEnabled, { enabled }).catch((e: unknown) => {
-      console.error('[window-manager] setSwitcherEnabled failed:', e)
-    })
   },
   { immediate: true },
 )

@@ -20,13 +20,13 @@ impl Extension for WindowManagerExtension {
     }
 
     // 单窗口 overlay 创建 deferred 到 bootstrap 后（spawn_blocking 不阻塞 join_all）。
-    // 读 config.json 判断 enabled：仅启用时创建（省一个常驻 WebContent 进程 ~30-50MB）。
+    // 读 config.json 判断 enabled（总开关）：仅启用时预建（省一个常驻 WebContent 进程
+    // ~30-50MB；未启用用户首次按快捷键唤出时冷启动建窗）。
     // build 与 configure 分两步：build 在 worker 线程（内部 dispatch 到空闲主线程，无死锁），
     // configure 在 run_on_main_thread 闭包内（apply_mica_material 需 MainThreadMarker）。
     async fn setup(&self, app: &tauri::AppHandle) -> tauri::Result<()> {
-        // 窗口切换器快捷键钩子：无条件注册，是否生效由前端键位注册决定
-        //（switcherEnabled 为 false 时前端注销键位，钩子永不触发）；面板窗口首次
-        // 唤出才创建（非用户零成本）。
+        // 面板唤出快捷键钩子：无条件注册，是否生效由前端键位注册决定
+        //（总开关关闭时前端注销键位，钩子永不触发）
         window_switcher::register_shortcut_hook();
         let app_clone = app.clone();
         tauri::async_runtime::spawn_blocking(move || {

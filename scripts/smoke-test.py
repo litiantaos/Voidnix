@@ -633,8 +633,8 @@ def test_snap_panel(rc: ResultCollector):
     else:
         rc.add_fail('wm-overlay', '移出触发区后保持显示（模态）', 'overlay 意外消失')
 
-    # 点空白取消：取 (0.02w, 0.96h) ——中央切换器面板（92vw × 86vh 居中）与顶部
-    # 布局条都不覆盖该点，点击落在 overlay 根部即取消
+    # 点空白取消：取 (0.02w, 0.96h) ——切换器面板顶边锚定（布局条下方、92vw 宽），
+    # 左缘在 x≈329 之后，该点落在 overlay 根部即取消
     click_at(w * 0.02, h * 0.96)
     time.sleep(0.8)
     if not is_snap_panel_visible():

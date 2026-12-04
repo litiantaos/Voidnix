@@ -270,7 +270,7 @@ LaunchAgent 常驻方案，监控 release 构建主进程 + 扩展子进程的 R
 
 `runtime/shortcut.rs`，快捷键 id 驱动（前端传 id + shortcut，Rust 自管注册表 + 录制模态 + 扩展钩子）。
 
-- 默认 Option 基：`Option+Space` 呼出，`Option+C/S/T/A/F/N` = 剪贴板 / 截屏 / 翻译 / Agent / 访达工具 / 记事本，`Option+Tab` = 窗口切换
+- 默认 Option 基：`Option+Space` 呼出，`Option+C/S/T/A/F/N/W` = 剪贴板 / 截屏 / 翻译 / Agent / 访达工具 / 记事本 / 窗口切换
 - 键位唯一：每个 id 只注册一条键位；与其它 id 已注册键位重复时显式报错（避免注册表半更新）
 - 可选 `isEnabled` 谓词：为 false 时框架启动注册与覆盖变更重注册均跳过（关闭的功能不吞全局按键）；开关翻转时的注册 / 注销由扩展自行负责，注册失败统一经 `runtime/shortcut.ts::registerGlobalShortcut` 落 `appStore.shortcutErrors`
 - dev 构建（debug）注册时经 `cfg!(debug_assertions)` 自动叠加 `Shift`，与 prod（release）区分且可并存；叠加须经 `Shortcut::new` 重算 id（id 是 mods/key 派生值，只改 mods 会带旧 id 进注册表）
@@ -401,7 +401,7 @@ LaunchAgent 常驻方案，监控 release 构建主进程 + 扩展子进程的 R
 
 - 扩展 View（mainView/subviews/searchBarAccessory）**静态 import** 进主 bundle（用户高频、固定集合，首次进入零卡顿）
 - **独立窗口多入口**：screenshot / window-switcher / pin / clip 窗口各自有独立 HTML 入口（`screenshot.html` / `window-switcher.html` / `pin.html` / `clip.html`）+ 轻量 TS 入口（`src/entries/`），只加载自身组件 + vendor + 主题 CSS，**不加载**扩展注册表 / pinyin / markdown / 搜索引擎。每个 WebContent 进程 JS 从 ~700K 降至 ~86-142K
-- **窗口按需创建**：screenshot 窗口由扩展 setup 创建（spawn_blocking 后台执行、不阻塞 bootstrap，`WebviewWindowBuilder`，WKWebView 预加载页面，快捷键触发即时响应）；window-manager 单窗口 overlay（`window-switcher`）在布局启用时预建——启动配置启用走 setup、运行时开关翻转到启用走 `set_window_manager_enabled` 内 spawn_blocking `prepare_window`（幂等：窗口已存在即跳过；worker 线程 `build` + 主线程 `configure_window`；**禁止**在 `run_on_main_thread` 同步闭包内 build），同一 NSWindow/WebView 承载布局条与切换器；切换器首次唤出才懒创建；禁用只停 drag monitor + 隐藏，**不销毁窗口**——WKWebView teardown 抛 C++ foreign exception（非 ObjC NSException，`objc2::exception::catch` 无法拦截）；pin 窗口每次钉图创建、关闭时销毁
+- **窗口按需创建**：screenshot 窗口由扩展 setup 创建（spawn_blocking 后台执行、不阻塞 bootstrap，`WebviewWindowBuilder`，WKWebView 预加载页面，快捷键触发即时响应）；window-manager 单窗口 overlay（`window-switcher`）在功能启用（总开关 `config.enabled`）时预建——启动配置启用走 setup、运行时开关翻转到启用走 `set_window_manager_enabled` 内 spawn_blocking `prepare_window`（幂等：窗口已存在即跳过；worker 线程 `build` + 主线程 `configure_window`；**禁止**在 `run_on_main_thread` 同步闭包内 build），同一 NSWindow/WebView 承载布局条与切换器；切换器首次唤出才懒创建；禁用只停 drag monitor + 隐藏，**不销毁窗口**——WKWebView teardown 抛 C++ foreign exception（非 ObjC NSException，`objc2::exception::catch` 无法拦截）；pin 窗口每次钉图创建、关闭时销毁
 - **子窗口主题**：独立入口窗口用 `runtime/child-theme.ts::initChildTheme`（无 Pinia 依赖，读 `get_cached_appearance` + 监听 `appearance-changed`），不初始化扩展系统
 - **vendor 分包 + pinyin 延迟加载**：`manualChunks` 拆 vendor(vue) / markdown(marked+dompurify) / pinyin 独立 chunk；pinyin-pro（拼音字典 289KB）改为首次 CJK 查询时 `import()` 异步加载，首屏零开销
 - **KeepAlive 状态保留**（`ContentView` 用 `KeepAlive`，`max=LIMITS.maxCachedViews`（12）、LRU 驱逐——覆盖最近使用 3 屏 + 当前 + 主/子视图父级余量；缓存实例 DOM 在内部存储容器内、不参与合成）：已访问扩展切换走 activate/deactivate 而非重挂载；KeepAlive 常驻（`v-if` 下沉到动态组件上），经主界面往返（如设置页重看引导的进出）与窗口隐藏唤起一律保留视图状态（选中/滚动位），仅 LRU 超限驱逐时清缓存。最近使用恢复直接命中同一实例（见窗口节「最近使用」）。列表选中语义（fresh 激活归首项 / 挂起、resume、subview 往返与窗口唤起保留）由 BaseList 组件层统一承载，规范见 [docs/extensions.md](docs/extensions.md)「UI 规约补充」——归零仅作用于 KeepAlive 树内自管列表（v-if 空态切换的 View 须保持 BaseList 常挂防归零旁路），标准列表受控于 MainView 不参与；动态置顶列表（clipboard）按 View 语义覆盖「窗口唤起保留」为会话结束即归位（`window-hiding` + 粘贴成功双锚，瞬时归零用 BaseList `reset()` 契约），完整语义见 [docs/extensions/clipboard.md](docs/extensions/clipboard.md)

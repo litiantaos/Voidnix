@@ -63,6 +63,8 @@ const switcherShortcutError = computed(() => appStore.shortcutErrors[SWITCHER_SH
 
 const settingsItems = computed<SettingItem[]>(() => [
   {
+    // 总开关：门控整个功能——快捷键注册（index.ts isEnabled + setup watch）与
+    // 顶部触发区（drag monitor）随其启停
     id: 'wm-enabled',
     title: t('windowManager.enable'),
     subtitle: t('windowManager.enableHint'),
@@ -71,33 +73,23 @@ const settingsItems = computed<SettingItem[]>(() => [
     update: (v: boolean) => {
       wmConfig.enabled = v
     },
-    group: t('windowManager.group.manage'),
+    group: t('windowManager.group.general'),
+  },
+  {
+    id: SWITCHER_SHORTCUT_ID,
+    title: t('settings.shortcut'),
+    subtitle: switcherShortcutError.value ? t('settings.shortcutConflictHint') : undefined,
+    tone: switcherShortcutError.value ? 'danger' : undefined,
+    type: 'shortcut',
+    value: switcherShortcutValue.value,
+    update: handleSwitcherShortcutChange,
+    group: t('windowManager.group.general'),
   },
   {
     id: 'wm-custom-size',
     title: t('windowManager.customSize'),
     type: 'custom',
     group: t('windowManager.group.manage'),
-  },
-  {
-    id: 'wm-switcher-enabled',
-    title: t('windowManager.switcher'),
-    type: 'toggle',
-    value: wmConfig.switcherEnabled,
-    update: (v: boolean) => {
-      wmConfig.switcherEnabled = v
-    },
-    group: t('windowManager.group.switcher'),
-  },
-  {
-    id: SWITCHER_SHORTCUT_ID,
-    title: t('windowManager.switcherShortcut'),
-    subtitle: switcherShortcutError.value ? t('settings.shortcutConflictHint') : undefined,
-    tone: switcherShortcutError.value ? 'danger' : undefined,
-    type: 'shortcut',
-    value: switcherShortcutValue.value,
-    update: handleSwitcherShortcutChange,
-    group: t('windowManager.group.switcher'),
   },
 ])
 

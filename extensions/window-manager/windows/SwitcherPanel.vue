@@ -1,16 +1,17 @@
 <template>
   <!-- 铺满整屏的透明覆盖层：面板由 CSS 绘制；点空白（self）取消 -->
   <div v-show="visible" class="switcher-root" @mousedown.self="cancel">
-    <!-- :key 会话自增：每次唤出重挂，进场动画重走 -->
-    <div :key="session" class="switcher-panel radius-window" :class="{ 'switcher-exit': exiting }">
-      <div v-if="groups.length === 0" class="switcher-empty text-sm text-secondary">
-        {{ t('windowManager.switcherEmpty') }}
-      </div>
-
+    <!-- :key 会话自增：每次唤出重挂，进场动画重走；顶位 = 布局条底 + 间距（靠近布局条） -->
+    <div
+      :key="session"
+      class="switcher-panel radius-window"
+      :class="{ 'switcher-exit': exiting }"
+      :style="panelStyle"
+    >
       <!-- 每个 app 一张卡片：左上角 app 图标 + 名称，大图显示选中窗口，
            下方标题行显示窗口标题，胶片展示该 app 的全部窗口；
            TransitionGroup FLIP 承担增删卡片 / 换位的布局过渡 -->
-      <TransitionGroup v-else name="switcher-grid" tag="div" class="switcher-stacks hide-scrollbar">
+      <TransitionGroup name="switcher-grid" tag="div" class="switcher-stacks hide-scrollbar">
         <div
           v-for="(g, gi) in groups"
           :key="g.pid"
@@ -54,7 +55,7 @@
             <BaseButton
               v-if="sel.gi === gi"
               variant="default"
-              icon="i-ri-close-line"
+              icon="i-ri-close-line !text-xs"
               class="switcher-close"
               :title="t('windowManager.closeWindow')"
               @mousedown.prevent
@@ -142,6 +143,17 @@ const closing = ref(false)
 /** 唤出时刻：面板重挂后 WebKit 按旧指针位置补发合成 mouseenter，短窗口内忽略悬浮 */
 let shownAt = 0
 const HOVER_GUARD_MS = 250
+
+/** 面板顶位：布局条（p-3×2 + h-14 = 80 高）底边 + 间距，与顶部布局条靠近成一列；
+ *  布局条顶位（菜单栏高度 + 8）由 Rust 先行注入 __snapPanelData，此处随事件读取 */
+const SNAP_BAR_HEIGHT = 80
+const SNAP_GAP = 24
+const FALLBACK_SNAP_TOP = 47
+const panelTop = ref(FALLBACK_SNAP_TOP + SNAP_BAR_HEIGHT + SNAP_GAP)
+const panelStyle = computed(() => ({
+  marginTop: `${panelTop.value}px`,
+  maxHeight: `calc(100vh - ${panelTop.value + 16}px)`,
+}))
 
 function hoverReady() {
   return performance.now() - shownAt >= HOVER_GUARD_MS
@@ -271,6 +283,11 @@ async function focusPage() {
 function handleShow() {
   const d = (window as unknown as { __switcherData?: SwitcherData }).__switcherData
   if (!d) return
+  // 布局条顶位由 inject_show 先行写入（先于本事件）：菜单栏高度随屏可变
+  const snapTop = (window as unknown as { __snapPanelData?: { top?: number } }).__snapPanelData?.top
+  if (typeof snapTop === 'number') {
+    panelTop.value = snapTop + SNAP_BAR_HEIGHT + SNAP_GAP
+  }
   data.value = d
   thumbs.clear()
   tops.clear()
@@ -398,7 +415,8 @@ onUnmounted(() => {
   position: fixed;
   inset: 0;
   display: flex;
-  align-items: center;
+  /* 顶边锚定：面板贴布局条下方（margin-top 由 panelStyle 注入），不再垂直居中 */
+  align-items: flex-start;
   justify-content: center;
   background: transparent;
 }
@@ -412,23 +430,21 @@ onUnmounted(() => {
   /* 4 × 280 卡片 + 四周 10px 内边距 + 左右各 1px 描边；
      否则 4 列会被 padding/边框挤成 3 列 */
   max-width: min(1142px, 92vw);
-  max-height: 86vh;
   padding: 10px;
   overflow: hidden;
   background: var(--panel-fill);
   border: 1px solid var(--panel-border);
   box-shadow: var(--shadow-overlay);
-  transform-origin: center;
-  animation: switcher-pop 0.26s cubic-bezier(0.2, 0.9, 0.3, 1.18) both;
+  /* 自布局条方向滑入（顶部一列的进方向），origin 落在顶边与布局条呼应 */
+  transform-origin: top center;
+  animation: switcher-pop var(--duration-slow) var(--ease-spring) both;
 }
+/* 单段弹簧：曲线自带轻微过冲且收敛平滑（同 SnapPanel / WelcomeView 键帽语汇），
+   替代旧 60% 手写回弹关键帧的生硬顿挫 */
 @keyframes switcher-pop {
   0% {
     opacity: 0;
-    transform: translateY(12px) scale(0.94);
-  }
-  60% {
-    opacity: 1;
-    transform: translateY(-2px) scale(1.004);
+    transform: translateY(-14px) scale(0.96);
   }
   100% {
     opacity: 1;
@@ -439,14 +455,10 @@ onUnmounted(() => {
 .switcher-panel.switcher-exit {
   animation: none;
   opacity: 0;
-  transform: translateY(4px) scale(0.97);
+  transform: translateY(-8px) scale(0.97);
   transition:
-    opacity 0.13s var(--ease-in),
-    transform 0.13s var(--ease-in);
-}
-.switcher-empty {
-  padding: 32px;
-  text-align: center;
+    opacity var(--duration-fastest) var(--ease-in),
+    transform var(--duration-fastest) var(--ease-in);
 }
 .switcher-stacks {
   display: flex;
@@ -530,14 +542,19 @@ onUnmounted(() => {
 .switcher-stack-selected .switcher-placeholder {
   opacity: 0.9;
 }
-/* 浮在缩略图上的关闭钮：复用通用 BaseButton（icon-only 28px + soft-chip 交互），
-   但面必须实底不透出截图，并加 elevation 与卡片分离。 */
+/* 浮在缩略图上的关闭钮：复用通用 BaseButton（soft-chip 交互 + a11y），
+   收小为 20px 圆形小钮（icon 走 !text-xs 单源覆盖）；面必须实底不透出截图，
+   并加 elevation 与卡片分离。 */
 .switcher-close {
   position: absolute;
   top: 6px;
   left: 6px;
   /* 高于交叉淡入的进场图（z-1）：淡入期间不被新图盖压 */
   z-index: 2;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 9999px;
   background: var(--panel-fill) !important;
   border: 1px solid var(--panel-border) !important;
   box-shadow: var(--shadow-panel);

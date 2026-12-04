@@ -242,15 +242,17 @@ onUnmounted(() => {
   z-index: 2;
   transform: translateX(-50%);
 }
+/* 进出场统一走 spring 令牌（同 WelcomeView 键帽 / notes 卡片的 pop 语汇）：
+   弹簧曲线自带轻微过冲且收敛平滑，替代旧 1.18 手写贝塞尔的生硬回弹 */
 .snap-bar-enter-active {
   transition:
-    opacity 0.24s cubic-bezier(0.2, 0.9, 0.3, 1.18),
-    transform 0.24s cubic-bezier(0.2, 0.9, 0.3, 1.18);
+    opacity var(--duration-slow) var(--ease-spring),
+    transform var(--duration-slow) var(--ease-spring);
 }
 .snap-bar-leave-active {
   transition:
-    opacity 0.13s var(--ease-in),
-    transform 0.13s var(--ease-in);
+    opacity var(--duration-fastest) var(--ease-in),
+    transform var(--duration-fastest) var(--ease-in);
 }
 .snap-bar-enter-from,
 .snap-bar-leave-to {
@@ -262,8 +264,8 @@ onUnmounted(() => {
   opacity: 0;
   transform: translateX(-50%) translateY(-8px) scale(0.96);
   transition:
-    opacity 0.13s var(--ease-in),
-    transform 0.13s var(--ease-in);
+    opacity var(--duration-fastest) var(--ease-in),
+    transform var(--duration-fastest) var(--ease-in);
 }
 /*
  * 矩形默认 fill-8 / 悬浮 fill-18（前三组一致）。
@@ -328,9 +330,11 @@ onUnmounted(() => {
 .snap-zone.snap-ring.snap-hover::after {
   box-shadow: 0 0 0 999px var(--color-fill-18);
 }
-/* 自定义格：底 fill-8/18 与他格相同；图标默认深一档 fill-12，悬浮再深到 muted */
+/* 自定义格：底 fill-8/18 与他格相同；图标取 muted 六成——fill 档（≤0.22）过浅、
+   muted 全量（0.72）偏深之间的光学中点（color-mix 派生自 token，双主题自适应），
+   悬浮加深到 muted 全量 */
 .snap-zone.custom-zone {
-  color: var(--color-fill-12);
+  color: color-mix(in srgb, var(--color-text-muted) 60%, transparent);
 }
 .snap-zone.custom-zone.snap-hover {
   color: var(--color-text-muted);
