@@ -8,94 +8,51 @@
       :class="{ 'switcher-exit': exiting }"
       :style="panelStyle"
     >
-      <!-- 每个 app 一张卡片：左上角 app 图标 + 名称，大图显示选中窗口，
-           下方标题行显示窗口标题，胶片展示该 app 的全部窗口；
-           TransitionGroup FLIP 承担增删卡片 / 换位的布局过渡 -->
-      <TransitionGroup name="switcher-grid" tag="div" class="switcher-stacks hide-scrollbar">
+      <!-- MRU 平铺：每个窗口一张瓦片（缩略图 + app 图标 + 标题），首项当前窗口、次项
+           上一窗口（AltTab / Windows Alt+Tab 语义，不按 app 分组）；
+           TransitionGroup FLIP 承担关闭瓦片后的补位过渡，离场瓦片由 before-leave 钉在原位 -->
+      <TransitionGroup
+        name="switcher-grid"
+        tag="div"
+        class="switcher-grid hide-scrollbar"
+        @before-leave="pinLeavingTile"
+      >
         <div
-          v-for="(g, gi) in groups"
-          :key="g.pid"
-          class="switcher-stack"
-          :class="{ 'switcher-stack-selected': sel.gi === gi }"
-          :data-gi="gi"
-          @click="activateStack(gi)"
-          @mouseenter="enterStack(gi)"
+          v-for="(w, i) in windows"
+          :key="w.id"
+          class="switcher-tile"
+          :class="{ 'switcher-tile-selected': sel === i }"
+          @click="activate(w)"
+          @mouseenter="enterTile(i)"
         >
-          <div class="switcher-caption">
-            <img v-if="g.icon" :src="g.icon" alt="" class="switcher-app-icon" />
-            <span class="switcher-app">{{ g.app }}</span>
-            <span v-if="g.windows.length > 1" class="switcher-count tabular-nums">
-              {{ g.windows.length }}
-            </span>
-          </div>
           <div class="switcher-thumb radius-panel">
-            <!-- 选中窗口切换（键盘轮换 / 悬浮胶片）交叉淡入：默认 mode 新旧图同时
-                 过渡叠位，out-in 会先露井底再进新图（闪背景色的回归记录） -->
-            <Transition name="switcher-fade">
-              <img
-                v-if="thumbOf(topWindow(gi))"
-                :key="'shot-' + topWindow(gi)?.id"
-                :src="thumbOf(topWindow(gi))"
-                alt=""
-                class="switcher-shot"
-              />
-              <img
-                v-else-if="g.icon"
-                :key="'icon-' + topWindow(gi)?.id"
-                :src="g.icon"
-                alt=""
-                class="switcher-placeholder"
-              />
-              <span
-                v-else
-                :key="'none-' + topWindow(gi)?.id"
-                class="switcher-placeholder i-ri-window-line text-muted"
-              />
-            </Transition>
+            <img v-if="thumbOf(w)" :src="thumbOf(w)" alt="" class="switcher-shot" />
+            <img
+              v-else-if="appOf(w.pid)?.icon"
+              :src="appOf(w.pid)?.icon ?? undefined"
+              alt=""
+              class="switcher-placeholder"
+            />
+            <span v-else class="switcher-placeholder i-ri-window-line text-muted" />
             <BaseButton
-              v-if="sel.gi === gi"
+              v-if="sel === i"
               variant="default"
               icon="i-ri-close-line !text-xs"
               class="switcher-close"
               :title="t('windowManager.closeWindow')"
               @mousedown.prevent
-              @click.stop="closeWindow(gi)"
+              @click.stop="closeWindow(i)"
             />
-
-            <!-- 窗口胶片：常显叠在多窗口卡片的大图底部，不额外占卡片高度；
-                 完整小缩略图横向滚动，点击直切、悬浮预览。
-                 外层 Transition 承担整条显隐（缩到单窗时淡出而非瞬时卸载），
-                 内层 TransitionGroup FLIP 承担行内增删的补位滑动 -->
-            <Transition name="switcher-strip-out">
-              <div
-                v-if="g.windows.length > 1"
-                class="switcher-strip"
-                :class="{ 'switcher-strip-center': g.windows.length <= 4 }"
-                @click.stop
-                @wheel="onStripWheel"
-              >
-                <TransitionGroup name="switcher-film" tag="div" class="switcher-film-row">
-                  <button
-                    v-for="(w, wi) in g.windows"
-                    :key="w.id"
-                    type="button"
-                    class="switcher-mini"
-                    :class="{ 'switcher-mini-active': sel.gi === gi && sel.wi === wi }"
-                    :data-wi="wi"
-                    :title="w.title || g.app"
-                    @mousedown.prevent
-                    @mouseenter="previewWindow(gi, wi)"
-                    @click.stop="activate(g, w)"
-                  >
-                    <img v-if="thumbOf(w)" :src="thumbOf(w)" alt="" />
-                    <img v-else-if="g.icon" :src="g.icon" alt="" class="switcher-mini-icon" />
-                    <span v-else class="switcher-mini-fallback i-ri-window-line text-muted" />
-                  </button>
-                </TransitionGroup>
-              </div>
-            </Transition>
           </div>
-          <div class="switcher-title">{{ topWindow(gi)?.title || g.app }}</div>
+          <div class="switcher-caption">
+            <img
+              v-if="appOf(w.pid)?.icon"
+              :src="appOf(w.pid)?.icon ?? undefined"
+              alt=""
+              class="switcher-app-icon"
+            />
+            <span class="switcher-title">{{ w.title || appOf(w.pid)?.app }}</span>
+          </div>
         </div>
       </TransitionGroup>
 
@@ -115,22 +72,23 @@ import { CMD } from '@/commands'
 import { t } from '@/runtime/i18n'
 import { isTauri } from '@/utils/tauri'
 import {
-  cycleWindow,
-  moveGroup,
-  selectionAt,
-  type Selection,
+  clampIndex,
+  rowTarget,
+  step,
+  type SwitcherApp,
   type SwitcherData,
-  type SwitcherGroup,
   type SwitcherWindow,
 } from '../switcherLogic'
 
 const data = ref<SwitcherData | null>(null)
 /** 实时采集到的缩略图（按 wid 覆盖 Rust 快照里的缓存图） */
 const thumbs = reactive(new Map<number, string>())
-const groups = computed(() => data.value?.groups ?? [])
-const sel = reactive<Selection>({ gi: 0, wi: 0 })
-/** 各卡片未被选中时显示的窗口下标（pid → wi）：悬浮抬起 / 键盘轮换后留在原处 */
-const tops = reactive(new Map<number, number>())
+/** MRU 平铺序（定序权威在 Rust，这里不重排） */
+const windows = computed(() => data.value?.windows ?? [])
+/** pid → app 身份（名称 + 图标）：图标每 app 下发一次，瓦片按窗口 pid 取用 */
+const apps = computed(() => new Map((data.value?.apps ?? []).map((a) => [a.pid, a])))
+/** 选中瓦片的平铺下标 */
+const sel = ref(0)
 const session = ref(0)
 /** 切换器视图显隐：与顶部布局条同窗，独立控制 */
 const visible = ref(false)
@@ -159,73 +117,67 @@ function hoverReady() {
   return performance.now() - shownAt >= HOVER_GUARD_MS
 }
 
-function thumbOf(w: SwitcherWindow | undefined): string | undefined {
-  return w ? (thumbs.get(w.id) ?? w.thumb ?? undefined) : undefined
+function thumbOf(w: SwitcherWindow): string | undefined {
+  return thumbs.get(w.id) ?? w.thumb ?? undefined
 }
 
-/** 卡片当前大图对应的窗口：选中组取选中项，其余取各自 tops */
-function topWindow(gi: number): SwitcherWindow | undefined {
-  const g = groups.value[gi]
-  if (!g) return undefined
-  const wi = sel.gi === gi ? sel.wi : (tops.get(g.pid) ?? 0)
-  return g.windows[wi] ?? g.windows[0]
+function appOf(pid: number): SwitcherApp | undefined {
+  return apps.value.get(pid)
 }
 
-function setSel(next: Selection) {
-  sel.gi = next.gi
-  sel.wi = next.wi
-  const g = groups.value[next.gi]
-  if (g) tops.set(g.pid, next.wi)
+/** 悬浮瓦片：选中（不切换，点击才切换） */
+function enterTile(i: number) {
+  if (hoverReady()) sel.value = i
 }
 
-/** 悬浮卡片：选中该组并恢复它上次停留的窗口 */
-function enterStack(gi: number) {
-  if (!hoverReady()) return
-  const g = groups.value[gi]
-  if (g) setSel({ gi, wi: tops.get(g.pid) ?? 0 })
+/** 在场瓦片（排除离场中的）：DOM 序 = 数据序，下标即选中下标 */
+function liveTiles(): HTMLElement[] {
+  return Array.from(
+    document.querySelectorAll<HTMLElement>('.switcher-tile:not(.switcher-grid-leave-active)'),
+  )
 }
 
-/** 悬浮胶片：只更新选中/大图/标题，不切换；点击才切换 */
-function previewWindow(gi: number, wi: number) {
-  if (!hoverReady()) return
-  setSel({ gi, wi })
+/** 待离场瓦片的布局位（`removeWindow` 在 splice 前记录）：`leave-active` 脱流为 absolute
+ *  后静态位在居中 flex 容器里会跳向中央，before-leave 按此钉回原位再淡出 */
+let leavingPos: { left: number; top: number } | null = null
+
+function pinLeavingTile(el: Element) {
+  const tile = el as HTMLElement
+  if (leavingPos) {
+    tile.style.left = `${leavingPos.left}px`
+    tile.style.top = `${leavingPos.top}px`
+  }
+  leavingPos = null
 }
 
 function move(delta: number) {
-  setSel(moveGroup(groups.value, { gi: sel.gi, wi: sel.wi }, delta))
+  sel.value = step(sel.value, windows.value.length, delta)
 }
 
-function cycle(delta: number) {
-  const next = cycleWindow(groups.value, { gi: sel.gi, wi: sel.wi }, delta)
-  setSel(next ?? moveGroup(groups.value, { gi: sel.gi, wi: sel.wi }, delta))
+/** 上下移动：几何取自在场瓦片（DOM 序 = 数据序），行 / 列判定在纯逻辑 rowTarget */
+function moveRow(delta: 1 | -1) {
+  const pos = liveTiles().map((el) => ({ top: el.offsetTop, left: el.offsetLeft }))
+  sel.value = rowTarget(pos, sel.value, delta)
 }
 
-function activate(g: SwitcherGroup, w: SwitcherWindow) {
-  if (switching.value) return
+function activate(w: SwitcherWindow | undefined) {
+  if (!w || switching.value) return
   switching.value = true
-  invoke(CMD.switchToWindow, { pid: g.pid, wid: w.id }).catch((e: unknown) => {
+  invoke(CMD.switchToWindow, { pid: w.pid, wid: w.id }).catch((e: unknown) => {
     switching.value = false
     console.error('[window-manager] switch failed:', e)
   })
 }
 
-/** 点击卡片空白/大图 = 切到当前展示的窗口；胶片小图各自直切 */
-function activateStack(gi: number) {
-  const g = groups.value[gi]
-  const w = topWindow(gi)
-  if (g && w) activate(g, w)
-}
-
-/** 关闭当前卡片展示的窗口；成功后本地移除并顺延选中，不关闭面板 */
-async function closeWindow(gi: number) {
+/** 关闭指定瓦片的窗口；成功后本地移除并顺延选中，不关闭面板 */
+async function closeWindow(i: number) {
   if (closing.value) return
-  const g = groups.value[gi]
-  const w = topWindow(gi)
-  if (!g || !w) return
+  const w = windows.value[i]
+  if (!w) return
   closing.value = true
   try {
-    await invoke(CMD.closeWindow, { pid: g.pid, wid: w.id })
-    removeWindow(gi, w.id)
+    await invoke(CMD.closeWindow, { pid: w.pid, wid: w.id })
+    removeWindow(i)
   } catch (e) {
     console.error('[window-manager] close window failed:', e)
   } finally {
@@ -233,40 +185,25 @@ async function closeWindow(gi: number) {
   }
 }
 
-function removeWindow(gi: number, wid: number) {
+function removeWindow(i: number) {
   const d = data.value
-  const g = d?.groups[gi]
-  if (!d || !g) return
-  const wi = g.windows.findIndex((w) => w.id === wid)
-  if (wi < 0) return
-  thumbs.delete(wid)
-  tops.delete(g.pid)
-  if (g.windows.length <= 1) {
-    d.groups.splice(gi, 1)
-    if (d.groups.length === 0) {
-      cancel()
-      return
-    }
-    setSel({ gi: Math.min(gi, d.groups.length - 1), wi: 0 })
+  if (!d) return
+  const tile = liveTiles()[i]
+  if (tile) leavingPos = { left: tile.offsetLeft, top: tile.offsetTop }
+  const [w] = d.windows.splice(i, 1)
+  if (!w) return
+  thumbs.delete(w.id)
+  if (d.windows.length === 0) {
+    cancel()
     return
   }
-  g.windows.splice(wi, 1)
-  setSel({ gi, wi: Math.min(wi, g.windows.length - 1) })
+  sel.value = clampIndex(i, d.windows.length)
 }
 
 function cancel() {
   invoke(CMD.hideWindowSwitcher).catch((e: unknown) => {
     console.error('[window-manager] hide switch failed:', e)
   })
-}
-
-/** 胶片横向滚动：无溢出时交还外层纵向滚动 */
-function onStripWheel(e: WheelEvent) {
-  const el = e.currentTarget as HTMLElement
-  if (el.scrollWidth <= el.clientWidth) return
-  if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return
-  el.scrollLeft += e.deltaY
-  e.preventDefault()
 }
 
 async function focusPage() {
@@ -290,10 +227,13 @@ function handleShow() {
   }
   data.value = d
   thumbs.clear()
-  tops.clear()
   switching.value = false
-  // 初始选中权威在 Rust：主窗未隐藏且前台 app 有窗口入列 → 次项（上一窗口）；否则首项
-  setSel(selectionAt(d.groups, d.initialIndex))
+  // 上一次离场瓦片的钉位坐标：正常由 before-leave 消费置空，跨会话残留会把旧坐标
+  // 钉到新面板的离场瓦片上
+  leavingPos = null
+  // 初始选中权威在 Rust：主窗隐藏（从别的 app 唤出）且前台 app 有窗口入列 → 次项
+  // （上一窗口）；否则（从主界面唤出 / 前台 app 无窗口）首项已是上一窗口，选首项
+  sel.value = clampIndex(d.initialIndex, d.windows.length)
   visible.value = true
   exiting.value = false
   session.value += 1
@@ -326,9 +266,7 @@ function handleHide() {
 }
 
 function handleCommit() {
-  const g = groups.value[sel.gi]
-  const target = g?.windows[sel.wi]
-  if (g && target) activate(g, target)
+  activate(windows.value[sel.value])
 }
 
 function onKey(e: KeyboardEvent) {
@@ -337,7 +275,7 @@ function onKey(e: KeyboardEvent) {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'w') {
     e.preventDefault()
     e.stopPropagation()
-    void closeWindow(sel.gi)
+    void closeWindow(sel.value)
     return
   }
   if (e.key === 'Escape') {
@@ -349,9 +287,7 @@ function onKey(e: KeyboardEvent) {
   if (e.key === 'Enter') {
     e.preventDefault()
     e.stopPropagation()
-    const g = groups.value[sel.gi]
-    const target = g?.windows[sel.wi]
-    if (g && target) activate(g, target)
+    activate(windows.value[sel.value])
     return
   }
   if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
@@ -363,31 +299,18 @@ function onKey(e: KeyboardEvent) {
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault()
     e.stopPropagation()
-    cycle(e.key === 'ArrowDown' ? 1 : -1)
+    moveRow(e.key === 'ArrowDown' ? 1 : -1)
     return
   }
   // Tab 不移动焦点（Opt+Tab 已被全局快捷键接管为下一项）
   if (e.key === 'Tab') e.preventDefault()
 }
 
-// 选中卡片 / 窗口跟随滚动：卡片进视口，胶片把选中项滚到可见
-watch(
-  () => [sel.gi, sel.wi] as const,
-  async () => {
-    await nextTick()
-    const card = document.querySelector(
-      `.switcher-stack[data-gi="${sel.gi}"]`,
-    ) as HTMLElement | null
-    card?.scrollIntoView({ block: 'nearest' })
-    const mini = card?.querySelector(`[data-wi="${sel.wi}"]`) as HTMLElement | null
-    const strip = mini?.parentElement
-    if (!mini || !strip) return
-    const sr = strip.getBoundingClientRect()
-    const mr = mini.getBoundingClientRect()
-    if (mr.left < sr.left) strip.scrollLeft -= sr.left - mr.left
-    else if (mr.right > sr.right) strip.scrollLeft += mr.right - sr.right
-  },
-)
+// 选中瓦片跟随滚动：瓦片进视口（两轴 nearest，不抢滚动容器的其它位置）
+watch(sel, async () => {
+  await nextTick()
+  liveTiles()[sel.value]?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+})
 
 onMounted(() => {
   window.addEventListener('__switcher_show', handleShow)
@@ -427,9 +350,12 @@ onUnmounted(() => {
   flex-direction: column;
   align-items: center;
   width: max-content;
-  /* 4 × 280 卡片 + 四周 10px 内边距 + 左右各 1px 描边；
-     否则 4 列会被 padding/边框挤成 3 列 */
-  max-width: min(1142px, 92vw);
+  /* 6 × 176 瓦片 + 5 × 8 间距 + 四周 10px 内边距 + 左右各 1px 描边 = 1118：
+     刚好容 6 列，第 7 列换行；余量否则被居中分到左右两侧、边距上下窄左右宽。
+     border-box：项目无全局 box-sizing 重置，不声明则 1118 只钳内容盒，
+     padding / 描边另加 22px，多窗时左右比上下各宽 11px（本注释的算式失效）。 */
+  box-sizing: border-box;
+  max-width: min(1118px, 92vw);
   padding: 10px;
   overflow: hidden;
   background: var(--panel-fill);
@@ -460,23 +386,23 @@ onUnmounted(() => {
     opacity var(--duration-fastest) var(--ease-in),
     transform var(--duration-fastest) var(--ease-in);
 }
-.switcher-stacks {
+.switcher-grid {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
+  gap: 8px;
   overflow-y: auto;
   min-height: 0;
-  /* 离场脱流卡片（switcher-grid-leave-active）的包含块：不定位会漂到更高祖先
+  /* 离场脱流瓦片（switcher-grid-leave-active）的包含块：不定位会漂到更高祖先
      （面板 pop 动画的 transform 期间还会临时改变包含块），FLIP 定位不确定 */
   position: relative;
 }
-.switcher-stack {
+.switcher-tile {
   position: relative;
-  width: 280px;
-  padding: 16px;
+  width: 176px;
 }
-/* 卡片阵列 FLIP 布局过渡（增删卡片 / 换位平滑补位）。被移除的卡片脱流让兄弟
-   即刻滑入新位；脱流静态位在居中容器会跳向中央，以收缩 + 快速淡出掩盖。 */
+/* 瓦片阵列 FLIP 布局过渡（关闭瓦片后兄弟平滑补位）。被移除的瓦片脱流让兄弟
+   即刻滑入新位；脱流静态位在居中容器会跳向中央，由 before-leave 钉回原位。 */
 .switcher-grid-move {
   transition: transform 0.24s var(--ease-out);
 }
@@ -501,30 +427,28 @@ onUnmounted(() => {
 }
 /* 缩略图 = 媒体井：面板是实底 panel-fill，fill-ctrl（6%）+ divider（10%）在其上
    过浅不可辨（浅色面板 × 浅色井观感不清的回归记录）——井底加深一档 fill-8，
-   描边升到控件级 border；选中仍用 focus-ring 单线，不自发光。
-   子元素（缩略图 / 占位 / 关闭钮 / 胶片）全部绝对定位，无流内子元素。 */
+   描边升到控件级 border 且**恒 2px**：选中态只换描边色（见下），环就是描边本身，
+   没有第二层盒——外沿 / 圆角 / 媒体可见区在选中前后构造上完全一致。
+   子元素（缩略图 / 占位 / 关闭钮）全部绝对定位，无流内子元素。 */
 .switcher-thumb {
   position: relative;
   aspect-ratio: 16 / 10;
   overflow: hidden;
   background: var(--color-fill-8);
-  border: 1px solid var(--color-border);
-  transition:
-    border-color var(--duration-fast) var(--ease-out),
-    box-shadow var(--duration-fast) var(--ease-out);
+  border: 2px solid var(--color-border);
+  transition: border-color var(--duration-fast) var(--ease-out);
 }
-/* 缩略图定比贴容器宽、顶部对齐：窄窗口（比例 < 16:10）短于容器时底部露井底，
-   高窗口超出部分被 overflow hidden 裁掉（窗口顶部信息优先，底部长短不拘）。
-   绝对定位使新旧图叠位——交叉淡入（out-in 序列淡入会先露井底色再进新图，
-   「切换闪背景色」的回归记录） */
+/* 缩略图等比铺满瓦片、顶对齐裁切：窗口顶部（标题栏 / 工具栏）信息优先，
+   高窗裁底部、宽窗裁两侧，所有瓦片等高成整齐网格（圆角由井的 overflow 裁切） */
 .switcher-shot {
   position: absolute;
-  top: 0;
-  left: 0;
+  inset: 0;
   width: 100%;
-  height: auto;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
 }
-/* 占位图标同走绝对定位居中：交叉淡入期间新旧占位不并排挤占 flex 行 */
+/* 占位图标绝对定位居中（与关闭钮互不挤占流内位置） */
 .switcher-placeholder {
   position: absolute;
   left: 50%;
@@ -535,22 +459,21 @@ onUnmounted(() => {
   object-fit: contain;
   opacity: 0.55;
 }
-.switcher-stack-selected .switcher-thumb {
+/* 选中 = 描边换色（设计系统「聚焦只改边框色」同源，同 ui-field / ui-chip）。
+   环与描边同一盒，不存在内缩 / 角缝 / 选中时媒体被盖掉 1px 的可能。 */
+.switcher-tile-selected .switcher-thumb {
   border-color: var(--focus-ring-color);
-  box-shadow: 0 0 0 1px var(--focus-ring-color);
 }
-.switcher-stack-selected .switcher-placeholder {
+.switcher-tile-selected .switcher-placeholder {
   opacity: 0.9;
 }
 /* 浮在缩略图上的关闭钮：复用通用 BaseButton（soft-chip 交互 + a11y），
    收小为 20px 圆形小钮（icon 走 !text-xs 单源覆盖）；面必须实底不透出截图，
-   并加 elevation 与卡片分离。 */
+   并加 elevation 与瓦片分离。 */
 .switcher-close {
   position: absolute;
   top: 6px;
   left: 6px;
-  /* 高于交叉淡入的进场图（z-1）：淡入期间不被新图盖压 */
-  z-index: 2;
   width: 20px;
   height: 20px;
   padding: 0;
@@ -563,175 +486,34 @@ onUnmounted(() => {
     border-color var(--duration-fast) var(--ease-out),
     box-shadow var(--duration-fast) var(--ease-out);
 }
-/* 窗口计数：卡片头 app 标题右侧的静默 chip（fill-8 底、无描边——面板上徽章
-   不需要媒体井那套边框） */
-.switcher-count {
-  margin-left: auto;
-  padding: 1px 7px;
-  font-size: 12px;
-  line-height: 1.3;
-  font-weight: 500;
-  color: var(--color-text-secondary);
-  background: var(--color-fill-8);
-  border-radius: 6px;
-}
 .switcher-close:hover {
   /* soft-chip 的 hover 在深色是透明 fill；这里保持实底，仅靠描边 + 阴影加深反馈 */
   background: var(--panel-fill) !important;
   border-color: var(--panel-border-hover) !important;
   box-shadow: var(--shadow-dialog);
 }
-/* 窗口胶片：多窗口 app 全部窗口的完整小缩略图，横向滚动；选中项 focus-ring 描边。
-   底部渐隐复用 dialog-chrome（dialog-fill → transparent），不再硬编码黑色。
-   外层容器承担定位 / 渐隐底 / 滚动，内层 film-row 承担 flex 行（拆分后
-   TransitionGroup 的离场子元素与整条显隐互不牵扯）。 */
-.switcher-strip {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  /* 高于交叉淡入的进场图（z-1）：淡入期间胶片不被新图盖压 */
-  z-index: 2;
-  padding: 6px;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  scrollbar-width: none;
-  background: linear-gradient(to top, var(--dialog-fill) 0%, transparent 100%);
-}
-.switcher-strip::-webkit-scrollbar {
-  display: none;
-}
-.switcher-film-row {
-  display: flex;
-  gap: 4px;
-}
-.switcher-strip-center .switcher-film-row {
-  justify-content: center;
-}
-/* 胶片小图与关闭钮同族：浮在大图媒体上的小瓦片——实底 + panel 描边 + elevation，
-   否则近透明瓦片叠在截图/渐隐上揉成一团（回归记录：fill-4 + 透明描边不可辨）。 */
-.switcher-mini {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 56px;
-  height: 35px;
-  padding: 0;
-  overflow: hidden;
-  background: var(--panel-fill);
-  border: 1px solid var(--panel-border);
-  border-radius: 6px;
-  box-shadow: var(--shadow-panel);
-  opacity: 0.8;
-  transition:
-    opacity var(--duration-fast) var(--ease-out),
-    border-color var(--duration-fast) var(--ease-out);
-}
-.switcher-mini:hover {
-  opacity: 0.95;
-}
-.switcher-mini-active {
-  border-color: var(--focus-ring-color);
-  opacity: 1;
-}
-.switcher-mini img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.switcher-mini-icon {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  padding: 6px;
-  box-sizing: border-box;
-  opacity: 0.6;
-}
-.switcher-mini-fallback {
-  width: 16px;
-  height: 16px;
-  opacity: 0.5;
-}
-/* 胶片 FLIP 过渡：被移除的小图脱流且立即消失（脱流后 flex 静态位会瞬移，
-   淡出会放大瞬移感），其余小图平滑滑动补位 */
-.switcher-film-move {
-  transition: transform 0.18s var(--ease-out);
-}
-.switcher-film-enter-active {
-  transition: opacity 0.16s var(--ease-out);
-}
-.switcher-film-leave-active {
-  position: absolute;
-  transition: none;
-}
-.switcher-film-enter-from {
-  opacity: 0;
-}
-/* 胶片整条显隐：缩到单窗时淡出收起——v-if 同 tick 卸载 TransitionGroup 连
-   子元素的离场动画都没机会跑，瞬时消失即「胶片跳变」的根因 */
-.switcher-strip-out-enter-active {
-  transition: opacity 0.18s var(--ease-out);
-}
-.switcher-strip-out-leave-active {
-  transition: opacity 0.15s var(--ease-in);
-}
-.switcher-strip-out-enter-from,
-.switcher-strip-out-leave-to {
-  opacity: 0;
-}
-/* 卡片头：app 图标 + 名称 + 窗口计数（右侧），缩略图上方左侧 */
+/* 瓦片说明行：app 图标 + 窗口标题（MRU 平铺下同 app 窗口不相邻，图标即归属线索） */
 .switcher-caption {
   display: flex;
   align-items: center;
-  justify-content: flex-start;
-  gap: 8px;
-  margin-bottom: 8px;
-  font-size: 13px;
-  line-height: 1.3;
-  color: var(--color-text-primary);
-  font-weight: 500;
-}
-.switcher-app-icon {
-  width: 22px;
-  height: 22px;
-  flex: none;
-}
-.switcher-app {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.switcher-title {
-  margin-top: 8px;
+  gap: 6px;
+  margin-top: 6px;
   font-size: 12px;
   line-height: 1.3;
-  color: var(--color-text-secondary);
-  white-space: nowrap;
+  color: var(--color-text-primary);
+}
+.switcher-app-icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.switcher-title {
   overflow: hidden;
   text-overflow: ellipsis;
-  text-align: center;
+  white-space: nowrap;
 }
 .switcher-warn {
-  padding: 0 16px 16px;
+  padding: 6px 6px 4px;
   text-align: center;
-}
-/* 大图交叉淡入：进场图置顶（z-index）0→1 淡入，离场图垫底保持不透明直至进场
-   完成后移除——合成透明度恒 ≥ 垫底图，新插入的 img 解码滞后（WebKit 解码完成前
-   什么都不画）也不露井底。双淡（out-in / 同时对淡）的合成透明度随进度下降，
-   叠加未解码新图即「切换仍闪背景色」的回归记录。离场仅借 transition 声明的
-   时长延迟移除（值不变不触发 transitionend，Vue 按计算时长超时移除），
-   须 ≥ 进场时长。 */
-.switcher-fade-enter-active {
-  transition: opacity var(--duration-fast) var(--ease-out);
-  /* 置顶于垫底离场图之上完成交叉淡入；胶片条 / 关闭钮（z-2）在其上不受盖压 */
-  z-index: 1;
-}
-.switcher-fade-leave-active {
-  transition: opacity var(--duration-fast) linear;
-}
-.switcher-fade-enter-from {
-  opacity: 0;
 }
 </style>

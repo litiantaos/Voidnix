@@ -23,7 +23,8 @@ extern "C" {
 /// 返回类型：`CFArray<CFDictionary>`（Create 规则，已 wrap 接管所有权）。
 type WindowArray = CFArray<CFDictionary<*const c_void, *const c_void>>;
 
-/// 枚举当前在屏窗口（排除桌面元素）。None = CoreGraphics 返回空（极少见）。
+/// 枚举当前在屏窗口（排除桌面元素），**前台到后台的真 z 序**（需要 z 序 / 最近使用序一律
+/// 用这个）。None = CoreGraphics 返回空（极少见）。
 pub fn copy_on_screen_windows() -> Option<WindowArray> {
     // SAFETY: CGWindowListCopyWindowInfo 为 CoreGraphics C API，option 为合法位掩码，
     // relative_to_window=0（无相对窗口）；返回 Create 规则 CFArray，null 检查后由
@@ -31,8 +32,9 @@ pub fn copy_on_screen_windows() -> Option<WindowArray> {
     copy_windows(ON_SCREEN_ONLY | EXCLUDE_DESKTOP)
 }
 
-/// 枚举**所有**窗口（含其它 Space / 已最小化 / 已隐藏 app 的窗口，排除桌面元素），
-/// 前台到后台顺序。窗口切换器据此展示跨 Space 的全部窗口。
+/// 枚举**所有**窗口（含其它 Space / 已最小化 / 已隐藏 app 的窗口，排除桌面元素）。
+/// **次序不是 z 序**（实测前台 app 的在屏窗口可排在全部在屏窗口之后）——只用来取
+/// 「有哪些窗口」，不用来定序；z 序走 `copy_on_screen_windows`。
 pub fn copy_all_windows() -> Option<WindowArray> {
     copy_windows(EXCLUDE_DESKTOP)
 }

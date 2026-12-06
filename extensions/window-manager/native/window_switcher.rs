@@ -1,10 +1,12 @@
-// Window switcher：Option+W 唤出覆盖面板，按应用分组展示所有窗口（含其它 Space /
-// 已最小化）的缩略图，点击或回车切到目标窗口。台前调度式分组，但不占屏、不限数量。
+// Window switcher：Option+W 唤出覆盖面板，按最近使用（MRU）平铺展示所有窗口（含其它
+// Space / 已最小化）的缩略图，点击或回车切到目标窗口。AltTab / Windows Alt+Tab 语义：
+// 首项当前窗口、次项上一窗口，不按 app 分组，不占屏、不限数量。
 //
 // Rust 负责：
-//   - 窗口枚举：CGWindowList（All）取 wid / 尺寸 / 在屏态 + WindowServer 批量事实取
-//     ordered-in / minimized / app-hidden / fullscreen / parent / title
-//     → 按应用分组（前台 app 组在前，组内聚焦窗口在前，其余按 z 序 ≈ 最近使用）
+//   - 窗口枚举：CGWindowList 取 wid / 尺寸 / 在屏态（在屏窗口按 OnScreenOnly 真 z 序，
+//     离屏窗口取自 All 列表追加其后）+ WindowServer 批量事实取 ordered-in / minimized /
+//     app-hidden / fullscreen / parent / title
+//     → MRU 平铺（聚焦窗口置顶，在屏窗口按 z 序 ≈ 最近使用，离屏窗口在后）
 //   - 缩略图：CGSHWCaptureWindowList 全尺寸采集（台前调度堆叠的窗口也是原始分辨率）
 //     → Rust 缩放编码 JPEG data URL 经 window.eval 投递；被收起 / 最小化的窗口没有可采的
 //     全尺寸表面，复用前台激活时后台缓存的在屏帧
@@ -20,6 +22,7 @@ mod imp {
         query_windows, space_window_ids, stage_app_ids, visible_space_window_ids, WindowFacts,
     };
     use base64::Engine;
+    use core_foundation::array::CFArray;
     use core_foundation::base::TCFType;
     use core_foundation::boolean::CFBoolean;
     use core_foundation::dictionary::CFDictionary;
@@ -40,7 +43,7 @@ mod imp {
     use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
     use crate::platform::ax::focused_window_id;
-    use crate::platform::window_list::{copy_all_windows, dict_lookup};
+    use crate::platform::window_list::{copy_all_windows, copy_on_screen_windows, dict_lookup};
     use crate::runtime::lock_or_recover;
 
     pub const LABEL: &str = "window-switcher";
@@ -106,43 +109,43 @@ mod imp {
 
     // ── 数据模型 ──────────────────────────────────────────────────────────────
 
-    /// 枚举得到的窗口（CG + AX 合并）。
+    /// 枚举得到的窗口：只留展示与定序所需字段（`focused` 供 [`order_windows`] 置顶）。
     #[derive(Debug, Clone, PartialEq)]
     pub struct RawWindow {
         pub wid: u32,
         pub pid: i32,
         pub title: String,
-        pub minimized: bool,
-        pub fullscreen: bool,
-        pub on_screen: bool,
         pub focused: bool,
     }
 
     #[derive(Serialize)]
     struct SwitcherWindow {
         id: u32,
+        /// 所属 app：聚焦命令回传 + 前端按 pid 在 `SwitcherData.apps` 取名称 / 图标
+        pid: i32,
         title: String,
-        minimized: bool,
-        fullscreen: bool,
-        focused: bool,
         /// 缓存缩略图（有则首帧即有图，后台/实时采集到达后覆盖）
         thumb: Option<String>,
     }
 
+    /// app 身份表（每 app 一条，图标 data URL 不随窗口数重复下发）
     #[derive(Serialize)]
-    struct SwitcherGroup {
+    struct SwitcherApp {
         pid: i32,
         app: String,
         icon: Option<String>,
-        windows: Vec<SwitcherWindow>,
     }
 
     #[derive(Serialize)]
     struct SwitcherData {
-        groups: Vec<SwitcherGroup>,
+        /// MRU 平铺序：聚焦窗口置顶，在屏窗口按真 z 序（≈ 最近使用，见 [`order_windows`]），离屏窗口
+        /// （其它 Space / 最小化 / 隐藏 / 台前调度收起）追加在后
+        windows: Vec<SwitcherWindow>,
+        apps: Vec<SwitcherApp>,
         /// 是否已有屏幕录制权限（无则无实时缩略图，前端显示提示）
         thumbnails: bool,
-        /// 初始选中平铺下标（前台 app 有窗口入列且主窗未隐藏 → 1，否则 0；由 Rust 判定）
+        /// 初始选中平铺下标（主窗隐藏——从别的 app 唤出——且前台 app 有窗口入列 → 1，
+        /// 否则 0；由 Rust 判定）
         #[serde(rename = "initialIndex")]
         initial_index: usize,
     }
@@ -224,57 +227,79 @@ mod imp {
         bundle.is_some_and(|b| stage_ids.iter().any(|id| id.starts_with(&format!("{b}-"))))
     }
 
-    /// CGWindowList（All）→ 候选窗口，前台到后台顺序。
+    /// CGWindowList（OnScreenOnly / All）→ 候选窗口，前台到后台序。
+    ///
+    /// 在屏窗口以 **`OnScreenOnly` 列表**为准——**`All` 列表的次序不是 z 序**（实测前台
+    /// app 的窗口排在全部在屏窗口之后），离屏窗口（其它 Space / 最小化 / app 隐藏 /
+    /// 台前调度收起）只在 `All` 里有，追加在在屏窗口之后（其相对次序不可靠，只保证全部
+    /// 入列）。两次 IPC 都是 WindowServer 内存读取，亚毫秒。
     fn cg_windows() -> Vec<CgWindow> {
-        let key = |k: &'static str| CFString::from_static_string(k);
-        let num =
-            |dict: &CFDictionary<*const c_void, *const c_void>, k: &'static str| -> Option<f64> {
+        fn parse(list: &CFArray<CFDictionary<*const c_void, *const c_void>>) -> Vec<CgWindow> {
+            let key = |k: &'static str| CFString::from_static_string(k);
+            let num = |dict: &CFDictionary<*const c_void, *const c_void>,
+                       k: &'static str|
+             -> Option<f64> {
                 dict_lookup(dict, &key(k))
                     .and_then(|v| v.downcast::<CFNumber>())
                     .and_then(|n| n.to_f64())
             };
-        let Some(list) = copy_all_windows() else {
-            return Vec::new();
-        };
-        let self_pid = std::process::id() as i32;
-        let mut out = Vec::new();
-        for i in 0..list.len() {
-            let Some(dict) = list.get(i) else { continue };
-            let Some(wid) = num(&dict, "kCGWindowNumber").map(|v| v as u32) else {
-                continue;
-            };
-            let pid = num(&dict, "kCGWindowOwnerPID").unwrap_or(0.0) as i32;
-            let (w, h) = dict_lookup(&dict, &key("kCGWindowBounds"))
-                .and_then(|b| b.downcast::<CFDictionary<*const c_void, *const c_void>>())
-                .map(|b| {
-                    (
-                        num(&b, "Width").unwrap_or(0.0),
-                        num(&b, "Height").unwrap_or(0.0),
-                    )
-                })
-                .unwrap_or((0.0, 0.0));
-            if !is_candidate(
-                num(&dict, "kCGWindowLayer").unwrap_or(-1.0),
-                pid,
-                self_pid,
-                num(&dict, "kCGWindowAlpha").unwrap_or(1.0),
-                w,
-                h,
-            ) {
-                continue;
+            let self_pid = std::process::id() as i32;
+            let mut out = Vec::new();
+            for i in 0..list.len() {
+                let Some(dict) = list.get(i) else { continue };
+                let Some(wid) = num(&dict, "kCGWindowNumber").map(|v| v as u32) else {
+                    continue;
+                };
+                let pid = num(&dict, "kCGWindowOwnerPID").unwrap_or(0.0) as i32;
+                let (w, h) = dict_lookup(&dict, &key("kCGWindowBounds"))
+                    .and_then(|b| b.downcast::<CFDictionary<*const c_void, *const c_void>>())
+                    .map(|b| {
+                        (
+                            num(&b, "Width").unwrap_or(0.0),
+                            num(&b, "Height").unwrap_or(0.0),
+                        )
+                    })
+                    .unwrap_or((0.0, 0.0));
+                if !is_candidate(
+                    num(&dict, "kCGWindowLayer").unwrap_or(-1.0),
+                    pid,
+                    self_pid,
+                    num(&dict, "kCGWindowAlpha").unwrap_or(1.0),
+                    w,
+                    h,
+                ) {
+                    continue;
+                }
+                out.push(CgWindow {
+                    wid,
+                    pid,
+                    name: dict_lookup(&dict, &key("kCGWindowName"))
+                        .and_then(|v| v.downcast::<CFString>())
+                        .map(|s| s.to_string())
+                        .unwrap_or_default(),
+                    on_screen: dict_lookup(&dict, &key("kCGWindowIsOnscreen"))
+                        .and_then(|v| v.downcast::<CFBoolean>())
+                        .is_some_and(|b| b == CFBoolean::true_value()),
+                });
             }
-            out.push(CgWindow {
-                wid,
-                pid,
-                name: dict_lookup(&dict, &key("kCGWindowName"))
-                    .and_then(|v| v.downcast::<CFString>())
-                    .map(|s| s.to_string())
-                    .unwrap_or_default(),
-                on_screen: dict_lookup(&dict, &key("kCGWindowIsOnscreen"))
-                    .and_then(|v| v.downcast::<CFBoolean>())
-                    .is_some_and(|b| b == CFBoolean::true_value()),
-            });
+            out
         }
+        match (copy_all_windows(), copy_on_screen_windows()) {
+            (Some(all), Some(on_screen)) => merge_z_order(parse(&on_screen), parse(&all)),
+            // OnScreenOnly 极少见地返回空：退回 All 序，功能不中断
+            (Some(all), None) => parse(&all),
+            (None, _) => Vec::new(),
+        }
+    }
+
+    /// 在屏候选（真 z 序）在前，`All` 独有的离屏候选按 `All` 序追加在后；wid 去重。
+    fn merge_z_order(on_screen: Vec<CgWindow>, all: Vec<CgWindow>) -> Vec<CgWindow> {
+        let mut seen: HashSet<u32> = HashSet::new();
+        let mut out: Vec<CgWindow> = on_screen
+            .into_iter()
+            .filter(|c| seen.insert(c.wid))
+            .collect();
+        out.extend(all.into_iter().filter(|c| seen.insert(c.wid)));
         out
     }
 
@@ -334,32 +359,25 @@ mod imp {
                     } else {
                         facts.title.clone()
                     },
-                    minimized: facts.minimized,
-                    fullscreen: facts.fullscreen,
-                    on_screen: cg.on_screen,
                     focused: focused_wid == Some(cg.wid),
                 })
             })
             .collect()
     }
 
-    /// 按应用分组并定序：组内聚焦窗口置顶、其余保持 z 序；组间前台 app 组在前、
-    /// 其余按首窗口 z 序（≈ 最近使用）。当前窗口在列表内时平铺首项即它、次项即
-    /// 上一窗口（Cmd+Tab 语义）；不在列表内（从主界面唤出 / 无聚焦信息）时首项
-    /// 已是「上一窗口」，初始选中由 [`initial_flat_index`] 判定。
-    pub fn order_groups(raw: Vec<RawWindow>, front_pid: Option<i32>) -> Vec<Vec<RawWindow>> {
-        let mut groups: Vec<(i32, Vec<RawWindow>)> = Vec::new();
-        for w in raw {
-            match groups.iter_mut().find(|(pid, _)| *pid == w.pid) {
-                Some((_, ws)) => ws.push(w),
-                None => groups.push((w.pid, vec![w])),
-            }
-        }
-        for (_, ws) in &mut groups {
-            ws.sort_by_key(|w| !w.focused);
-        }
-        groups.sort_by_key(|(pid, _)| Some(*pid) != front_pid);
-        groups.into_iter().map(|(_, ws)| ws).collect()
+    /// MRU 平铺定序：聚焦窗口置顶、其余保持枚举序（在屏窗口 = `OnScreenOnly` 真 z 序，
+    /// 前台到后台 ≈ 最近使用；app 激活会把该 app 的全部窗口整组抬前，同 app 多窗乱序
+    /// 使用时不是严格逐窗口 MRU，见 docs/extensions/window-manager.md；离屏窗口已由
+    /// [`merge_z_order`] 追加在后）。**不按 app
+    /// 分组**——分组会把跨 app 的近期序打散（真实近期序 A1→C1→A2→B1 在分组下呈现
+    /// 为 A 卡[A1, A2] | C 卡 | B 卡），且「次项 = 上一窗口」会落到前台 app 的第二个窗口
+    /// 而非真正的上一窗口。聚焦窗口置顶是稳定排序：z 序首项可能是另一 app 的非激活
+    /// 浮窗（layer 0、不夺前台），当前窗口在列表内时平铺首项须是它、次项才是上一窗口
+    /// （Cmd+Tab 语义）；不在列表内（从主界面唤出 / 无聚焦信息）时首项已是「上一窗口」，
+    /// 初始选中由 [`initial_flat_index`] 判定。
+    pub fn order_windows(mut raw: Vec<RawWindow>) -> Vec<RawWindow> {
+        raw.sort_by_key(|w| !w.focused);
+        raw
     }
 
     /// 初始选中平铺下标：拾取「上一窗口」的前提是当前窗口也在列表里（首项即它）。
@@ -813,14 +831,13 @@ mod imp {
             Ordering::SeqCst,
         );
 
-        let ordered = order_groups(raw, front_pid);
-        let total = ordered.iter().map(|ws| ws.len()).sum::<usize>();
-        let front_app_listed =
-            front_pid.is_some_and(|pid| ordered.iter().flatten().any(|w| w.pid == pid));
+        let ordered = order_windows(raw);
+        let total = ordered.len();
+        let front_app_listed = front_pid.is_some_and(|pid| ordered.iter().any(|w| w.pid == pid));
         let initial_index = initial_flat_index(total, main_was_visible, front_app_listed);
 
         // 缓存只保留本次仍在的窗口（关闭的窗口不累积）。
-        let live: HashSet<u32> = ordered.iter().flatten().map(|w| w.wid).collect();
+        let live: HashSet<u32> = ordered.iter().map(|w| w.wid).collect();
         lock_or_recover(&THUMBS).retain(|k, _| live.contains(k));
 
         let Some(window) = app.get_webview_window(LABEL) else {
@@ -864,42 +881,35 @@ mod imp {
             Vec::new()
         } else {
             // 只持锁做缓存查找：app 图标编码走 AppKit 主线程，不应延长 THUMBS 锁持有。
-            let base: Vec<(i32, Vec<SwitcherWindow>)> = {
+            let windows: Vec<SwitcherWindow> = {
                 let thumbs = lock_or_recover(&THUMBS);
                 ordered
                     .into_iter()
-                    .map(|ws| {
-                        let pid = ws[0].pid;
-                        (
-                            pid,
-                            ws.into_iter()
-                                .map(|w| SwitcherWindow {
-                                    id: w.wid,
-                                    title: w.title,
-                                    minimized: w.minimized,
-                                    fullscreen: w.fullscreen,
-                                    focused: w.focused,
-                                    thumb: thumbs.get(&w.wid).cloned(),
-                                })
-                                .collect(),
-                        )
+                    .map(|w| SwitcherWindow {
+                        id: w.wid,
+                        pid: w.pid,
+                        title: w.title,
+                        thumb: thumbs.get(&w.wid).cloned(),
                     })
                     .collect()
             };
-            let groups: Vec<SwitcherGroup> = base
-                .into_iter()
-                .map(|(pid, windows)| {
-                    let (app, icon) = app_identity(pid);
-                    SwitcherGroup {
-                        pid,
+            // app 身份表按首次出现去重：图标每 app 编码一次，瓦片按 pid 取用
+            let mut seen: HashSet<i32> = HashSet::new();
+            let apps: Vec<SwitcherApp> = windows
+                .iter()
+                .filter(|w| seen.insert(w.pid))
+                .map(|w| {
+                    let (app, icon) = app_identity(w.pid);
+                    SwitcherApp {
+                        pid: w.pid,
                         app,
                         icon,
-                        windows,
                     }
                 })
                 .collect();
             let data = SwitcherData {
-                groups,
+                windows,
+                apps,
                 thumbnails: crate::platform::permission::check_screen_recording(),
                 initial_index,
             };
@@ -907,10 +917,7 @@ mod imp {
             let _ = window.eval(format!(
                 "window.__switcherData = {json}; window.dispatchEvent(new CustomEvent('__switcher_show'));"
             ));
-            data.groups
-                .iter()
-                .flat_map(|g| g.windows.iter().map(|w| w.id))
-                .collect()
+            data.windows.iter().map(|w| w.id).collect()
         };
         // 由 snap 面板联动：保持兼容（单窗后无需抬独立 snap 窗口）
         if from_snap {
@@ -1240,9 +1247,6 @@ mod imp {
                 wid,
                 pid,
                 title: String::new(),
-                minimized: false,
-                fullscreen: false,
-                on_screen: true,
                 focused,
             }
         }
@@ -1383,40 +1387,44 @@ mod imp {
         }
 
         #[test]
-        fn groups_by_app_in_first_appearance_order() {
+        fn windows_keep_z_order_across_apps() {
+            // 跨 app 交错保持 z 序——这是按 app 分组会丢掉的「真实近期序」
             let raw = vec![win(1, 10, false), win(2, 20, false), win(3, 10, false)];
-            let groups = order_groups(raw, None);
+            let ordered = order_windows(raw);
             assert_eq!(
-                groups.iter().map(|g| g[0].pid).collect::<Vec<_>>(),
-                vec![10, 20]
-            );
-            // 组内保持 z 序
-            assert_eq!(
-                groups[0].iter().map(|w| w.wid).collect::<Vec<_>>(),
-                vec![1, 3]
+                ordered.iter().map(|w| w.wid).collect::<Vec<_>>(),
+                vec![1, 2, 3]
             );
         }
 
         #[test]
-        fn front_app_group_first_and_focused_window_first() {
+        fn focused_window_leads_regardless_of_z_order() {
+            // 另一 app 的非激活浮窗可能压在聚焦窗口之上：聚焦窗口仍置顶，其余保持 z 序
             let raw = vec![win(1, 10, false), win(2, 20, true), win(3, 20, false)];
-            let groups = order_groups(raw, Some(20));
-            assert_eq!(groups[0][0].pid, 20);
+            let ordered = order_windows(raw);
             assert_eq!(
-                groups[0].iter().map(|w| w.wid).collect::<Vec<_>>(),
-                vec![2, 3]
+                ordered.iter().map(|w| w.wid).collect::<Vec<_>>(),
+                vec![2, 1, 3]
             );
-            assert_eq!(groups[1][0].pid, 10);
         }
 
         #[test]
-        fn focused_window_without_front_pid_still_leads_its_group() {
-            let raw = vec![win(1, 10, false), win(2, 10, true)];
-            let groups = order_groups(raw, None);
+        fn on_screen_true_z_order_leads_and_off_screen_appends() {
+            // OnScreenOnly 列表 = 真 z 序（前台 → 后台）；All 列表次序不可靠且含离屏窗口，
+            // 只补离屏项并按 wid 去重
+            let on_screen = vec![cg(2, 20, true), cg(1, 10, true)];
+            let all = vec![
+                cg(1, 10, true),
+                cg(3, 30, false),
+                cg(2, 20, true),
+                cg(4, 10, false),
+            ];
+            let merged = merge_z_order(on_screen, all);
             assert_eq!(
-                groups[0].iter().map(|w| w.wid).collect::<Vec<_>>(),
-                vec![2, 1]
+                merged.iter().map(|c| c.wid).collect::<Vec<_>>(),
+                vec![2, 1, 3, 4]
             );
+            assert!(merged.iter().all(|c| c.on_screen == (c.wid <= 2)));
         }
 
         #[test]
@@ -1509,7 +1517,7 @@ pub async fn hide_window_switcher(app: tauri::AppHandle) -> Result<(), String> {
     }
 }
 
-/// 关闭指定窗口（切换器卡片关闭按钮）：AXCloseButton + AXPress；不改焦点 / 不隐藏面板。
+/// 关闭指定窗口（切换器瓦片关闭按钮）：AXCloseButton + AXPress；不改焦点 / 不隐藏面板。
 #[tauri::command]
 pub async fn close_window(_app: tauri::AppHandle, pid: i32, wid: u32) -> Result<(), String> {
     #[cfg(target_os = "macos")]
