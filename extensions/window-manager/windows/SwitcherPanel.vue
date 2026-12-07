@@ -51,7 +51,13 @@
               alt=""
               class="switcher-app-icon"
             />
-            <span class="switcher-title">{{ w.title || appOf(w.pid)?.app }}</span>
+            <span v-else class="switcher-app-icon i-ri-window-line text-muted" />
+            <div class="switcher-text">
+              <span v-if="appOf(w.pid)?.app" class="switcher-app">{{ appOf(w.pid)?.app }}</span>
+              <span class="switcher-title" :title="w.title || undefined">
+                {{ w.title || appOf(w.pid)?.app }}
+              </span>
+            </div>
           </div>
         </div>
       </TransitionGroup>
@@ -346,17 +352,26 @@ onUnmounted(() => {
 /* 面 = 实底 panel（完全不透桌面）+ 中性描边 + shadow-overlay：
    与桌面明确分层；不使用 backdrop-filter，避免透明窗上的采样闪烁。 */
 .switcher-panel {
+  /* 5 列大瓦片：瓦片宽与面板上限同源计算，避免列数、内边距、间距三者各写一份而脱钩。
+     扣除项 = 左右内边距 ×2 + 描边 ×2 + 4 道列距 + 2px 余量（防亚像素取整把第 5 列
+     挤到下一行）；面板 width: max-content，少窗时随内容收缩、多窗时正好 5 列。
+     列距 14、行距 24：行与行之间夹着上一行的说明行，需要比列间更松才不粘连。 */
+  --switcher-col-gap: 14px;
+  --switcher-row-gap: 24px;
+  --switcher-pad: 14px;
+  --switcher-tile: max(
+    160px,
+    calc(
+      (min(92vw, 1600px) - 2 * var(--switcher-pad) - 2px - 4 * var(--switcher-col-gap) - 2px) / 5
+    )
+  );
   display: flex;
   flex-direction: column;
   align-items: center;
   width: max-content;
-  /* 6 × 176 瓦片 + 5 × 8 间距 + 四周 10px 内边距 + 左右各 1px 描边 = 1118：
-     刚好容 6 列，第 7 列换行；余量否则被居中分到左右两侧、边距上下窄左右宽。
-     border-box：项目无全局 box-sizing 重置，不声明则 1118 只钳内容盒，
-     padding / 描边另加 22px，多窗时左右比上下各宽 11px（本注释的算式失效）。 */
   box-sizing: border-box;
-  max-width: min(1118px, 92vw);
-  padding: 10px;
+  max-width: min(92vw, 1600px);
+  padding: var(--switcher-pad);
   overflow: hidden;
   background: var(--panel-fill);
   border: 1px solid var(--panel-border);
@@ -390,7 +405,7 @@ onUnmounted(() => {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 8px;
+  gap: var(--switcher-row-gap) var(--switcher-col-gap);
   overflow-y: auto;
   min-height: 0;
   /* 离场脱流瓦片（switcher-grid-leave-active）的包含块：不定位会漂到更高祖先
@@ -399,7 +414,9 @@ onUnmounted(() => {
 }
 .switcher-tile {
   position: relative;
-  width: 176px;
+  width: var(--switcher-tile);
+  /* 不收缩：固定瓦片宽参与换行，否则第 5 列会被 flex 挤窄成不齐的宽度 */
+  flex: none;
 }
 /* 瓦片阵列 FLIP 布局过渡（关闭瓦片后兄弟平滑补位）。被移除的瓦片脱流让兄弟
    即刻滑入新位；脱流静态位在居中容器会跳向中央，由 before-leave 钉回原位。 */
@@ -492,23 +509,45 @@ onUnmounted(() => {
   border-color: var(--panel-border-hover) !important;
   box-shadow: var(--shadow-dialog);
 }
-/* 瓦片说明行：app 图标 + 窗口标题（MRU 平铺下同 app 窗口不相邻，图标即归属线索） */
+/* 说明行：41px app 图标 + 右侧「应用名 / 说明」两行，垂直居中。
+   Apple 图标 PNG 自带约 10% 透明边距（64px 画布里可见图形约 57px，约 0.89），41px 盒子
+   实际画出 ~37px；右侧两行文本块 13×1.3 + 1 + 12×1.3 = 33.5px——图标刻意略高出约 3.5px，
+   作为「哪个 app」的识别锚点，视觉上不显小。应用名加粗深色作主信息，说明小一号 + 浅色
+   退后；两行之间留 1px gap，配合 1.3 行高的 leading，说明行紧凑，呼吸留给瓦片行距（24px）。
+   标题单行省略号 + title 悬浮看全。 */
 .switcher-caption {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 6px;
-  font-size: 12px;
-  line-height: 1.3;
+  gap: 10px;
+  margin-top: 10px;
   color: var(--color-text-primary);
 }
 .switcher-app-icon {
-  width: 18px;
-  height: 18px;
+  width: 41px;
+  height: 41px;
   flex: none;
+}
+.switcher-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.switcher-app {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--color-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .switcher-title {
   overflow: hidden;
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--color-text-muted);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
