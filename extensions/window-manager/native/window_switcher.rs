@@ -97,6 +97,13 @@ mod imp {
     /// 回屏时即使已有旧缓存也刷新）
     static ON_SCREEN_SEEN: LazyLock<Mutex<HashSet<u32>>> =
         LazyLock::new(|| Mutex::new(HashSet::new()));
+    /// 使用序台账 wid → 最近使用时刻。MRU 是事件历史而非快照可推导属性：z 序在
+    /// 在屏时被 app 激活整组抬升污染（A1→B1→A2 的 z 序是 A2、A1、B1），离屏窗口
+    /// （其它 Space / 最小化 / 收起 / app 隐藏）连 z 序都没有。盖章点三处：激活
+    /// 观察者（前台 app 的 AX 聚焦窗）/ 切换器提交目标 / show 时的聚焦窗。台账为空
+    /// （冷启动）时排序精确退化为纯枚举序 = 现状行为。show 时裁剪到 live 窗口集。
+    static RECENCY: LazyLock<Mutex<HashMap<u32, std::time::Instant>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
     thread_local! {
         /// Option 松开监听（仅主线程安装 / 移除；Cmd+Tab 式松手提交）
         static OPTION_MONITOR: RefCell<Option<crate::platform::input::OptionReleaseMonitors>> =
@@ -365,18 +372,64 @@ mod imp {
             .collect()
     }
 
-    /// MRU 平铺定序：聚焦窗口置顶、其余保持枚举序（在屏窗口 = `OnScreenOnly` 真 z 序，
-    /// 前台到后台 ≈ 最近使用；app 激活会把该 app 的全部窗口整组抬前，同 app 多窗乱序
-    /// 使用时不是严格逐窗口 MRU，见 docs/extensions/window-manager.md；离屏窗口已由
-    /// [`merge_z_order`] 追加在后）。**不按 app
-    /// 分组**——分组会把跨 app 的近期序打散（真实近期序 A1→C1→A2→B1 在分组下呈现
-    /// 为 A 卡[A1, A2] | C 卡 | B 卡），且「次项 = 上一窗口」会落到前台 app 的第二个窗口
-    /// 而非真正的上一窗口。聚焦窗口置顶是稳定排序：z 序首项可能是另一 app 的非激活
-    /// 浮窗（layer 0、不夺前台），当前窗口在列表内时平铺首项须是它、次项才是上一窗口
-    /// （Cmd+Tab 语义）；不在列表内（从主界面唤出 / 无聚焦信息）时首项已是「上一窗口」，
-    /// 初始选中由 [`initial_flat_index`] 判定。
-    pub fn order_windows(mut raw: Vec<RawWindow>) -> Vec<RawWindow> {
-        raw.sort_by_key(|w| !w.focused);
+    /// 盖章（只前进不倒退）：两个盖章点并发乱序完成时以较新时刻为准。
+    fn stamp_recency(wid: u32, at: std::time::Instant) {
+        lock_or_recover(&RECENCY)
+            .entry(wid)
+            .and_modify(|t| *t = (*t).max(at))
+            .or_insert(at);
+    }
+
+    /// MRU 平铺定序：聚焦窗置顶 → 台账有章的窗口按时间降序 → 无章窗口保持枚举序
+    /// （在屏 z 序 / 离屏追加尾）。冷启动台账为空时整体退化为纯枚举序（现状行为）。
+    /// 同 app 的未盖章窗口**继承该 app 最新盖章时间**（锚点，本列表内推导）：同 app
+    /// 窗内换窗无激活事件、z 序即逐窗序，锚点让「A 激活后窗内换到 A2」的 A2 仍压
+    /// A1（等值内稳定排序保持 z 序）。**前台 app 的未盖章窗口不继承**——继承会把
+    /// 前台兄弟窗整组抬到真上一窗（常在别的 app / 离屏）之前，击穿「次项 = 上一
+    /// 窗口」；未盖章 = 台账未知 = 排尾。**不按 app 分组**——分组会把跨 app 的近期
+    /// 序打散（真实近期序 A1→C1→A2→B1 在分组下呈现为 A 卡[A1, A2] | C 卡 | B 卡）。
+    /// 聚焦窗口置顶是稳定排序：z 序首项可能是另一 app 的非激活浮窗（layer 0、不夺
+    /// 前台），当前窗口在列表内时平铺首项须是它、次项才是上一窗口（Cmd+Tab 语义）；
+    /// 不在列表内（从主界面唤出 / 无聚焦信息）时首项已是「上一窗口」，初始选中由
+    /// [`initial_flat_index`] 判定。残余误差（接受，不修）：前台 app 窗内换窗后立即
+    /// 唤出且期间无任何激活——被换下的窗口排尾，下次激活自愈；同 app 窗内换窗的
+    /// 完整逐窗追踪需 AX 聚焦窗观察者（AltTab 方案，未做）。
+    pub fn order_windows(
+        mut raw: Vec<RawWindow>,
+        recency: &HashMap<u32, std::time::Instant>,
+        front_pid: Option<i32>,
+    ) -> Vec<RawWindow> {
+        // app 锚点：本次列表中该 app 窗口的最新盖章时间（app 最近一次激活的近似，
+        // 在列表内推导而非独立 pid 台账——进程退出后的 pid 复用不会误锚新 app）
+        let mut anchors: HashMap<i32, std::time::Instant> = HashMap::new();
+        for w in &raw {
+            if let Some(t) = recency.get(&w.wid) {
+                anchors
+                    .entry(w.pid)
+                    .and_modify(|prev| {
+                        if *prev < *t {
+                            *prev = *t;
+                        }
+                    })
+                    .or_insert(*t);
+            }
+        }
+        // 有效时间：本窗盖章 > 继承 app 锚点（前台 app 例外）> 无（排尾）
+        let effective = |w: &RawWindow| {
+            recency.get(&w.wid).copied().or_else(|| {
+                if front_pid == Some(w.pid) {
+                    None
+                } else {
+                    anchors.get(&w.pid).copied()
+                }
+            })
+        };
+        raw.sort_by_key(|w| {
+            (
+                std::cmp::Reverse(w.focused),
+                std::cmp::Reverse(effective(w)),
+            )
+        });
         raw
     }
 
@@ -637,18 +690,32 @@ mod imp {
         }
     }
 
-    /// 前台 app 激活 → 后台补缓存。被台前调度收起 / 最小化的窗口没有可采的全尺寸表面
+    /// 前台 app 激活 → 后台补缓存 + 使用序盖章。被台前调度收起 / 最小化的窗口没有可采的全尺寸表面
     /// （系统只留一份带透视的缩小条带快照），切换器只能复用在屏帧——此观察器保证每个
-    /// 上过舞台的窗口都有清晰缩略图。目标集见 [`background_targets`]，单飞
-    /// （[`BgCaptureGuard`]）防快速切换 app 时堆叠 WindowServer IPC。首次唤出时注册
-    /// 一次，常驻。
+    /// 上过舞台的窗口都有清晰缩略图；同时给前台 app 的 AX 聚焦窗盖 `RECENCY` 使用序
+    /// 章（定序见 [`order_windows`]），盖章先于且独立于下方采集门控。采集目标集见
+    /// [`background_targets`]，单飞（[`BgCaptureGuard`]）防快速切换 app 时堆叠
+    /// WindowServer IPC。首次唤出时注册一次，常驻。
     pub fn register_background_capture() {
         let mut guard = lock_or_recover(&FRONTMOST_BLOCK);
         if guard.is_some() {
             return;
         }
         let block: block2::RcBlock<dyn Fn(*mut AnyObject)> = block2::RcBlock::new(|_| {
-            // 通知在发送线程回调；采集走阻塞线程，不占主线程。
+            // 激活即盖章使用序（与下方采集门控无关：面板打开中 / 无录屏权限都照盖，
+            // 排序不依赖缩略图权限）。时间取通知到达时刻——盖章任务乱序完成也不互相
+            // 倒挂。通知在发送线程回调；盖章与采集都走阻塞线程，不占回调线程。
+            let stamped_at = std::time::Instant::now();
+            tauri::async_runtime::spawn_blocking(move || {
+                // 前台 pid 到任务执行时再查（回调到 spawn 之间 frontmost 可能又
+                // 变，毫秒级误差下次激活自愈）
+                if let Some(pid) = crate::platform::focus::current_frontmost_pid() {
+                    if let Some(wid) = focused_window_id(pid) {
+                        stamp_recency(wid, stamped_at);
+                    }
+                }
+            });
+            // 采集门控照旧：面板打开中不后台补帧，无录屏权限不采集
             if VISIBLE.load(Ordering::SeqCst)
                 || !crate::platform::permission::check_screen_recording()
             {
@@ -831,13 +898,23 @@ mod imp {
             Ordering::SeqCst,
         );
 
-        let ordered = order_windows(raw);
+        // 使用序盖章与裁剪：show 时给聚焦窗补章（前台 app 窗内换窗无激活事件，show
+        // 是它的唯一捕获点），台账随 live 窗口集裁剪（关闭的窗口不占位）再快照定序。
+        // live 集在 raw 移动前算好，与 THUMBS 裁剪共用（ordered 是 raw 的排列）
+        let live: HashSet<u32> = raw.iter().map(|w| w.wid).collect();
+        {
+            let mut recency = lock_or_recover(&RECENCY);
+            if let Some(focused) = raw.iter().find(|w| w.focused) {
+                recency.insert(focused.wid, std::time::Instant::now());
+            }
+            recency.retain(|k, _| live.contains(k));
+        }
+        let ordered = order_windows(raw, &lock_or_recover(&RECENCY), front_pid);
         let total = ordered.len();
         let front_app_listed = front_pid.is_some_and(|pid| ordered.iter().any(|w| w.pid == pid));
         let initial_index = initial_flat_index(total, main_was_visible, front_app_listed);
 
         // 缓存只保留本次仍在的窗口（关闭的窗口不累积）。
-        let live: HashSet<u32> = ordered.iter().map(|w| w.wid).collect();
         lock_or_recover(&THUMBS).retain(|k, _| live.contains(k));
 
         let Some(window) = app.get_webview_window(LABEL) else {
@@ -1222,7 +1299,12 @@ mod imp {
         if snap_linked {
             crate::platform::focus::capture_pid(pid);
         }
+        let stamped_at = std::time::Instant::now();
         tauri::async_runtime::spawn_blocking(move || {
+            // 提交即盖章使用序：目标窗正是用户「刚用」的窗口（时刻取 spawn 前，
+            // 不与并发的激活盖章倒挂）。聚焦序列激活目标 app 后激活观察者也会补章，
+            // 此处显式盖章覆盖观察者未注册（首次使用）与 SLS 被拒回退路径
+            stamp_recency(wid, stamped_at);
             crate::platform::focus::focus_window(pid, wid);
         });
         Ok(())
@@ -1388,9 +1470,10 @@ mod imp {
 
         #[test]
         fn windows_keep_z_order_across_apps() {
-            // 跨 app 交错保持 z 序——这是按 app 分组会丢掉的「真实近期序」
+            // 冷启动（台账为空）：跨 app 交错保持 z 序——这是按 app 分组会丢掉的
+            // 「真实近期序」，也是台账空时的精确退化路径
             let raw = vec![win(1, 10, false), win(2, 20, false), win(3, 10, false)];
-            let ordered = order_windows(raw);
+            let ordered = order_windows(raw, &HashMap::new(), None);
             assert_eq!(
                 ordered.iter().map(|w| w.wid).collect::<Vec<_>>(),
                 vec![1, 2, 3]
@@ -1401,10 +1484,88 @@ mod imp {
         fn focused_window_leads_regardless_of_z_order() {
             // 另一 app 的非激活浮窗可能压在聚焦窗口之上：聚焦窗口仍置顶，其余保持 z 序
             let raw = vec![win(1, 10, false), win(2, 20, true), win(3, 20, false)];
-            let ordered = order_windows(raw);
+            let ordered = order_windows(raw, &HashMap::new(), None);
             assert_eq!(
                 ordered.iter().map(|w| w.wid).collect::<Vec<_>>(),
                 vec![2, 1, 3]
+            );
+        }
+
+        /// 便捷构造台账：`(wid, 距 base 的毫秒数)`，毫秒越小越新
+        fn ledger(
+            base: std::time::Instant,
+            pairs: &[(u32, u64)],
+        ) -> HashMap<u32, std::time::Instant> {
+            pairs
+                .iter()
+                .map(|&(wid, ms)| (wid, base - std::time::Duration::from_millis(ms)))
+                .collect()
+        }
+
+        #[test]
+        fn stamped_windows_sort_by_recency_across_app_groups() {
+            // A1(t1)→B1(t2)→A2(t3)：z 序被 app 整组抬升交出 A2、A1、B1，台账按窗
+            // 盖章交出真实使用序 A2、B1、A1——「次项 = 上一窗口」不再落到同 app 的
+            // 旧窗口上
+            let base = std::time::Instant::now();
+            let rec = ledger(base, &[(1, 300), (2, 200), (3, 100)]);
+            // 输入 = z 序（A2 激活后 A 组整组抬到 B 之上）
+            let raw = vec![win(3, 10, true), win(1, 10, false), win(2, 20, false)];
+            let ordered = order_windows(raw, &rec, Some(10));
+            assert_eq!(
+                ordered.iter().map(|w| w.wid).collect::<Vec<_>>(),
+                vec![3, 2, 1]
+            );
+        }
+
+        #[test]
+        fn off_screen_previous_window_returns_to_second_place() {
+            // 跨 Space / 最小化 / 收起：上一窗口离屏（枚举尾），但有章 → 回到次项；
+            // 前台 app 的未盖章兄弟窗不继承锚点（未知 = 排尾），不得挤到上一窗之前
+            let base = std::time::Instant::now();
+            let rec = ledger(base, &[(10, 200), (30, 100)]);
+            // 输入 = z 序：Code 聚焦 + Code 兄弟 +（离屏追加）Safari 上一窗 + 未盖章杂窗
+            let raw = vec![
+                win(10, 40, true),
+                win(11, 40, false),
+                win(30, 50, false),
+                win(99, 60, false),
+            ];
+            let ordered = order_windows(raw, &rec, Some(40));
+            assert_eq!(
+                ordered.iter().map(|w| w.wid).collect::<Vec<_>>(),
+                vec![10, 30, 11, 99]
+            );
+        }
+
+        #[test]
+        fn unstamped_sibling_inherits_app_anchor_and_keeps_z() {
+            // 非 app 激活的窗内换窗（A1 盖章后换到 A2，无激活事件）：A2 继承 A 的锚点
+            // （= A1 的章），等值内稳定排序保持 z 序（A2 在上）——仍压 A1
+            let base = std::time::Instant::now();
+            let rec = ledger(base, &[(2, 200), (1, 300)]);
+            let raw = vec![
+                win(2, 20, true),  // B1 聚焦（t2）
+                win(4, 10, false), // A2 未盖章（z 在 A1 上）
+                win(1, 10, false), // A1 有章（t1）
+            ];
+            let ordered = order_windows(raw, &rec, Some(20));
+            assert_eq!(
+                ordered.iter().map(|w| w.wid).collect::<Vec<_>>(),
+                vec![2, 4, 1]
+            );
+        }
+
+        #[test]
+        fn front_app_unstamped_windows_go_to_tail() {
+            // 前台 app 未盖章（无锚点可继承）→ 排尾，位置在所有有章窗口之后
+            let base = std::time::Instant::now();
+            let rec = ledger(base, &[(5, 100)]);
+            let raw = vec![win(5, 30, true), win(6, 30, false), win(7, 30, false)];
+            let ordered = order_windows(raw, &rec, Some(30));
+            assert_eq!(
+                ordered.iter().map(|w| w.wid).collect::<Vec<_>>(),
+                vec![5, 6, 7]
             );
         }
 
