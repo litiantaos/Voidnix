@@ -1,6 +1,7 @@
 import { type Ref, type ComputedRef } from 'vue'
 import { onKeyStroke } from '@/composables/events'
-import { open } from '@tauri-apps/plugin-shell'
+import { invoke } from '@tauri-apps/api/core'
+import { CMD } from '@/commands'
 import { getExtension } from '@/runtime/extension-registry'
 import { useAppStore } from '@/stores/app'
 import { SEARCH } from '@/runtime/constants'
@@ -107,7 +108,7 @@ export function useResultNavigation(opts: ResultNavOptions) {
             e.preventDefault()
             // 打开失败保留窗口与查询供重试（静默吞错 + 无条件隐藏会让用户
             // 见窗口消失而浏览器没开），成功路径才清查询隐藏
-            open(buildSearchUrl(parsed))
+            invoke(CMD.openExternal, { url: buildSearchUrl(parsed) })
               .then(() => {
                 clearSearch()
                 loadDefaultResults().finally(() => {
@@ -115,7 +116,7 @@ export function useResultNavigation(opts: ResultNavOptions) {
                 })
               })
               .catch(() => {
-                showToast(t('search.openUrlFailed'), { kind: 'error' })
+                showToast(t('common.openLinkFailed'), { kind: 'error' })
               })
           }
           return

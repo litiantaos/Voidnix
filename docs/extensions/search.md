@@ -38,3 +38,11 @@
 ## 图标
 
 实时提取（`NSWorkspace.iconForFile`），无磁盘缓存。系统自带 NSCache 加速，实测 <1ms/应用。启动时对缓存中全部应用分块（CHUNK=20）并行 spawn_blocking 提取，不区分常用与否。
+
+## 启动
+
+`launch_app` 经 `platform::process::open_command()` 打开路径：绝对路径 `/usr/bin/open` + **`env_clear()`**；`open` 退出码非 0 时把 stderr 一并作为 Err 返回，`onExecute` 捕获后弹原生 toast（主窗随后隐藏，toast 是独立 NSPanel 仍可见）。
+
+**环境隔离是硬性要求**：`open` 会把自身环境原样合并进被启动应用（LaunchServices 只额外补齐 HOME / PATH / SHELL / TMPDIR / SSH_AUTH_SOCK 等 launchd 会话变量，与 Finder / Spotlight 启动一致）。Voidnix 若由带 `ELECTRON_RUN_AS_NODE=1` 的 shell / agent 拉起，所有 **Electron 应用会退化成 Node 进程**：进程启动、无窗口、立即退出（ZCode / WorkBuddy「回车后没反应」的根因，同机 Spotlight / 启动台启动正常）。Rust 侧所有 `open` 派生（search / finder-ext 打开方式 / 权限设置 / 外链与网络搜索 `open_external`）统一走 `open_command()`，禁止裸 `Command::new("open")`（CI `check:open-commands` 强制）。
+
+不做进程存活轮询：正常应用由 LaunchServices 启动后即注册，秒退无法与「慢启动」可靠区分，误报比静默更烦；`open` 退出码已覆盖路径失效 / 损坏 / 被拦截等确定失败。

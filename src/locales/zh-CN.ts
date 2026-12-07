@@ -34,6 +34,7 @@ export const zhCNMessages: Msgs = {
   'common.disabled': { 'zh-CN': '已关闭' },
   'common.unknownError': { 'zh-CN': '未知错误' },
   'common.operationFailed': { 'zh-CN': '操作失败' },
+  'common.openLinkFailed': { 'zh-CN': '打开链接失败' },
   'common.networkError': { 'zh-CN': '网络错误，请稍后重试。' },
   'common.group.general': { 'zh-CN': '通用' },
 
@@ -44,7 +45,7 @@ export const zhCNMessages: Msgs = {
   'search.newVersionHint': { 'zh-CN': '发现新版本，点击查看' },
   'search.browseToolsHint': { 'zh-CN': '输入 / 浏览全部工具' },
   'search.backToExtensionRoot': { 'zh-CN': '返回一级界面' },
-  'search.openUrlFailed': { 'zh-CN': '打开链接失败' },
+  'search.launchFailed': { 'zh-CN': '打开 {name} 失败' },
 
   // ─── welcome（首启引导）─────────────────────
   'welcome.isoModifier': { 'zh-CN': '修饰键' },

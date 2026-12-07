@@ -119,7 +119,6 @@ pub fn check_full_disk_access() -> bool {
 /// 原语均经探针实测）。kind: "accessibility" | "screen_recording" | "full_disk_access"
 #[cfg(target_os = "macos")]
 pub fn open_privacy_settings(app: &tauri::AppHandle, kind: &str) {
-    use std::process::Command;
     let url = match kind {
         "accessibility" => {
             "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
@@ -131,7 +130,7 @@ pub fn open_privacy_settings(app: &tauri::AppHandle, kind: &str) {
             "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
         }
         _ => {
-            let _ = Command::new("open")
+            let _ = super::process::open_command()
                 .args(["-b", "com.apple.systempreferences"])
                 .status();
             return;
@@ -173,13 +172,12 @@ fn spawn_perm_session(app: &tauri::AppHandle, kind: &str, url: &str) {
     let kind = kind.to_string();
     let url = url.to_string();
     std::thread::spawn(move || {
-        use std::process::Command;
         let stale = || PERM_SESSION_GEN.load(std::sync::atomic::Ordering::SeqCst) != gen;
 
         // 1) 主窗先降层置顶（普通层）：后续设置窗口映射/抬升自然落其上
         demote_main_window(&app);
         // 2) 打开设置面板（LaunchServices 激活设置）
-        let _ = Command::new("open").arg(&url).status();
+        let _ = super::process::open_command().arg(&url).status();
 
         // 3) 设置应用就绪即激活（冷启动需 1-2s）
         for _ in 0..20 {
@@ -211,7 +209,7 @@ fn spawn_perm_session(app: &tauri::AppHandle, kind: &str, url: &str) {
             if stale() {
                 return;
             }
-            let _ = Command::new("open").arg(&url).status();
+            let _ = super::process::open_command().arg(&url).status();
         }
         // 6) 轮询授权状态；完全访问/录屏并行跟踪重启确认弹窗生命周期。这两项授权
         //    须重启才对运行中进程生效——check 恒 false，授权检测不会命中，以弹窗

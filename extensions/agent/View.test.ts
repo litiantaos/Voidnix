@@ -40,7 +40,6 @@ vi.hoisted(() => {
 })
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }))
-vi.mock('@tauri-apps/plugin-shell', () => ({ open: vi.fn() }))
 vi.mock('@/stores/app', () => ({
   useAppStore: () => mocks.appStore,
 }))

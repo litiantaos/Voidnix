@@ -3,6 +3,7 @@ pub mod binary_fetch;
 pub mod exit;
 pub mod llm;
 pub mod menubar;
+pub mod open;
 pub mod pasteboard;
 pub mod permission;
 pub mod registry;

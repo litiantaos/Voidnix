@@ -17,6 +17,7 @@ export const CMD = {
   setWindowAppearance: 'set_window_appearance',
   getCachedAppearance: 'get_cached_appearance',
   showToast: 'show_toast',
+  openExternal: 'open_external',
   setMenubarVisible: 'set_menubar_visible',
   setUpdateVersion: 'set_update_version',
   httpGet: 'http_get',

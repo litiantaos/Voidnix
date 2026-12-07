@@ -31,7 +31,6 @@
     "store:allow-load",
     "store:default",
     "updater:default",
-    "shell:allow-open",
     "process:allow-restart"
   ]
 }

@@ -5,6 +5,8 @@ import { CMD } from '@/commands'
 import { isTauri, type RawSearchResult } from '@/utils/tauri'
 import { frequencyBoost } from '@/utils/fuzzy'
 import { listen } from '@tauri-apps/api/event'
+import { showToast } from '@/composables/useToast'
+import { t } from '@/runtime/i18n'
 import { recencyScore, toResult } from './logic'
 
 const MIN_FILE_QUERY_LEN = 2
@@ -156,8 +158,15 @@ export default defineExtension({
   onExecute: async (result) => {
     if (!isTauri) return
     const path = result.data?.path
-    if (path) {
+    if (!path) return
+    try {
+      // launch_app 经 open_command()（清空环境）调用 LaunchServices；
+      // 失败（路径失效 / open 拒绝）返回 Err，这里就地提示。
+      // 主窗随后隐藏，但 toast 是独立原生 NSPanel，隐藏后仍可见。
       await invoke(CMD.launchApp, { path })
+    } catch (e) {
+      console.error('[search] launch failed:', e)
+      showToast(t('search.launchFailed', { name: result.title }), { kind: 'error', duration: 4000 })
     }
   },
 })

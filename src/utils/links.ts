@@ -1,5 +1,20 @@
-import { open } from '@tauri-apps/plugin-shell'
+import { invoke } from '@tauri-apps/api/core'
+import { CMD } from '@/commands'
+import { showToast } from '@/composables/useToast'
+import { t } from '@/runtime/i18n'
 import { isTauri } from '@/utils/tauri'
+
+/** 打开外部链接（经 open_external：清空启动器环境 + scheme 白名单）。
+ *  失败弹原生 toast 且不抛出——调用方多为点击处理器，静默拒绝等于「点了没反应」。 */
+export function openExternalLink(url: string): Promise<void> {
+  if (!isTauri) return Promise.resolve()
+  return invoke(CMD.openExternal, { url })
+    .catch((err) => {
+      console.warn('Failed to open URL:', err)
+      showToast(t('common.openLinkFailed'), { kind: 'error' })
+    })
+    .then(() => {})
+}
 
 /**
  * 全局链接路由：webview 内不导航——http(s) 链接统一经系统浏览器打开。
@@ -17,6 +32,6 @@ export function installGlobalLinkRouter(): void {
     if (!/^https?:\/\//i.test(href)) return
     if (!isTauri) return
     e.preventDefault()
-    open(href).catch((err) => console.warn('Failed to open URL:', err))
+    openExternalLink(href)
   })
 }

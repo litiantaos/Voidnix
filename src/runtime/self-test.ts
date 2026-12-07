@@ -338,6 +338,25 @@ async function testCommandAvailability(): Promise<TestResult[]> {
     )
   }
 
+  // open_external：白名单拒绝路径（零副作用——拒绝发生在 spawn 之前）。
+  // 断言的是本命令自己的错误文案：未注册时 invoke 报的是 command not found，可区分。
+  results.push(
+    await runTest('command', 'open_external 拒绝 file: scheme', async () => {
+      const err = await Promise.race([
+        invoke(CMD.openExternal, { url: 'file:///etc/hosts' }).then(
+          () => null,
+          (e: unknown) => e,
+        ),
+        timeout(5000),
+      ])
+      assert(err !== null, '应拒绝 file: scheme')
+      assert(
+        String(err).includes('Scheme not allowed'),
+        `期望 scheme 拒绝（命令可达），实际：${err}`,
+      )
+    }),
+  )
+
   // search_apps 带参数探测（可能超时——Spotlight 索引首次查询慢）
   results.push(
     await runTest('command', 'search_apps(safari) 返回结果', async () => {

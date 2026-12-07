@@ -411,7 +411,7 @@ fn handle_open_terminal(paths: &[String], target: &str) -> Result<(), String> {
         return Err("无可用目录（请打开访达窗口或选中项目）".into());
     };
 
-    Command::new("open")
+    crate::platform::process::open_command()
         .args(["-b", "com.apple.Terminal", dir.to_string_lossy().as_ref()])
         .status()
         .map_err(|e| format!("打开终端失败: {e}"))?;
@@ -459,7 +459,7 @@ fn handle_open_with(paths: &[String], target: &str, app_path: &str) -> Result<()
         return Err("无可用目录（请打开访达窗口或选中项目）".into());
     };
 
-    let mut cmd = Command::new("open");
+    let mut cmd = crate::platform::process::open_command();
     cmd.arg("-a").arg(&app);
     for t in &targets {
         cmd.arg(t);

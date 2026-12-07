@@ -25,8 +25,8 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { open } from '@tauri-apps/plugin-shell'
 import { t } from '@/runtime/i18n'
+import { openExternalLink } from '@/utils/links'
 import BaseSettingsList from '@/components/ui/BaseSettingsList.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -88,9 +88,7 @@ const items = computed<SettingItem[]>(() => {
         type: 'button',
         label: t('image.open'),
         action: () => {
-          open('https://platform.bria.ai/organization-management/api-keys').catch(() => {
-            /* 打开失败静默：配置可手动访问官网 */
-          })
+          openExternalLink('https://platform.bria.ai/organization-management/api-keys')
         },
         group,
       },

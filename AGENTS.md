@@ -26,13 +26,14 @@ bun run lint                 # Prettier + ESLint（含 UnoCSS class 排序）
 bun run lint:check           # 只读校验（CI 用，不写）
 bun run typecheck            # vue-tsc 严格类型检查
 bun run sync:extensions      # 同步扩展注册（扫描 → 生成 extensions.rs）
-bun run check:drift          # 漂移校验聚合（extensions + commands + agent-bounds + wm-bounds + extension-orders + extension-subviews）
+bun run check:drift          # 漂移校验聚合（extensions + commands + agent-bounds + wm-bounds + extension-orders + extension-subviews + open-commands）
 bun run check:extensions     # CI 校验（extensions.rs 同步）
 bun run check:commands       # CI 校验（Rust #[tauri::command] ↔ commands.ts 双向差集）
 bun run check:agent-bounds   # CI 校验（agent 资源上限 policy.rs ↔ config.ts BOUNDS 双向一致）
 bun run check:wm-bounds      # CI 校验（window-manager mod.rs ↔ config.ts BOUNDS 双向一致）
 bun run check:extension-orders # CI 校验（非 hidden 扩展 meta.order 唯一）
 bun run check:extension-subviews # CI 校验（每个 subview 的 title 非空、同扩展内唯一）
+bun run check:open-commands   # CI 校验（Rust 侧禁止裸 Command::new("open")，必须经 open_command）
 python3 scripts/smoke-test.py  # 全功能回归测试（含应用自测 + 系统冒烟）
 bun run smoke-test             # 同上（package.json 别名）
 ```
@@ -72,7 +73,7 @@ e2e（`bun run test:e2e`，需起 Vite dev server + 浏览器）不在本地门�
 2. Rust `cargo fmt --check`
 3. `bun run typecheck`（vue-tsc 严格）
 4. Rust `cargo clippy --lib -- -D warnings`
-5. 漂移校验：`check:extensions` / `check:commands` / `check:agent-bounds` / `check:wm-bounds` / `check:extension-orders` / `check:extension-subviews`
+5. 漂移校验：`check:extensions` / `check:commands` / `check:agent-bounds` / `check:wm-bounds` / `check:extension-orders` / `check:extension-subviews` / `check:open-commands`
 6. 单测：`bun run test`（Vitest）+ `cargo test --lib` + `cargo test`（zsh crate）
 7. E2E：`bun run test:e2e`（Playwright，含浏览器安装）
 
@@ -136,6 +137,8 @@ LaunchAgent 常驻方案，监控 release 构建主进程 + 扩展子进程的 R
 - 主进程 CPU 100% 反馈环——blur → hideWindow → resignKeyWindow → 派生 blur 失控循环，已加 `hide_window` 的 `is_window_visible()` 幂等守卫断环
 - WKWebView 内存累积——搜索 compositing layer tiles 随搜索累积（PURGE=N 不可回收），已加 `ContentView.clearCache` 在窗口隐藏时 toggle `content-visibility:hidden` 释放全子树 tile backing + WebContent 350M 阈值 navigate 重载兜底（见窗口节 hide 策略）
 - 僵尸子进程耗尽用户进程配额——`sleep_displays_now` 裸 `spawn()` 丢弃 Child（注释误信「僵尸由系统回收」；std Child 被 drop 不回收，父进程存活期间退出的子进程恒为僵尸），awake 熄屏巡检在「合盖 + 无外接 + disablesleep 持有」停留期每 5s 补熄漏一个，整夜累积 2175 个僵尸（实测 `ps` 抓取）占满 ulimit -u（macOS 按用户共享，本机 2666），全用户 fork 失败致 Chrome / Claude Code / Voidnix 同崩；已改 `.status()` 同步等退出回收 + 消费点 `spawn_blocking`（对齐电池巡检范式）。spawn 纪律：std 派生必须以 `.output()` / `.status()` / 显式 `wait()` 之一收尾，禁止裸 spawn 丢弃 Child；tokio 派生须显式 wait 或 `kill_on_drop` 兜底（runtime `enable_all` 下 drop 的 Child 由孤儿回收器兜底）；监控侧 `% zombie` 行每分钟采样主进程名下 Z 状态子进程数（仅非零记录），analyze max ≥5 告警，防同类缺陷静默累积
+
+- 应用启动静默失败（ZCode / WorkBuddy「按回车没反应」，仅 Spotlight / 启动台正常）——`open` 会把启动器自身环境原样透传给被启动应用；Voidnix 由带 `ELECTRON_RUN_AS_NODE=1` 的 shell / agent（本机为 DeepSeek Harness 的 shell）拉起时，所有 Electron 应用都退化成 Node 进程（进程启动、无窗口、0.1~1.8s 后退出码 0），且该继承取决于 Voidnix 的启动方式，表现为「偶尔、只某些应用」。已统一改 `platform::process::open_command()`（绝对路径 `/usr/bin/open` + `env_clear()`；LS 自行补齐 launchd 会话环境，与 Finder 一致），search / finder-ext 打开方式 / 权限设置全部接入；`launch_app` 把 `open` 非 0 退出码 + stderr 作为 Err 交前端 toast；前端外链 / 网络搜索统一走 `open_external` 命令（`runtime/open.rs`，同一 `open_path` 原语，scheme 白名单 `http` / `https` / `mailto`），并移除 `@tauri-apps/plugin-shell`（其 `open` 同样派生 `open`、不做环境隔离）。规则：Rust 侧派生 `open` 一律经此构造，禁止裸 `Command::new("open")`；`check:open-commands` 在 CI 强制执行。
 
 ## 发布管道与代码签名
 

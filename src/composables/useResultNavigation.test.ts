@@ -7,9 +7,6 @@ import { createPinia, setActivePinia } from 'pinia'
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn().mockResolvedValue(undefined),
 }))
-vi.mock('@tauri-apps/plugin-shell', () => ({
-  open: vi.fn().mockResolvedValue(undefined),
-}))
 vi.mock('@/utils/tauri', () => ({
   isTauri: false,
   hideWindow: vi.fn(),

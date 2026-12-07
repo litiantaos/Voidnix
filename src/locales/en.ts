@@ -33,6 +33,7 @@ export const enMessages: Msgs = {
   'common.disabled': { en: 'Off' },
   'common.unknownError': { en: 'Unknown error' },
   'common.operationFailed': { en: 'Operation failed' },
+  'common.openLinkFailed': { en: 'Failed to open link' },
   'common.networkError': { en: 'Network error, please try again later.' },
   'common.group.general': { en: 'General' },
 
@@ -43,7 +44,7 @@ export const enMessages: Msgs = {
   'search.newVersionHint': { en: 'New version available, click to view' },
   'search.browseToolsHint': { en: 'Type / to browse all tools' },
   'search.backToExtensionRoot': { en: 'Back to top level' },
-  'search.openUrlFailed': { en: 'Failed to open URL' },
+  'search.launchFailed': { en: 'Failed to open {name}' },
 
   // ─── welcome（首启引导）─────────────────────
   'welcome.isoModifier': { en: 'Modifier' },

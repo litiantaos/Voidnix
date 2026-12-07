@@ -54,7 +54,6 @@ vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn().mockResolvedValue(() => {}),
   emit: vi.fn(),
 }))
-vi.mock('@tauri-apps/plugin-shell', () => ({ open: vi.fn() }))
 vi.mock('@tauri-apps/plugin-store', () => ({
   load: vi.fn().mockRejectedValue(new Error('no store')),
 }))

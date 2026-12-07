@@ -225,27 +225,35 @@ pub async fn reveal_in_finder(path: String) -> Result<(), String> {
     Ok(())
 }
 
+/// 打开应用 / 文件 / 文件夹（LaunchServices）。
+///
+/// 必须经 `platform::process::open_command()`（清空环境）：`open` 会把启动器自身
+/// 环境透传给被启动应用——Electron 应用拿到 `ELECTRON_RUN_AS_NODE=1` 会退化成
+/// Node 进程，启动后无窗口立即退出（ZCode / WorkBuddy「回车没反应」的根因）。
+///
+/// 失败返回 Err（`open` 的退出码 + stderr 是唯一可靠信号），由 `onExecute` 弹 toast；
+/// 不做进程存活轮询——正常应用由 LS 启动后即注册，秒退无法与「慢启动」可靠区分，
+/// 误报比静默更烦。
 #[tauri::command]
 pub async fn launch_app(path: String) -> Result<(), String> {
     let p = Path::new(&path);
     if !p.is_absolute() {
-        return Err(format!("Path is not absolute: {}", path));
+        return Err(format!("Path is not absolute: {path}"));
     }
     if !p.exists() {
-        return Err(format!("Path does not exist: {}", path));
+        return Err(format!("Path does not exist: {path}"));
     }
 
-    tokio::process::Command::new("open")
-        .arg(&path)
-        .status()
+    let target = path.clone();
+    tokio::task::spawn_blocking(move || crate::platform::process::open_path(&target))
         .await
-        .map_err(|e| format!("Failed to launch: {e}"))?;
+        .map_err(|e| format!("open task failed: {e}"))??;
 
     // 本地使用记录：打开成功即生效（搜索排序下轮查询读取），并落盘跨重启保留。
     usage::record(&path);
     // 通知前端：使用记录已变，下次获焦重跑时重新落规范序（App 元数据缓存同步失效）。
     // 先于落盘发出：前端只需内存中的新频次，不必等 IO。
-    usage::emit_updated(path.ends_with(".app"));
+    usage::emit_updated(path.trim_end_matches('/').ends_with(".app"));
     match tokio::task::spawn_blocking(usage::persist).await {
         Ok(Err(e)) => log::warn!("search usage: persist failed: {e}"),
         Err(e) => log::warn!("search usage: persist task failed: {e}"),

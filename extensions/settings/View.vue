@@ -11,13 +11,13 @@ import { ref, computed } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { CMD } from '@/commands'
 import { getVersion } from '@tauri-apps/api/app'
-import { open } from '@tauri-apps/plugin-shell'
 import { useSettingsStore } from '@/stores/settings'
 import { useAppStore } from '@/stores/app'
 import { useUpdateStore } from '@/stores/update'
 import { useSystemStore } from '@/stores/system'
 import type { Appearance, Language } from '@/stores/settings'
 import { isTauri } from '@/utils/tauri'
+import { openExternalLink } from '@/utils/links'
 import { scoreFields } from '@/utils/fuzzy'
 import { t } from '@/runtime/i18n'
 import BaseSettingsList from '@/components/ui/BaseSettingsList.vue'
@@ -79,15 +79,11 @@ const handleQuitApp = async () => {
 }
 
 const handleOpenWebsite = async () => {
-  if (isTauri) {
-    await open('https://voidnix.app')
-  }
+  await openExternalLink('https://voidnix.app')
 }
 
 const handleOpenGitHub = async () => {
-  if (isTauri) {
-    await open('https://github.com/litiantaos/Voidnix')
-  }
+  await openExternalLink('https://github.com/litiantaos/Voidnix')
 }
 
 /// 清除 Voidnix shell 注入（.zshrc/.zprofile 注入块 + ai.env 凭证投影）。卸载导向的清理入口。
