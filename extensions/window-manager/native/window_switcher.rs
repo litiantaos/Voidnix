@@ -51,7 +51,7 @@ mod imp {
     use crate::runtime::lock_or_recover;
 
     pub const LABEL: &str = "window-switcher";
-    /// 缩略图输出像素上限（`platform::image::scaled_jpeg` 等比缩进此尺寸）。
+    /// 缩略图输出像素上限（`platform::image::scaled_jpeg_cover_top` 顶部裁剪后缩进此尺寸）。
     /// 前端 5 列瓦片在 1600px 面板内约 302 CSS px 宽，2x 屏需要 ~605 物理像素；
     /// 640×400 覆盖并留余量，避免 440×275 被上采样导致文字发糊。
     const THUMB_MAX_W: usize = 640;
