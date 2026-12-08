@@ -51,10 +51,11 @@ mod imp {
     use crate::runtime::lock_or_recover;
 
     pub const LABEL: &str = "window-switcher";
-    /// 缩略图输出像素上限（`platform::image::scaled_jpeg` 等比缩进此尺寸；前端瓦片约
-    /// 176×110 CSS px，2x 足够）
-    const THUMB_MAX_W: usize = 440;
-    const THUMB_MAX_H: usize = 275;
+    /// 缩略图输出像素上限（`platform::image::scaled_jpeg` 等比缩进此尺寸）。
+    /// 前端 5 列瓦片在 1600px 面板内约 302 CSS px 宽，2x 屏需要 ~605 物理像素；
+    /// 640×400 覆盖并留余量，避免 440×275 被上采样导致文字发糊。
+    const THUMB_MAX_W: usize = 640;
+    const THUMB_MAX_H: usize = 400;
     /// 覆盖窗口淡入淡出时长
     const ANIM_SECS: f64 = 0.18;
     /// 面板打开期间的实时刷新间隔；每轮最多重采 `THUMB_REFRESH_BATCH` 张在屏窗口轮转，
@@ -514,16 +515,17 @@ mod imp {
     // ── 缩略图采集 ──────────────────────────────────────────────────────────
 
     /// 采集单窗口全尺寸帧 → 缩放编码 → data URL。不可用帧返回 None（见
-    /// `image::scaled_jpeg`：窗口已关闭 / 全透明 / 纯白；台前调度收起的窗口只剩
+    /// `image::scaled_jpeg_cover_top`：窗口已关闭 / 全透明 / 纯白；台前调度收起的窗口只剩
     /// 「全尺寸画布上一小块快照」）——这类帧不入缓存，以保留在屏时的好帧。
     /// 非主线程调用（同步 WindowServer IPC）。
     fn capture_thumbnail(wid: u32) -> Option<String> {
         let image = crate::platform::skylight::capture_window(wid)?;
-        let bytes = crate::platform::image::scaled_jpeg(
+        let bytes = crate::platform::image::scaled_jpeg_cover_top(
             image.as_CFTypeRef() as *mut c_void,
             THUMB_MAX_W,
             THUMB_MAX_H,
-            0.8,
+            // 0.9 保文字边缘：2x 瓦片下 0.8 的 JPEG 压缩损失叠加缩放会明显发虚
+            0.9,
         )?;
         Some(format!(
             "data:image/jpeg;base64,{}",

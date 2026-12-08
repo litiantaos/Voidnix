@@ -121,12 +121,43 @@ const MIN_OPAQUE_FRACTION: f32 = 0.5;
 const MIN_INK_FRACTION: f32 = 0.005;
 const WHITE_CHANNEL_MIN: u8 = 235;
 
-/// CGImage 等比缩进 `max_w×max_h`（不放大）后编码 JPEG。缩略图消费方拿到的是窗口表面
-/// 的全尺寸帧，两类无效帧返回 None（调用方回退缓存）：窗口被系统缩放显示（台前调度条带
-/// 快照）时全尺寸画布上只有一小块不透明内容（不透明占比 < `MIN_OPAQUE_FRACTION`）；
-/// 窗口已无可采表面时交出纯白 / 全透明画布（非白占比 < `MIN_INK_FRACTION`）。
-/// 透明像素以白底合成（JPEG 无 alpha）。`image` 为 Create 规则引用，调用方自管释放。
-pub fn scaled_jpeg(
+/// cover-top 裁剪布局：把 `w×h` 源图按 `max_w:max_h` 目标宽高比从**顶部居中**裁剪，
+/// 再等比缩进目标框（不放大）。返回 `(源裁剪左缘 cx, 缩放系数, 输出宽, 输出高)`。
+///
+/// 与前端瓦片 `object-fit: cover; object-position: top center` 完全一致：窗口顶部
+/// （标题栏 / 工具栏）信息优先，高窗裁底、宽窗裁两侧；先裁后缩，竖窗 / 超宽窗也
+/// 不会因为先整体 contain 再被 CSS 放大而发糊。
+fn cover_top_layout(
+    w: usize,
+    h: usize,
+    max_w: usize,
+    max_h: usize,
+) -> Option<(f64, f64, usize, usize)> {
+    if w == 0 || h == 0 || max_w == 0 || max_h == 0 {
+        return None;
+    }
+    let target_aspect = max_w as f64 / max_h as f64;
+    let src_aspect = w as f64 / h as f64;
+    // 源裁剪区宽高（源像素）：宽图裁两侧、窄图从顶部裁掉底部
+    let (cw, ch) = if src_aspect > target_aspect {
+        ((h as f64 * target_aspect).round().max(1.0), h as f64)
+    } else {
+        (w as f64, (w as f64 / target_aspect).round().max(1.0))
+    };
+    let cx = ((w as f64 - cw) / 2.0).round().max(0.0);
+    let scale = (max_w as f64 / cw).min(max_h as f64 / ch).min(1.0);
+    let out_w = ((cw * scale).round() as usize).max(1);
+    let out_h = ((ch * scale).round() as usize).max(1);
+    Some((cx, scale, out_w, out_h))
+}
+
+/// CGImage 按 `max_w×max_h` 宽高比从顶部居中裁剪、缩进（不放大）后编码 JPEG。
+/// 缩略图消费方拿到的是窗口表面的全尺寸帧，两类无效帧返回 None（调用方回退缓存）：
+/// 窗口被系统缩放显示（台前调度条带快照）时画布上只有一小块不透明内容（不透明占比
+/// < `MIN_OPAQUE_FRACTION`）；窗口已无可采表面时交出纯白 / 全透明画布（非白占比
+/// < `MIN_INK_FRACTION`）。透明像素以白底合成（JPEG 无 alpha）。
+/// `image` 为 Create 规则引用，调用方自管释放。
+pub fn scaled_jpeg_cover_top(
     image: *mut c_void,
     max_w: usize,
     max_h: usize,
@@ -136,21 +167,23 @@ pub fn scaled_jpeg(
         return None;
     }
     let (w, h) = unsafe { (CGImageGetWidth(image), CGImageGetHeight(image)) };
-    if w == 0 || h == 0 {
-        return None;
-    }
-    let scale = (max_w as f64 / w as f64)
-        .min(max_h as f64 / h as f64)
-        .min(1.0);
-    let (tw, th) = (
-        ((w as f64 * scale).round() as usize).max(1),
-        ((h as f64 * scale).round() as usize).max(1),
-    );
-    let rect = objc2_foundation::NSRect {
+    let (crop_x, scale, out_w, out_h) = cover_top_layout(w, h, max_w, max_h)?;
+    // 整幅源图按 scale 绘制，左上角对齐到裁剪区左上角；context 自然裁掉多余部分
+    let draw_rect = objc2_foundation::NSRect {
+        origin: objc2_foundation::NSPoint {
+            x: -(crop_x * scale),
+            y: out_h as f64 - h as f64 * scale,
+        },
+        size: objc2_foundation::NSSize {
+            width: w as f64 * scale,
+            height: h as f64 * scale,
+        },
+    };
+    let bounds = objc2_foundation::NSRect {
         origin: objc2_foundation::NSPoint { x: 0.0, y: 0.0 },
         size: objc2_foundation::NSSize {
-            width: tw as f64,
-            height: th as f64,
+            width: out_w as f64,
+            height: out_h as f64,
         },
     };
     // SAFETY: CoreGraphics C API；space 由 Create 规则获得并立即释放；ctx 为 Create 规则
@@ -161,10 +194,10 @@ pub fn scaled_jpeg(
     let ctx = unsafe {
         CGBitmapContextCreate(
             std::ptr::null_mut(),
-            tw,
-            th,
+            out_w,
+            out_h,
             8,
-            tw * 4,
+            out_w * 4,
             space,
             ALPHA_PREMULTIPLIED_LAST | BYTE_ORDER_32_LITTLE,
         )
@@ -175,16 +208,16 @@ pub fn scaled_jpeg(
     }
     unsafe {
         CGContextSetInterpolationQuality(ctx, INTERPOLATION_HIGH);
-        CGContextDrawImage(ctx, rect, image);
+        CGContextDrawImage(ctx, draw_rect, image);
     }
-    // 读回缩放后位图（tw×th，BGRA）统计不透明 / 非白像素，遍历成本可忽略
-    // SAFETY: ctx 为合法位图上下文，GetData 返回其内部缓冲（tw*th*4 字节，bytes_per_row 紧凑）
+    // 读回缩放后位图（out_w×out_h，BGRA）统计不透明 / 非白像素，遍历成本可忽略
+    // SAFETY: ctx 为合法位图上下文，GetData 返回其内部缓冲（out_w*out_h*4 字节，紧凑）
     let (opaque, ink) = unsafe {
         let data = CGBitmapContextGetData(ctx);
         if data.is_null() {
             (0, 0)
         } else {
-            std::slice::from_raw_parts(data, tw * th * 4)
+            std::slice::from_raw_parts(data, out_w * out_h * 4)
                 .as_chunks::<4>()
                 .0
                 .iter()
@@ -200,7 +233,7 @@ pub fn scaled_jpeg(
                 })
         }
     };
-    let total = (tw * th) as f32;
+    let total = (out_w * out_h) as f32;
     if (opaque as f32 / total) < MIN_OPAQUE_FRACTION || (ink as f32 / total) < MIN_INK_FRACTION {
         // SAFETY: ctx 为 Create 规则
         unsafe { CGContextRelease(ctx) };
@@ -211,8 +244,8 @@ pub fn scaled_jpeg(
     // SAFETY: 同上
     let scaled = unsafe {
         CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
-        CGContextFillRect(ctx, rect);
-        CGContextDrawImage(ctx, rect, image);
+        CGContextFillRect(ctx, bounds);
+        CGContextDrawImage(ctx, draw_rect, image);
         CGBitmapContextCreateImage(ctx)
     };
     unsafe { CGContextRelease(ctx) };
@@ -231,7 +264,29 @@ mod tests {
 
     #[test]
     fn null_image_is_rejected_without_touching_coregraphics() {
-        assert!(scaled_jpeg(std::ptr::null_mut(), 440, 275, 0.8).is_none());
-        assert!(encode_cg_image(std::ptr::null_mut(), "public.jpeg", 0.8).is_none());
+        assert!(scaled_jpeg_cover_top(std::ptr::null_mut(), 640, 400, 0.9).is_none());
+        assert!(encode_cg_image(std::ptr::null_mut(), "public.jpeg", 0.9).is_none());
+    }
+
+    #[test]
+    fn cover_top_crop_matches_tile_aspect() {
+        // 4:3 源：宽度不变，顶部裁剪到 16:10
+        let (cx, scale, out_w, out_h) = cover_top_layout(1600, 1200, 640, 400).unwrap();
+        assert_eq!((cx, out_w, out_h), (0.0, 640, 400));
+        assert!((out_w as f64 / scale - 1600.0).abs() < 0.01);
+        assert!((out_h as f64 / scale - 1000.0).abs() < 0.01);
+        // 超宽源：高度不变，左右居中裁剪到 16:10
+        let (cx, scale, out_w, out_h) = cover_top_layout(2400, 1000, 640, 400).unwrap();
+        assert_eq!((cx, out_w, out_h), (400.0, 640, 400));
+        assert!((out_w as f64 / scale - 1600.0).abs() < 0.01);
+        assert!((out_h as f64 / scale - 1000.0).abs() < 0.01);
+        // 竖窗：宽度不变，从顶部裁掉底部，仍输出 640×400
+        let (cx, scale, out_w, out_h) = cover_top_layout(800, 1600, 640, 400).unwrap();
+        assert_eq!((cx, out_w, out_h), (0.0, 640, 400));
+        assert!((out_w as f64 / scale - 800.0).abs() < 0.01);
+        assert!((out_h as f64 / scale - 500.0).abs() < 0.01);
+        // 小图不放大
+        let (cx, scale, out_w, out_h) = cover_top_layout(400, 250, 640, 400).unwrap();
+        assert_eq!((cx, scale, out_w, out_h), (0.0, 1.0, 400, 250));
     }
 }

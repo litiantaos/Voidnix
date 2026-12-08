@@ -116,7 +116,7 @@
 ### 缩略图
 
 - 采集走私有 `CGSHWCaptureWindowList(.fullSize | .bestResolution | .ignoreGlobalClipShape)`（`platform::skylight::capture_window`，AltTab 同款）：直接取**窗口自身表面**而非合成后的屏幕帧——被台前调度堆叠在前台窗口之下的窗口也是原始分辨率。同步 IPC，实测 20–80ms/窗，show 后台线程内**顺序采集**（串行天然限流，不冲击 WindowServer）。不用 SCK：`captureImageWithFilter` 对被系统缩放显示的窗口交出的是缩放后的条带帧（斜、糊），且异步桥带来所有权 / 并发 / 悬垂缓冲三类坑；不用 `CGWindowListCreateImage`：14 起废弃且拿不到其它 Space 窗口内容
-- 全尺寸帧经 `platform::image::scaled_jpeg` 等比缩进 `THUMB_MAX_W×THUMB_MAX_H`（440×275 px）后编码 JPEG data URL（透明角落合成白底）
+- 全尺寸帧经 `platform::image::scaled_jpeg_cover_top` 按瓦片 16:10 宽高比**从顶部居中裁剪**后缩进 `THUMB_MAX_W×THUMB_MAX_H`（640×400 px，覆盖 2x 屏 302 CSS px 瓦片约 605 物理像素）编码 JPEG data URL（q0.9，透明角落合成白底）——先裁后缩与瓦片 `object-fit: cover; object-position: top center` 完全一致，竖窗 / 超宽窗不会因 contain 后被 CSS 放大而发糊
 - **可用性判定**（不可用帧不入缓存，保留在屏时的好帧）：被台前调度收起（ordered-out）的窗口没有全尺寸表面，采集只得到「全尺寸画布上一小块快照」（不透明像素占比 < 50%）或全透明 / 近全白（非白像素占比 < 0.5%）——均视为不可用
 - **wid → data URL 缓存**两条写入路径：show 时全量采集；前台 app 激活时后台补缓存。后台目标集 = **前台 app 的在屏窗口 + 本轮新上屏窗口 + 尚无缓存的窗口**，其余已有可用帧的在屏窗口不重复采；单飞（一次只跑一个采集任务），快速切 app 不堆叠 WindowServer IPC。观察者在首次唤出切换面板时注册，常驻（同一观察者兼做使用序盖章，见定序节）。激活通知在转场开始时触发，转场中的窗口交出缩放残帧：首采延迟 0.8s，失败的窗口隔 0.5s 只重试自身（成功的不重采），至多 3 轮；非前台窗口失败时保留旧帧。收起的窗口系统只留一份**带透视的缩小条带快照**（即 SCK 会交出的斜糊帧），不能作兜底——无缓存的收起窗口回退 app 图标，上过一次舞台即有清晰帧。每次 show 按 live wid 集合 `retain`，关闭的窗口不累积
 - 无录屏权限：不采集，`thumbnails=false` 让前端显示提示，瓦片回退 app 图标
