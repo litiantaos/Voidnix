@@ -585,21 +585,27 @@ def test_extension_views(rc: ResultCollector):
 
 
 def test_snap_panel(rc: ResultCollector):
-    """窗口管理 overlay 全链路：UI 点击启用 → 预建 → 触发 → 模态收起 → 布局点击 → UI 点击禁用。
+    """窗口管理两个独立面板全链路：UI 启用 → 预建 → 布局面板 → 布局点击 → 切换面板 → UI 禁用。
 
-    启用/禁用均通过鼠标点击 toggle 按钮模拟真实用户操作，走 config.ts watch →
-    invoke(setWindowManagerEnabled) 前端路径——而非预写 config 绕过。
-    overlay 为单窗口（布局条 + 切换器同窗）：启用（启动配置或运行时开关）即预建；
-    收起语义是模态（Esc / 点空白 / 选目标），鼠标离开触发区不再自动隐藏。
+    启用/禁用均通过 UI 操作（Enter 切 toggle），走 config.ts watch →
+    invoke(set_window_manager_panels) 前端路径——而非预写 config 绕过。
+    overlay 仍是单窗口（两个面板共用），但显隐独立、互斥呈现：
+    - 布局面板：鼠标移到屏幕顶部显示，移出面板自动收起（停在顶部不进入也按路过收起）；
+    - 切换面板：快捷键唤出（屏幕居中），Esc 收起。
     """
     w, h = screen_size()
+    # 先把指针移离顶部触发区，避免启用瞬间的残余 mouseMoved 意外唤出布局面板
+    move_mouse_to_snap_trigger(w / 2, h * 0.6)
+    time.sleep(0.2)
 
-    # ── 启用：UI 点击 toggle ON ──
+    # ── 启用两个面板：第 1 项布局开关、第 2 项自定义尺寸、第 3 项切换开关 ──
     show_window(DEV_MODE)
     _enter_ext('window', SETTLE_DEFAULT)
     time.sleep(0.3)
-    click_wm_toggle()
-    time.sleep(1.0)
+    click_wm_toggle()  # layout ON
+    press_down(2)
+    press_enter()  # switcher ON
+    time.sleep(1.2)
     _exit_ext()
     hide_window(DEV_MODE)
     time.sleep(TOGGLE_GAP)
@@ -618,29 +624,30 @@ def test_snap_panel(rc: ResultCollector):
     else:
         rc.add_fail('wm-overlay', 'UI 点击启用后 overlay 窗口已预建', '窗口未创建')
 
-    # ── 触发区显示 ──
+    # ── 布局面板：顶部触发显示（helper 会把鼠标落进布局条，避免宽限超时）──
     triggered = trigger_snap_panel(w, attempts=5, interval=0.5)
     if triggered:
-        rc.add_pass('wm-overlay', '触发区显示正常')
+        rc.add_pass('wm-overlay', '布局面板顶部触发显示正常')
     else:
-        rc.add_fail('wm-overlay', '触发区显示正常', 'drag monitor 未触发')
+        rc.add_fail('wm-overlay', '布局面板顶部触发显示正常', 'drag monitor 未触发')
 
-    # ── 模态语义：移出触发区不收起，点空白收起 ──
-    move_mouse_to_snap_trigger(w / 2, h / 2)
-    time.sleep(0.8)
-    if is_snap_panel_visible():
-        rc.add_pass('wm-overlay', '移出触发区后保持显示（模态）')
-    else:
-        rc.add_fail('wm-overlay', '移出触发区后保持显示（模态）', 'overlay 意外消失')
-
-    # 点空白取消：取 (0.02w, 0.96h) ——切换器面板顶边锚定（布局条下方、92vw 宽），
-    # 左缘在 x≈329 之后，该点落在 overlay 根部即取消
-    click_at(w * 0.02, h * 0.96)
-    time.sleep(0.8)
+    # ── 移出面板自动收起 ──
+    move_mouse_to_snap_trigger(w / 2, h * 0.75)
+    time.sleep(0.7)
     if not is_snap_panel_visible():
-        rc.add_pass('wm-overlay', '点空白后收起')
+        rc.add_pass('wm-overlay', '鼠标移出布局面板后自动收起')
     else:
-        rc.add_fail('wm-overlay', '点空白后收起', 'overlay 仍可见')
+        rc.add_fail('wm-overlay', '鼠标移出布局面板后自动收起', '面板仍可见')
+
+    # ── 触发后停在顶部不进入面板：宽限期结束按「路过」自动收起 ──
+    move_mouse_to_snap_trigger(w / 2, h * 0.75)
+    time.sleep(0.3)
+    move_mouse_to_snap_trigger(w / 2, 2)
+    time.sleep(1.1)
+    if not is_snap_panel_visible():
+        rc.add_pass('wm-overlay', '悬停顶部未进入面板时自动收起')
+    else:
+        rc.add_fail('wm-overlay', '悬停顶部未进入面板时自动收起', '面板仍可见')
 
     # 布局点击验证：左半屏 + 右半屏交替，两个不同方向各自验证位移
     # Finder 窗口记忆位置，用不同布局交替可避免「默认就在目标区域」的假阳性
@@ -683,28 +690,70 @@ def test_snap_panel(rc: ResultCollector):
     else:
         rc.add_skip('wm-overlay', '布局点击右半屏', '触发面板失败')
 
+    # ── 切换面板：快捷键唤出，Esc 收起 ──
+    ensure_finder_window()
+    move_mouse_to_snap_trigger(w / 2, h * 0.6)
+    time.sleep(0.3)
+    trigger_ext_shortcut('w', DEV_MODE)
+    time.sleep(1.2)
+    if is_snap_panel_visible():
+        rc.add_pass('wm-overlay', '快捷键唤出切换面板')
+    else:
+        rc.add_fail('wm-overlay', '快捷键唤出切换面板', 'overlay 未显示')
+
+    # 切换面板打开时顶部悬停不叠加布局面板（互斥呈现，overlay 不应切换/消失）
+    move_mouse_to_snap_trigger(w / 2, 2)
+    time.sleep(0.5)
+    if is_snap_panel_visible():
+        rc.add_pass('wm-overlay', '切换面板打开时顶部悬停不叠加布局面板')
+    else:
+        rc.add_fail('wm-overlay', '切换面板打开时顶部悬停不叠加布局面板', 'overlay 意外消失')
+
+    press_esc()
+    time.sleep(0.8)
+    if not is_snap_panel_visible():
+        rc.add_pass('wm-overlay', 'Esc 收起切换面板')
+    else:
+        rc.add_fail('wm-overlay', 'Esc 收起切换面板', 'overlay 仍可见')
+
     close_finder_windows()
     time.sleep(0.3)
 
-    # ── 禁用：UI 点击 toggle OFF ──
+    # 指针移离顶部，避免设置操作期间触发仍在运行的布局面板
+    move_mouse_to_snap_trigger(w / 2, h * 0.6)
+    time.sleep(0.2)
+
+    # ── 禁用两个面板：UI 操作 ──
     # 禁用时 overlay 窗口保持存活（WKWebView teardown 抛 C++ foreign exception
-    # 无法安全销毁），仅停 drag monitor。验证 drag monitor 停止即可。
+    # 无法安全销毁），仅停监听 / 注销键位。验证两个面板都不能再唤出即可。
     show_window(DEV_MODE)
     _enter_ext('window', SETTLE_DEFAULT)
     time.sleep(0.3)
-    click_wm_toggle()
+    click_wm_toggle()  # layout OFF
+    press_down(2)
+    press_enter()  # switcher OFF
     time.sleep(1.0)
     _exit_ext()
     hide_window(DEV_MODE)
     time.sleep(TOGGLE_GAP)
 
-    # drag monitor 停止验证：移回顶部触发区（顶缘 6px），overlay 不应再被唤出
+    # 顶部触发区停止：移回顶部触发区（顶缘 6px），overlay 不应再被唤出
     move_mouse_to_snap_trigger(w / 2, 2)
     time.sleep(1.0)
     if not is_snap_panel_visible():
-        rc.add_pass('wm-overlay', 'UI 点击禁用后 drag monitor 已停止')
+        rc.add_pass('wm-overlay', 'UI 点击禁用后顶部触发区已停止')
     else:
-        rc.add_fail('wm-overlay', 'UI 点击禁用后 drag monitor 已停止', '面板仍可触发')
+        rc.add_fail('wm-overlay', 'UI 点击禁用后顶部触发区已停止', '布局面板仍可触发')
+
+    # 快捷键注销：Opt+W 不应再唤出切换面板
+    move_mouse_to_snap_trigger(w / 2, h * 0.6)
+    time.sleep(0.2)
+    trigger_ext_shortcut('w', DEV_MODE)
+    time.sleep(1.0)
+    if not is_snap_panel_visible():
+        rc.add_pass('wm-overlay', 'UI 点击禁用后切换面板快捷键已注销')
+    else:
+        rc.add_fail('wm-overlay', 'UI 点击禁用后切换面板快捷键已注销', '切换面板仍可唤出')
 
     # 恢复 WM 配置为 disabled（无论禁用步骤是否成功，确保不残留）
     for bid in ['com.litiantao.voidnix', 'com.litiantao.voidnix.dev']:
@@ -712,16 +761,19 @@ def test_snap_panel(rc: ResultCollector):
         if cfg.exists():
             try:
                 d = json.loads(cfg.read_text())
-                d['enabled'] = False
+                d['layoutEnabled'] = False
+                d['switcherEnabled'] = False
                 cfg.write_text(json.dumps(d))
             except Exception:
                 pass
 
 
-def ensure_wm_disabled():
-    """启动前确保 WM 配置 enabled=false。
 
-    窗口管理 overlay 的启用/禁用由 test_snap_panel 通过 UI 点击 toggle 完成（模拟真实用户
+
+def ensure_wm_disabled():
+    """启动前确保两个窗口管理面板配置都为 false。
+
+    窗口管理面板的启用/禁用由 test_snap_panel 通过 UI 操作 toggle 完成（模拟真实用户
     操作），不再预写 config 绕过前端 watch → invoke 路径——该绕过正是此前三个 bug 逃逸的原因。
     """
     for bid in ['com.litiantao.voidnix', 'com.litiantao.voidnix.dev']:
@@ -729,16 +781,17 @@ def ensure_wm_disabled():
         if p.exists():
             try:
                 d = json.loads(p.read_text())
-                d['enabled'] = False
+                d['layoutEnabled'] = False
+                d['switcherEnabled'] = False
                 p.write_text(json.dumps(d))
             except Exception:
                 pass
 
 
 def click_wm_toggle():
-    """在窗口管理扩展视图中按 Enter 切换启用开关。
+    """在窗口管理扩展视图中按 Enter 切换第一个开关（布局面板）。
 
-    进入扩展后 BaseList 默认选中 index 0（wm-enabled），Enter 经 BaseSettingsList
+    进入扩展后 BaseList 默认选中 index 0（wm-layout-enabled），Enter 经 BaseSettingsList
     onExecute → item.update(!value) 切换 toggle。不依赖鼠标坐标（CGEvent 在大量
     鼠标操作后可能不稳定），纯键盘交互更可靠。
     """

@@ -1,6 +1,10 @@
-// Window switcher：Option+W 唤出覆盖面板，按最近使用（MRU）平铺展示所有窗口（含其它
-// Space / 已最小化）的缩略图，点击或回车切到目标窗口。AltTab / Windows Alt+Tab 语义：
-// 首项当前窗口、次项上一窗口，不按 app 分组，不占屏、不限数量。
+// Window switcher：Option+W 唤出屏幕居中的覆盖面板，按最近使用（MRU）平铺展示所有窗口
+// （含其它 Space / 已最小化）的缩略图，点击或回车切到目标窗口。AltTab / Windows Alt+Tab
+// 语义：首项当前窗口、次项上一窗口，不按 app 分组，不占屏、不限数量。
+//
+// 本模块同时是单窗口 overlay 宿主：布局面板（顶部悬停）与切换面板共用同一个
+// `window-switcher` NSWindow/WebView，但显隐独立——布局面板只经顶部悬停唤出、
+// 移出即收起；切换面板只经快捷键唤出、屏幕居中呈现。两个面板互斥呈现。
 //
 // Rust 负责：
 //   - 窗口枚举：CGWindowList 取 wid / 尺寸 / 在屏态（在屏窗口按 OnScreenOnly 真 z 序，
@@ -13,7 +17,7 @@
 //   - 覆盖窗口：光标屏全屏 NonactivatingPanel，alpha 淡入淡出，不 orderOut（二次 show 可靠）
 //   - 聚焦：platform::focus::focus_window（SkyLight 前置 + AX raise）
 //
-// 面板 UI 由 Vue 渲染（windows/SwitcherPanel.vue），数据经 window.eval 注入：
+// 面板 UI 由 Vue 渲染（windows/SnapPanel.vue / windows/SwitcherPanel.vue），数据经 window.eval 注入：
 //   __switcher_show（全量快照）/ __switcher_thumb（单张缩略图）/ __switcher_next（同键再按 = 下一项）
 
 #[cfg(target_os = "macos")]
@@ -71,13 +75,13 @@ mod imp {
     const PAGE_READY_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
     static APP: Mutex<Option<AppHandle>> = Mutex::new(None);
+    /// 切换面板当前可见（布局面板的可见性在 window_snap 的 STATE）
     static VISIBLE: AtomicBool = AtomicBool::new(false);
-    /// 本次面板由「悬浮顶部 snap 面板」联动唤出：hide 时通知 snap 面板进入宽限，
-    /// 且 switch_to 要把布局目标更新为选中的窗口
-    static SNAP_LINKED: AtomicBool = AtomicBool::new(false);
-    /// show 在途（ensure_window + 等页面 + 枚举 + 主线程呈现）：防冷启动连按起多个
+    /// 切换面板 show 在途（ensure_window + 等页面 + 枚举 + 主线程呈现）：防冷启动连按起多个
     /// show 流程；期间的按键记入 [`PENDING_NEXT`]，呈现后前进一项
     static SHOWING: AtomicBool = AtomicBool::new(false);
+    /// 布局面板 show 在途（同样会 ensure_window，不能与切换面板 flow 并发建窗）
+    static LAYOUT_SHOWING: AtomicBool = AtomicBool::new(false);
     static PENDING_NEXT: AtomicBool = AtomicBool::new(false);
     /// 面板 show 时刻（resignKey 宽限判定）
     static SHOWN_AT: LazyLock<Mutex<Option<std::time::Instant>>> =
@@ -863,40 +867,225 @@ mod imp {
 
     // ── show / hide ─────────────────────────────────────────────────────────
 
+    /// 主线程：呈现前统一避让主窗、记录原前台 PID。返回主窗是否原本可见。
+    ///
+    /// 布局面板与切换面板共用这一条前置链：主窗可见时先隐藏（其 restore 把焦点还给
+    /// 原 app），并把「当前窗口不在列表内」传给切换器的初始选中判定。
+    fn prepare_show(app: &AppHandle) -> bool {
+        let main_was_visible = crate::runtime::shortcut::is_window_visible();
+        let prev = if main_was_visible {
+            // 先读主窗记录的原前台：hide_main 的 restore_captured 会消费它
+            let prev = crate::platform::focus::captured_pid();
+            crate::runtime::window::hide_main(app);
+            // 对齐 hide_window 命令路径：所有 Rust 端直调 hide_main 的路径一律补
+            // WebContent 内存水位检查（超 350M 触发 navigate 重载）；面板是高频
+            // 唤起入口，恰是最不应漏检的路径
+            crate::runtime::window::maybe_reload_webview(app);
+            prev
+        } else {
+            // 布局命令据此定位要操作的窗口
+            crate::platform::focus::capture_frontmost();
+            crate::platform::focus::captured_pid()
+        };
+        // 激活是异步的：hide_main 后 frontmost 可能瞬时仍是 Voidnix 自身，用主窗记录的
+        // 原 pid 兜底
+        PREV_PID.store(
+            crate::platform::focus::current_frontmost_pid().unwrap_or(prev),
+            Ordering::SeqCst,
+        );
+        main_was_visible
+    }
+
+    /// 主线程：光标屏全帧呈现 + 取 key。
+    ///
+    /// 已在可见态（布局条 → 切换面板这类同窗面板切换）时只复用窗口与 key，
+    /// 不再从 alpha=0 重播淡入（否则会闪一下空窗）。
+    fn present_overlay(window: &tauri::WebviewWindow) -> bool {
+        use objc2_app_kit::NSWindowAnimationBehavior;
+        let Ok(raw_ptr) = window.ns_window() else {
+            return false;
+        };
+        let raw_ptr = raw_ptr.cast::<NSWindow>();
+        let Some(ns_window) = (unsafe { raw_ptr.as_ref() }) else {
+            return false;
+        };
+        let frame = cursor_screen_frame()
+            .unwrap_or_else(|| NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1440.0, 900.0)));
+        ns_window.setAnimationBehavior(NSWindowAnimationBehavior::None);
+        ns_window.setFrame_display(frame, true);
+        // Space 迁移须在 claim key 之前；跨屏后二次绑定（部分 macOS 一次不够）
+        let window_number: NSInteger = ns_window.windowNumber();
+        let _ = crate::platform::skylight::move_window_to_active_space(window_number as i64);
+        let _ = crate::platform::skylight::move_window_to_active_space(window_number as i64);
+        // 先恢复事件捕获再露脸（窗口服务器视觉与 hit-test 更新异步步趋）
+        crate::platform::window::capture_mouse_events(ns_window);
+        let already_visible = ns_window.alphaValue() > 0.05;
+        if !already_visible {
+            ns_window.setAlphaValue(0.0);
+        }
+        ns_window.orderFrontRegardless();
+        // NonactivatingPanel：取得键盘焦点但不激活 NSApp，原前台 app 保持 frontmost
+        ns_window.makeKeyWindow();
+        if already_visible {
+            ns_window.setAlphaValue(1.0);
+        } else {
+            crate::platform::window::animate_panel(ns_window, Some(1.0), frame, ANIM_SECS, true);
+        }
+        true
+    }
+
+    /// 布局面板 show 单飞守卫：清除 `LAYOUT_SHOWING`（panic 也复位）。
+    struct LayoutShowGuard;
+    impl Drop for LayoutShowGuard {
+        fn drop(&mut self) {
+            LAYOUT_SHOWING.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// 顶部悬停唤出布局面板：只呈现顶部布局条，不枚举窗口、不组装切换器数据。
+    pub fn show_layout_panel(app: &AppHandle) {
+        if !crate::extensions::window_manager::window_snap::is_enabled()
+            || VISIBLE.load(Ordering::SeqCst)
+            || LAYOUT_SHOWING.swap(true, Ordering::SeqCst)
+        {
+            return;
+        }
+        *lock_or_recover(&APP) = Some(app.clone());
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _guard = LayoutShowGuard;
+            if !ensure_window(&app) {
+                return;
+            }
+            wait_page_ready();
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            let app_clone = app.clone();
+            if app
+                .run_on_main_thread(move || {
+                    if !VISIBLE.load(Ordering::SeqCst)
+                        && crate::extensions::window_manager::window_snap::is_enabled()
+                    {
+                        show_layout_impl(&app_clone);
+                    }
+                    let _ = tx.send(());
+                })
+                .is_err()
+            {
+                return;
+            }
+            let _ = rx.recv_timeout(std::time::Duration::from_secs(10));
+        });
+    }
+
+    /// 主线程：呈现布局面板（窗口呈现 + 注入布局条数据；切换器数据不注入）。
+    fn show_layout_impl(app: &AppHandle) {
+        let _ = prepare_show(app);
+        let Some(window) = app.get_webview_window(LABEL) else {
+            return;
+        };
+        if !present_overlay(&window) {
+            return;
+        }
+        SHOW_GEN.fetch_add(1, Ordering::SeqCst);
+        *lock_or_recover(&SHOWN_AT) = Some(std::time::Instant::now());
+        crate::extensions::window_manager::window_snap::inject_show(app);
+    }
+
+    /// 收起布局面板（内部转主线程）。`restore_focus` 为 false 时不抢回焦点——
+    /// 面板失去 key 是因为用户/系统已把焦点交给别处。
+    pub fn hide_layout_panel(app: &AppHandle, restore_focus: bool) {
+        let app_clone = app.clone();
+        let _ = app.run_on_main_thread(move || hide_layout_impl(&app_clone, restore_focus));
+    }
+
+    /// 主线程：布局面板离场。切换面板若存在则窗口复用，不淡出整窗。
+    fn hide_layout_impl(app: &AppHandle, restore_focus: bool) {
+        // 先清逻辑可见态：resignKeyWindow 会派生 Focused(false)，不清会让焦点回调
+        // 再次进入本条路径（双重淡出 / 双重焦点归还）
+        crate::extensions::window_manager::window_snap::clear_visible();
+        crate::extensions::window_manager::window_snap::inject_prehide(app);
+        let hide_gen = SHOW_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        *lock_or_recover(&SHOWN_AT) = None;
+        let keep_window = VISIBLE.load(Ordering::SeqCst);
+        if !keep_window {
+            if let Some(window) = app.get_webview_window(LABEL) {
+                if let Ok(raw) = window.ns_window() {
+                    let raw = raw.cast::<NSWindow>();
+                    if let Some(ns_window) = unsafe { raw.as_ref() } {
+                        ns_window.setIgnoresMouseEvents(true);
+                        ns_window.resignKeyWindow();
+                        let frame = ns_window.frame();
+                        crate::platform::window::animate_panel(
+                            ns_window,
+                            Some(0.0),
+                            frame,
+                            ANIM_SECS,
+                            false,
+                        );
+                    }
+                }
+            }
+        }
+        // 先让 NSWindow 的 alpha 淡出带走布局条，淡出结束后再派发 hide 复位 Vue 状态。
+        // SHOW_GEN 守卫：淡出期间用户再次唤起（布局或切换）时，迟到的 hide 不得杀掉新面板。
+        let app_hide = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs_f64(ANIM_SECS + 0.03));
+            let app_inner = app_hide.clone();
+            let _ = app_hide.run_on_main_thread(move || {
+                if SHOW_GEN.load(Ordering::SeqCst) != hide_gen {
+                    return;
+                }
+                crate::extensions::window_manager::window_snap::inject_hide(&app_inner);
+            });
+        });
+        if restore_focus && !keep_window {
+            let pid = PREV_PID.load(Ordering::SeqCst);
+            let app_restore = app.clone();
+            // 焦点归还等淡出结束，避免中途激活原 app 让离场卡顿。
+            // 代次守卫：淡出期间再次唤起（快速移出又移回）时不得把焦点从新面板抢走。
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs_f64(ANIM_SECS));
+                let _ = app_restore.run_on_main_thread(move || {
+                    if SHOW_GEN.load(Ordering::SeqCst) == hide_gen {
+                        restore_prev(pid);
+                    }
+                });
+            });
+        }
+    }
+
+    /// 切换面板当前是否可见（布局面板触发时互斥判定）。
+    pub fn is_switcher_visible() -> bool {
+        VISIBLE.load(Ordering::SeqCst)
+    }
+
+    /// 收起切换面板（开关关闭时调用；未显示则 no-op）。
+    pub fn dismiss_switcher(app: &AppHandle) {
+        if VISIBLE.load(Ordering::SeqCst) {
+            hide_impl(app, true);
+        }
+    }
+
     /// 主线程：组装快照 → 光标屏全屏呈现 → 注入数据。返回待采集缩略图的 wid 列表。
     fn show_impl(
         app: &AppHandle,
         raw: Vec<RawWindow>,
         front_pid: Option<i32>,
         hold: bool,
-        from_snap: bool,
     ) -> Vec<u32> {
-        SNAP_LINKED.store(from_snap, Ordering::SeqCst);
-        use objc2_app_kit::NSWindowAnimationBehavior;
+        // 无可切换窗口：不呈现 overlay（否则会留下一层看不见却吞鼠标/键盘的全屏透明窗）。
+        // 主窗避让、布局条收起等副作用一律不做，快捷键等价 no-op。
+        if raw.is_empty() {
+            return Vec::new();
+        }
+        // 布局面板与切换面板互斥呈现：静默收起布局条（窗口复用，不淡出）。
+        // 无论布局面板当前是否可见都派发一次 hide，清掉「离场动画被新 show 打断」
+        // 留下的 exiting 残留态，避免不可见的布局条继续占位。
+        crate::extensions::window_manager::window_snap::inject_hide(app);
         // 主窗可见时当前窗口是 Voidnix 自身（不在切换器列表里）：先隐藏并还原焦点，
         // 同时把「当前窗口不在列表内」传给初始选中判定——不能把首项当当前窗口而选次项。
-        let main_was_visible = crate::runtime::shortcut::is_window_visible();
-        // 激活是异步的：hide_main 后 frontmost 可能瞬时仍是 Voidnix 自身，用主窗记录的
-        // 原 pid 兜底
-        let main_prev = if main_was_visible {
-            let prev = crate::platform::focus::captured_pid();
-            crate::runtime::window::hide_main(app);
-            // 对齐 hide_window 命令路径：所有 Rust 端直调 hide_main 的路径一律补
-            // WebContent 内存水位检查（超 350M 触发 navigate 重载）；切换器是高频
-            // 唤起入口，恰是最不应漏检的路径
-            crate::runtime::window::maybe_reload_webview(app);
-            prev
-        } else {
-            0
-        };
-        // 同窗布局条若由快捷键打开，也要让布局命令有当前前台目标
-        if !main_was_visible {
-            crate::platform::focus::capture_frontmost();
-        }
-        PREV_PID.store(
-            crate::platform::focus::current_frontmost_pid().unwrap_or(main_prev),
-            Ordering::SeqCst,
-        );
+        let main_was_visible = prepare_show(app);
 
         // 使用序盖章与裁剪：show 时给聚焦窗补章（前台 app 窗内换窗无激活事件，show
         // 是它的唯一捕获点），台账随 live 窗口集裁剪（关闭的窗口不占位）再快照定序。
@@ -920,86 +1109,52 @@ mod imp {
         let Some(window) = app.get_webview_window(LABEL) else {
             return Vec::new();
         };
-        let Ok(raw_ptr) = window.ns_window() else {
+        if !present_overlay(&window) {
             return Vec::new();
-        };
-        let raw_ptr = raw_ptr.cast::<NSWindow>();
-        let Some(ns_window) = (unsafe { raw_ptr.as_ref() }) else {
-            return Vec::new();
-        };
-        let frame = cursor_screen_frame()
-            .unwrap_or_else(|| NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1440.0, 900.0)));
-
-        ns_window.setAnimationBehavior(NSWindowAnimationBehavior::None);
-        ns_window.setFrame_display(frame, true);
-        // Space 迁移须在 claim key 之前；跨屏后二次绑定（部分 macOS 一次不够）
-        let window_number: NSInteger = ns_window.windowNumber();
-        let _ = crate::platform::skylight::move_window_to_active_space(window_number as i64);
-        let _ = crate::platform::skylight::move_window_to_active_space(window_number as i64);
-        // 先恢复事件捕获再露脸（窗口服务器视觉与 hit-test 更新异步步趋）
-        crate::platform::window::capture_mouse_events(ns_window);
-        ns_window.setAlphaValue(0.0);
-        ns_window.orderFrontRegardless();
-        // NonactivatingPanel：取得键盘焦点但不激活 NSApp，原前台 app 保持 frontmost
-        ns_window.makeKeyWindow();
-        crate::platform::window::animate_panel(ns_window, Some(1.0), frame, ANIM_SECS, true);
+        }
 
         SHOW_GEN.fetch_add(1, Ordering::SeqCst);
         // 先记 show 时刻再置 VISIBLE：焦点丢失的宽限期判定依赖它
         *lock_or_recover(&SHOWN_AT) = Some(std::time::Instant::now());
         VISIBLE.store(true, Ordering::SeqCst);
-        // 先注入布局条数据（__snapPanelData.top = 菜单栏高度 + 间距，随屏可变）：
-        // 切换面板 handleShow 在 __switcher_show 事件内读取，保证顶位新鲜
-        crate::extensions::window_manager::window_snap::inject_show(app);
-        // 无可切换窗口时不组装 / 不注入切换器数据：空态切换面板无意义（不呈现、
-        // 不做缩略图克隆 / 图标编码 / 序列化与采集），overlay 仅承载布局条；
-        // show_flow 拿到空 wids 即跳过采集
-        let wids: Vec<u32> = if ordered.is_empty() {
-            Vec::new()
-        } else {
-            // 只持锁做缓存查找：app 图标编码走 AppKit 主线程，不应延长 THUMBS 锁持有。
-            let windows: Vec<SwitcherWindow> = {
-                let thumbs = lock_or_recover(&THUMBS);
-                ordered
-                    .into_iter()
-                    .map(|w| SwitcherWindow {
-                        id: w.wid,
-                        pid: w.pid,
-                        title: w.title,
-                        thumb: thumbs.get(&w.wid).cloned(),
-                    })
-                    .collect()
-            };
-            // app 身份表按首次出现去重：图标每 app 编码一次，瓦片按 pid 取用
-            let mut seen: HashSet<i32> = HashSet::new();
-            let apps: Vec<SwitcherApp> = windows
-                .iter()
-                .filter(|w| seen.insert(w.pid))
-                .map(|w| {
-                    let (app, icon) = app_identity(w.pid);
-                    SwitcherApp {
-                        pid: w.pid,
-                        app,
-                        icon,
-                    }
+        // 只持锁做缓存查找：app 图标编码走 AppKit 主线程，不应延长 THUMBS 锁持有。
+        let windows: Vec<SwitcherWindow> = {
+            let thumbs = lock_or_recover(&THUMBS);
+            ordered
+                .into_iter()
+                .map(|w| SwitcherWindow {
+                    id: w.wid,
+                    pid: w.pid,
+                    title: w.title,
+                    thumb: thumbs.get(&w.wid).cloned(),
                 })
-                .collect();
-            let data = SwitcherData {
-                windows,
-                apps,
-                thumbnails: crate::platform::permission::check_screen_recording(),
-                initial_index,
-            };
-            let json = serde_json::to_string(&data).unwrap_or_default();
-            let _ = window.eval(format!(
-                "window.__switcherData = {json}; window.dispatchEvent(new CustomEvent('__switcher_show'));"
-            ));
-            data.windows.iter().map(|w| w.id).collect()
+                .collect()
         };
-        // 由 snap 面板联动：保持兼容（单窗后无需抬独立 snap 窗口）
-        if from_snap {
-            crate::extensions::window_manager::window_snap::on_switcher_shown(app);
-        }
+        // app 身份表按首次出现去重：图标每 app 编码一次，瓦片按 pid 取用
+        let mut seen: HashSet<i32> = HashSet::new();
+        let apps: Vec<SwitcherApp> = windows
+            .iter()
+            .filter(|w| seen.insert(w.pid))
+            .map(|w| {
+                let (app, icon) = app_identity(w.pid);
+                SwitcherApp {
+                    pid: w.pid,
+                    app,
+                    icon,
+                }
+            })
+            .collect();
+        let data = SwitcherData {
+            windows,
+            apps,
+            thumbnails: crate::platform::permission::check_screen_recording(),
+            initial_index,
+        };
+        let json = serde_json::to_string(&data).unwrap_or_default();
+        let _ = window.eval(format!(
+            "window.__switcherData = {json}; window.dispatchEvent(new CustomEvent('__switcher_show'));"
+        ));
+        let wids: Vec<u32> = data.windows.iter().map(|w| w.id).collect();
         // Cmd+Tab 语义：按住 Option 期间面板常驻；松开 Option 提交当前选中。
         // 若面板呈现前已松开（快速点按），直接提交，不等一个永远不会来的 flagsChanged。
         if hold {
@@ -1062,27 +1217,8 @@ mod imp {
         }
     }
 
-    /// snap 面板联动唤出：不进入按住 Option 语义，等用户在面板里选择窗口。
-    pub fn show_for_snap(app: &AppHandle) {
-        if VISIBLE.load(Ordering::SeqCst) || SHOWING.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        register_background_capture();
-        SNAP_LINKED.store(true, Ordering::SeqCst);
-        *lock_or_recover(&APP) = Some(app.clone());
-        let front_pid = crate::platform::focus::current_frontmost_pid();
-        let app = app.clone();
-        tauri::async_runtime::spawn_blocking(move || show_flow(app, front_pid, false, true));
-    }
-
-    /// snap 面板收起时连带收起联动切换器（不归还焦点，后续由 snap 的离场动画收尾）。
-    pub fn hide_for_snap(app: &AppHandle) {
-        let app_for_main = app.clone();
-        let _ = app.run_on_main_thread(move || hide_impl(&app_for_main, false));
-    }
-
     /// 后台线程：确保窗口就绪 → 枚举 → 主线程呈现 → 异步采集缩略图。
-    fn show_flow(app: AppHandle, front_pid: Option<i32>, hold: bool, from_snap: bool) {
+    fn show_flow(app: AppHandle, front_pid: Option<i32>, hold: bool) {
         let show_guard = ShowGuard;
         if !ensure_window(&app) {
             return;
@@ -1093,7 +1229,7 @@ mod imp {
         let app_clone = app.clone();
         if app
             .run_on_main_thread(move || {
-                let _ = tx.send(show_impl(&app_clone, raw, front_pid, hold, from_snap));
+                let _ = tx.send(show_impl(&app_clone, raw, front_pid, hold));
             })
             .is_err()
         {
@@ -1120,8 +1256,11 @@ mod imp {
     /// 面板失去 key（点击另一块屏上的 app / 系统弹窗抢焦点）：淡出但不归还焦点——
     /// 用户已把焦点交给别处。宽限期内先延迟复核：hide_main 的焦点归还是异步激活，可能
     /// 晚于面板 makeKey 落地；宽限期结束时仍未重新成为 key 才按真实失焦取消。
+    /// 布局面板与切换面板共用同一 overlay 窗口，同样适用（布局面板被抢焦点 = 用户已离开）。
     fn on_focus_lost(app: &AppHandle) {
-        if !VISIBLE.load(Ordering::SeqCst) {
+        let switcher_visible = VISIBLE.load(Ordering::SeqCst);
+        let layout_visible = crate::extensions::window_manager::window_snap::is_visible();
+        if !switcher_visible && !layout_visible {
             return;
         }
         let shown = *lock_or_recover(&SHOWN_AT);
@@ -1133,7 +1272,20 @@ mod imp {
         }
         // 事件与窗口 key 状态可能瞬时错位：仍为 key 则忽略，避免误关可用面板
         if !switcher_is_key(app) {
-            hide_impl(app, false);
+            hide_current_panel(app, false);
+        }
+    }
+
+    /// 收起当前可见的面板（切换面板优先——两者互斥，防御性判定）。
+    pub fn hide_current_panel(app: &AppHandle, restore_focus: bool) {
+        if VISIBLE.load(Ordering::SeqCst) {
+            hide_impl(app, restore_focus);
+        } else if crate::extensions::window_manager::window_snap::is_visible() {
+            if restore_focus {
+                crate::extensions::window_manager::window_snap::hide_panel(app);
+            } else {
+                hide_layout_impl(app, false);
+            }
         }
     }
 
@@ -1160,19 +1312,21 @@ mod imp {
             std::thread::sleep(std::time::Duration::from_millis(FOCUS_HIDE_GRACE_MS));
             let app_inner = app.clone();
             let _ = app.run_on_main_thread(move || {
-                if SHOW_GEN.load(Ordering::SeqCst) != gen || !VISIBLE.load(Ordering::SeqCst) {
+                if SHOW_GEN.load(Ordering::SeqCst) != gen {
                     return;
                 }
-                if !switcher_is_key(&app_inner) {
-                    hide_impl(&app_inner, false);
+                let any_visible = VISIBLE.load(Ordering::SeqCst)
+                    || crate::extensions::window_manager::window_snap::is_visible();
+                if !any_visible || switcher_is_key(&app_inner) {
+                    return;
                 }
+                hide_current_panel(&app_inner, false);
             });
         });
     }
 
     /// 主线程：淡出 + 让出 key；`restore_focus` 时把焦点还给唤出前的 app。
     fn hide_impl(app: &AppHandle, restore_focus: bool) {
-        let was_snap = SNAP_LINKED.swap(false, Ordering::SeqCst);
         if !VISIBLE.swap(false, Ordering::SeqCst) {
             return;
         }
@@ -1180,32 +1334,35 @@ mod imp {
         *lock_or_recover(&SHOWN_AT) = None;
         remove_option_monitor();
         // 离场前奏：先让 Vue 面板自身收缩/淡出，紧接着 NSWindow alpha 淡出。
-        // 等 alpha 结束后才派发 __switcher_hide/__snap_panel_hide 复位状态。
+        // 等 alpha 结束后才派发 __switcher_hide 复位状态。
         if let Some(window) = app.get_webview_window(LABEL) {
             let _ = window.eval("window.dispatchEvent(new CustomEvent('__switcher_prehide'));");
         }
-        crate::extensions::window_manager::window_snap::inject_prehide(app);
-        if let Some(window) = app.get_webview_window(LABEL) {
-            if let Ok(raw) = window.ns_window() {
-                let raw = raw.cast::<NSWindow>();
-                if let Some(ns_window) = unsafe { raw.as_ref() } {
-                    ns_window.setIgnoresMouseEvents(true);
-                    ns_window.resignKeyWindow();
-                    let frame = ns_window.frame();
-                    crate::platform::window::animate_panel(
-                        ns_window,
-                        Some(0.0),
-                        frame,
-                        ANIM_SECS,
-                        false,
-                    );
+        // 布局面板若仍可见（两面板互斥，防御性保留）则窗口复用，不淡出整窗
+        let keep_window = crate::extensions::window_manager::window_snap::is_visible();
+        if !keep_window {
+            if let Some(window) = app.get_webview_window(LABEL) {
+                if let Ok(raw) = window.ns_window() {
+                    let raw = raw.cast::<NSWindow>();
+                    if let Some(ns_window) = unsafe { raw.as_ref() } {
+                        ns_window.setIgnoresMouseEvents(true);
+                        ns_window.resignKeyWindow();
+                        let frame = ns_window.frame();
+                        crate::platform::window::animate_panel(
+                            ns_window,
+                            Some(0.0),
+                            frame,
+                            ANIM_SECS,
+                            false,
+                        );
+                    }
                 }
             }
         }
-        // 让 NSWindow 的 alpha 淡出先把两个面板一起带走；淡出结束后再派发
-        // __switcher_hide / __snap_panel_hide 复位 Vue 状态。否则组件先 v-show=false，
-        // 窗口虽在 alpha 动画，用户看到的只是空窗淡出（=没有过渡）。
-        // SHOW_GEN 守卫：淡出期间用户再次唤出时，迟到的 hide 不得杀掉新面板。
+        // 让 NSWindow 的 alpha 淡出先把面板带走；淡出结束后再派发 __switcher_hide
+        // 复位 Vue 状态。否则组件先 v-show=false，窗口虽在 alpha 动画，用户看到的只是
+        // 空窗淡出（=没有过渡）。SHOW_GEN 守卫：淡出期间用户再次唤出时，迟到的 hide
+        // 不得杀掉新面板。
         let app_hide = app.clone();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs_f64(ANIM_SECS + 0.03));
@@ -1218,19 +1375,20 @@ mod imp {
                     let _ =
                         window.eval("window.dispatchEvent(new CustomEvent('__switcher_hide'));");
                 }
-                crate::extensions::window_manager::window_snap::inject_hide(&app_inner);
             });
         });
-        if was_snap {
-            crate::extensions::window_manager::window_snap::on_switcher_closed();
-        }
-        if restore_focus {
+        if restore_focus && !keep_window {
             let pid = PREV_PID.load(Ordering::SeqCst);
             let app_restore = app.clone();
-            // 焦点归还等淡出结束，避免中途激活原 app 让离场卡顿
+            // 焦点归还等淡出结束，避免中途激活原 app 让离场卡顿。
+            // 代次守卫：淡出期间再次唤起时不得把焦点从新面板抢走。
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_secs_f64(ANIM_SECS));
-                let _ = app_restore.run_on_main_thread(move || restore_prev(pid));
+                let _ = app_restore.run_on_main_thread(move || {
+                    if SHOW_GEN.load(Ordering::SeqCst) == hide_gen {
+                        restore_prev(pid);
+                    }
+                });
             });
         }
     }
@@ -1273,7 +1431,7 @@ mod imp {
         *lock_or_recover(&APP) = Some(app.clone());
         let front_pid = crate::platform::focus::current_frontmost_pid();
         let app = app.clone();
-        tauri::async_runtime::spawn_blocking(move || show_flow(app, front_pid, true, false));
+        tauri::async_runtime::spawn_blocking(move || show_flow(app, front_pid, true));
     }
 
     /// 面板取消（Esc / 点空白）：淡出并把焦点还给唤出前的 app。
@@ -1292,13 +1450,7 @@ mod imp {
 
     /// 切到目标窗口：面板淡出（不归还焦点）+ 后台执行聚焦序列。
     pub async fn switch_to(app: tauri::AppHandle, pid: i32, wid: u32) -> Result<(), String> {
-        // snap 联动：先记下本次是联动唤出，hide 会清 SNAP_LINKED；随后把 snap 面板的
-        // 布局目标从「唤出时的前台」改为「刚选中的窗口」。
-        let snap_linked = SNAP_LINKED.load(Ordering::SeqCst);
         hide(app, false).await?;
-        if snap_linked {
-            crate::platform::focus::capture_pid(pid);
-        }
         let stamped_at = std::time::Instant::now();
         tauri::async_runtime::spawn_blocking(move || {
             // 提交即盖章使用序：目标窗正是用户「刚用」的窗口（时刻取 spawn 前，
@@ -1635,7 +1787,7 @@ mod imp {
     }
 }
 
-/// 预建单窗口 overlay（布局面板启用时 setup 调用）。
+/// 预建单窗口 overlay（任一面板启用时 setup 调用）。
 pub fn prepare_window(app: &tauri::AppHandle) {
     #[cfg(target_os = "macos")]
     imp::prepare_window(app);
@@ -1643,18 +1795,38 @@ pub fn prepare_window(app: &tauri::AppHandle) {
     let _ = app;
 }
 
-/// snap 面板联动唤出（由 window_snap 顶层鼠标触发调用）。
-pub fn show_for_snap(app: &tauri::AppHandle) {
+/// 顶部悬停唤出布局面板（由 window_snap 的鼠标触发调用）。
+pub fn show_layout_panel(app: &tauri::AppHandle) {
     #[cfg(target_os = "macos")]
-    imp::show_for_snap(app);
+    imp::show_layout_panel(app);
     #[cfg(not(target_os = "macos"))]
     let _ = app;
 }
 
-/// snap 面板收起时连带收起联动切换器。
-pub fn hide_for_snap(app: &tauri::AppHandle) {
+/// 收起布局面板（点布局 / 开关关闭 / 鼠标离开面板）。
+pub fn hide_layout_panel(app: &tauri::AppHandle, restore_focus: bool) {
     #[cfg(target_os = "macos")]
-    imp::hide_for_snap(app);
+    imp::hide_layout_panel(app, restore_focus);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, restore_focus);
+}
+
+/// 切换面板当前是否可见（布局面板触发时互斥判定）。
+pub fn is_switcher_visible() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        imp::is_switcher_visible()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+/// 收起切换面板（开关关闭时调用；未显示则 no-op）。
+pub fn dismiss_switcher(app: &tauri::AppHandle) {
+    #[cfg(target_os = "macos")]
+    imp::dismiss_switcher(app);
     #[cfg(not(target_os = "macos"))]
     let _ = app;
 }
@@ -1664,12 +1836,21 @@ pub fn register_shortcut_hook() {
     imp::register_shortcut_hook();
 }
 
-/// 面板取消（Esc / 点空白）：淡出并把焦点还给唤出前的 app。
+/// 面板取消（点空白 / Esc）：收起当前呈现的面板并把焦点还给唤出前的 app。
 #[tauri::command]
-pub async fn hide_window_switcher(app: tauri::AppHandle) -> Result<(), String> {
+pub async fn hide_window_panels(app: tauri::AppHandle) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        imp::hide(app, true).await
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let app_clone = app.clone();
+        app.run_on_main_thread(move || {
+            imp::hide_current_panel(&app_clone, true);
+            let _ = tx.send(());
+        })
+        .map_err(|e| e.to_string())?;
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .map_err(|e| e.to_string())?;
+        Ok(())
     }
     #[cfg(not(target_os = "macos"))]
     {

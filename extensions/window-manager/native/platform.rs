@@ -941,11 +941,20 @@ mod imp {
             .map_err(|e| e.to_string())?
     }
 
-    pub fn do_set_window_manager_enabled(app: &tauri::AppHandle, enabled: bool) {
-        if enabled {
+    pub fn do_set_window_manager_panels(
+        app: &tauri::AppHandle,
+        layout_enabled: bool,
+        switcher_enabled: bool,
+    ) {
+        if layout_enabled {
             super::super::window_snap::start_drag_monitor(app.clone());
         } else {
+            // 停 monitor 时若布局面板正显示，同步收起（含焦点归还）
             super::super::window_snap::stop_drag_monitor();
+        }
+        // 切换面板关闭：若正显示则立即收起并归还焦点。键位注册由前端负责。
+        if !switcher_enabled {
+            super::super::window_switcher::dismiss_switcher(app);
         }
     }
 
@@ -1288,7 +1297,7 @@ mod imp {
     ) -> Result<(), String> {
         Err("仅支持 macOS".to_string())
     }
-    pub fn do_set_window_manager_enabled(_: &tauri::AppHandle, _: bool) {}
+    pub fn do_set_window_manager_panels(_: &tauri::AppHandle, _: bool, _: bool) {}
     pub fn do_set_snap_size(_: f64, _: f64) {}
 }
 

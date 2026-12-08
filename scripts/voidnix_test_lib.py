@@ -642,12 +642,19 @@ def kill_voidnix():
 
 
 def trigger_snap_panel(screen_w: float, attempts: int = 5, interval: float = 0.35) -> bool:
-    """触发窗口管理 overlay 显示（鼠标移入顶部中央触发区），带重试克服 CGEvent 非确定性捕获。"""
+    """触发布局面板显示（鼠标移入顶部中央触发区），带重试克服 CGEvent 非确定性捕获。
+
+    布局面板在鼠标移出面板后自动收起；触发后须把指针落进布局条内（垂直中心）再判定，
+    否则停在顶部触发区会在 500ms 宽限后被当作「路过」收起。
+    """
     for i in range(attempts):
         move_mouse_to_snap_trigger(screen_w / 2, 100)
         time.sleep(0.08)
         y = 1 + (i % 3) * 2
         move_mouse_to_snap_trigger(screen_w / 2, y)
+        time.sleep(0.15)
+        # 下移到布局条垂直中心：菜单栏高度 + 8px 间距 + 40px（条高 80）
+        move_mouse_to_snap_trigger(screen_w / 2, menu_bar_inset() + 48)
         time.sleep(interval)
         if is_snap_panel_visible():
             return True

@@ -387,10 +387,16 @@ async function testWindowManagerRuntimeEnable(): Promise<TestResult[]> {
     await runTest('window-manager', '运行时启用 (主题已初始化)', async () => {
       // 禁用→启用 toggle：prepare_window 幂等重跑（apply_cached_appearance 读
       // WINDOW_APPEARANCE = Some）。若 Mutex 重入死锁存在，invoke 永久阻塞，超时即判失败。
-      // 同时验证禁用（停 drag monitor）不崩溃——窗口无法安全销毁，保持存活。
-      await invoke<void>(CMD.setWindowManagerEnabled, { enabled: false }).catch(() => {})
+      // 同时验证禁用（停 drag monitor / 收起面板）不崩溃——窗口无法安全销毁，保持存活。
+      await invoke<void>(CMD.setWindowManagerPanels, {
+        layoutEnabled: false,
+        switcherEnabled: false,
+      }).catch(() => {})
       await Promise.race([
-        invoke<void>(CMD.setWindowManagerEnabled, { enabled: true }),
+        invoke<void>(CMD.setWindowManagerPanels, {
+          layoutEnabled: true,
+          switcherEnabled: true,
+        }),
         timeout(8000, 'invoke 超时(>8s)，疑似主线程死锁'),
       ])
     }),

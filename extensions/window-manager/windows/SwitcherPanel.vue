@@ -1,13 +1,13 @@
 <template>
   <!-- 铺满整屏的透明覆盖层：面板由 CSS 绘制；点空白（self）取消 -->
-  <div v-show="visible" class="switcher-root" @mousedown.self="cancel">
-    <!-- :key 会话自增：每次唤出重挂，进场动画重走；顶位 = 布局条底 + 间距（靠近布局条） -->
-    <div
-      :key="session"
-      class="switcher-panel radius-window"
-      :class="{ 'switcher-exit': exiting }"
-      :style="panelStyle"
-    >
+  <div
+    v-show="visible"
+    class="switcher-root"
+    :class="{ 'switcher-root-exit': exiting }"
+    @mousedown.self="cancel"
+  >
+    <!-- :key 会话自增：每次唤出重挂，进场动画重走；面板在屏幕内居中 -->
+    <div :key="session" class="switcher-panel radius-window" :class="{ 'switcher-exit': exiting }">
       <!-- MRU 平铺：每个窗口一张瓦片（缩略图 + app 图标 + 标题），首项当前窗口、次项
            上一窗口（AltTab / Windows Alt+Tab 语义，不按 app 分组）；
            TransitionGroup FLIP 承担关闭瓦片后的补位过渡，离场瓦片由 before-leave 钉在原位 -->
@@ -108,17 +108,6 @@ const closing = ref(false)
 let shownAt = 0
 const HOVER_GUARD_MS = 250
 
-/** 面板顶位：布局条（p-3×2 + h-14 = 80 高）底边 + 间距，与顶部布局条靠近成一列；
- *  布局条顶位（菜单栏高度 + 8）由 Rust 先行注入 __snapPanelData，此处随事件读取 */
-const SNAP_BAR_HEIGHT = 80
-const SNAP_GAP = 24
-const FALLBACK_SNAP_TOP = 47
-const panelTop = ref(FALLBACK_SNAP_TOP + SNAP_BAR_HEIGHT + SNAP_GAP)
-const panelStyle = computed(() => ({
-  marginTop: `${panelTop.value}px`,
-  maxHeight: `calc(100vh - ${panelTop.value + 16}px)`,
-}))
-
 function hoverReady() {
   return performance.now() - shownAt >= HOVER_GUARD_MS
 }
@@ -207,7 +196,7 @@ function removeWindow(i: number) {
 }
 
 function cancel() {
-  invoke(CMD.hideWindowSwitcher).catch((e: unknown) => {
+  invoke(CMD.hideWindowPanels).catch((e: unknown) => {
     console.error('[window-manager] hide switch failed:', e)
   })
 }
@@ -226,11 +215,6 @@ async function focusPage() {
 function handleShow() {
   const d = (window as unknown as { __switcherData?: SwitcherData }).__switcherData
   if (!d) return
-  // 布局条顶位由 inject_show 先行写入（先于本事件）：菜单栏高度随屏可变
-  const snapTop = (window as unknown as { __snapPanelData?: { top?: number } }).__snapPanelData?.top
-  if (typeof snapTop === 'number') {
-    panelTop.value = snapTop + SNAP_BAR_HEIGHT + SNAP_GAP
-  }
   data.value = d
   thumbs.clear()
   switching.value = false
@@ -344,10 +328,16 @@ onUnmounted(() => {
   position: fixed;
   inset: 0;
   display: flex;
-  /* 顶边锚定：面板贴布局条下方（margin-top 由 panelStyle 注入），不再垂直居中 */
-  align-items: flex-start;
+  /* 屏幕居中：不依赖布局面板顶位，两个面板完全独立 */
+  align-items: center;
   justify-content: center;
   background: transparent;
+}
+/* 离场中不拦截指针：hide 事件可能因新面板 show 的代次守卫被跳过，
+   残留的透明根 / 面板不得继续吃掉布局面板的点击 */
+.switcher-root.switcher-root-exit,
+.switcher-panel.switcher-exit {
+  pointer-events: none;
 }
 /* 面 = 实底 panel（完全不透桌面）+ 中性描边 + shadow-overlay：
    与桌面明确分层；不使用 backdrop-filter，避免透明窗上的采样闪烁。 */
@@ -371,13 +361,15 @@ onUnmounted(() => {
   width: max-content;
   box-sizing: border-box;
   max-width: min(92vw, 1600px);
+  /* 居中呈现：上下各留 48px 呼吸位，超出由瓦片网格内部滚动 */
+  max-height: calc(100vh - 96px);
   padding: var(--switcher-pad);
   overflow: hidden;
   background: var(--panel-fill);
   border: 1px solid var(--panel-border);
   box-shadow: var(--shadow-overlay);
-  /* 自布局条方向滑入（顶部一列的进方向），origin 落在顶边与布局条呼应 */
-  transform-origin: top center;
+  /* 屏幕中心弹出：origin 居中，轻微缩放升起 */
+  transform-origin: center center;
   animation: switcher-pop var(--duration-slow) var(--ease-spring) both;
 }
 /* 单段弹簧：曲线自带轻微过冲且收敛平滑（同 SnapPanel / WelcomeView 键帽语汇），
@@ -385,7 +377,7 @@ onUnmounted(() => {
 @keyframes switcher-pop {
   0% {
     opacity: 0;
-    transform: translateY(-14px) scale(0.96);
+    transform: scale(0.94);
   }
   100% {
     opacity: 1;
@@ -396,7 +388,7 @@ onUnmounted(() => {
 .switcher-panel.switcher-exit {
   animation: none;
   opacity: 0;
-  transform: translateY(-8px) scale(0.97);
+  transform: scale(0.97);
   transition:
     opacity var(--duration-fastest) var(--ease-in),
     transform var(--duration-fastest) var(--ease-in);

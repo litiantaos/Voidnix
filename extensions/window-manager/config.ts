@@ -6,8 +6,10 @@ import { defineConfig } from '@/runtime/storage'
 /// window-manager 扩展自管配置（持久化至 extensions/window-manager/config.json）。
 export const CONFIG_PATH = 'extensions/window-manager/config'
 export const config = defineConfig(CONFIG_PATH, {
-  /// 总开关：门控整个功能（快捷键注册 + 顶部触发区 + 面板）
-  enabled: false,
+  /// 布局面板：鼠标移至屏幕顶部时显示顶部布局条，移出面板即收起
+  layoutEnabled: false,
+  /// 切换面板：快捷键唤出屏幕居中的窗口切换器
+  switcherEnabled: false,
   customWidth: 1200,
   customHeight: 800,
 })
@@ -47,15 +49,15 @@ watch(
 )
 
 watch(
-  () => config.enabled,
-  (enabled) => {
-    invoke(CMD.setWindowManagerEnabled, { enabled }).catch((e: unknown) => {
-      console.error('[window-manager] setWindowManagerEnabled failed:', e)
+  () => [config.layoutEnabled, config.switcherEnabled] as const,
+  ([layoutEnabled, switcherEnabled]) => {
+    invoke(CMD.setWindowManagerPanels, { layoutEnabled, switcherEnabled }).catch((e: unknown) => {
+      console.error('[window-manager] setWindowManagerPanels failed:', e)
     })
     // 禁用时不销毁单窗口 overlay：WKWebView teardown 触发 C++ foreign exception
     //（非 ObjC NSException，objc2::exception::catch 无法拦截），前端 close()/destroy()
-    // 均 abort 进程。窗口保持存活（alpha=0 + ignoresMouseEvents），drag monitor 已停。
-    // 重新启用时 prepare_window 幂等跳过（窗口已存在）+ drag monitor 重启。
+    // 均 abort 进程。窗口保持存活（alpha=0 + ignoresMouseEvents），监听已停。
+    // 重新启用时 prepare_window 幂等跳过（窗口已存在）。
     // 代价：一个空闲 WebContent 进程 ~30-50MB（可接受，优于崩溃）。
   },
   { immediate: true },

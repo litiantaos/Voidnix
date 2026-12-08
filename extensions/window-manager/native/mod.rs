@@ -20,24 +20,30 @@ impl Extension for WindowManagerExtension {
     }
 
     // 单窗口 overlay 创建 deferred 到 bootstrap 后（spawn_blocking 不阻塞 join_all）。
-    // 读 config.json 判断 enabled（总开关）：仅启用时预建（省一个常驻 WebContent 进程
-    // ~30-50MB；未启用用户首次按快捷键唤出时冷启动建窗）。
+    // 读 config.json 判断任一面板是否启用：仅启用时预建（省一个常驻 WebContent 进程
+    // ~30-50MB；未启用用户首次唤出时冷启动建窗）。
     // build 与 configure 分两步：build 在 worker 线程（内部 dispatch 到空闲主线程，无死锁），
     // configure 在 run_on_main_thread 闭包内（apply_mica_material 需 MainThreadMarker）。
     async fn setup(&self, app: &tauri::AppHandle) -> tauri::Result<()> {
         // 面板唤出快捷键钩子：无条件注册，是否生效由前端键位注册决定
-        //（总开关关闭时前端注销键位，钩子永不触发）
+        //（切换面板关闭时前端注销键位，钩子永不触发）
         window_switcher::register_shortcut_hook();
         let app_clone = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            let enabled = crate::runtime::storage::ext_data_dir(&app_clone, "window-manager")
+            let config = crate::runtime::storage::ext_data_dir(&app_clone, "window-manager")
                 .ok()
                 .and_then(|d| std::fs::read_to_string(d.join("config.json")).ok())
-                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-                .and_then(|v| v.get("enabled").and_then(|b| b.as_bool()))
-                .unwrap_or(false);
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+            let enabled = config.is_some_and(|v| {
+                v.get("layoutEnabled")
+                    .and_then(|b| b.as_bool())
+                    .unwrap_or(false)
+                    || v.get("switcherEnabled")
+                        .and_then(|b| b.as_bool())
+                        .unwrap_or(false)
+            });
             if enabled {
-                // 单窗口 overlay：布局条与切换器共用；预建避免首次 hover 冷启动
+                // 单窗口 overlay：布局面板与切换面板共用；预建避免首次唤出冷启动
                 window_switcher::prepare_window(&app_clone);
             }
         });
@@ -233,13 +239,14 @@ pub async fn set_frontmost_window_layout(
 }
 
 #[tauri::command]
-pub async fn set_window_manager_enabled(
+pub async fn set_window_manager_panels(
     app: tauri::AppHandle,
-    enabled: bool,
+    layout_enabled: bool,
+    switcher_enabled: bool,
 ) -> Result<(), String> {
-    if enabled {
+    if layout_enabled || switcher_enabled {
         // 运行时首次启用预建 overlay（与 setup 同款幂等路径：已存在则跳过），
-        // 首次 hover 不冷启动。build 内部 dispatch 到主线程，须在 worker 线程调用
+        // 首次唤出不冷启动。build 内部 dispatch 到主线程，须在 worker 线程调用
         //（禁止放进 run_on_main_thread 同步闭包——build 的 dispatch + 同步等待
         // 会与正在执行闭包的主线程死锁）。
         let app_prebuild = app.clone();
@@ -250,7 +257,7 @@ pub async fn set_window_manager_enabled(
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     let app_clone = app.clone();
     app.run_on_main_thread(move || {
-        platform::do_set_window_manager_enabled(&app_clone, enabled);
+        platform::do_set_window_manager_panels(&app_clone, layout_enabled, switcher_enabled);
         let _ = tx.send(());
     })
     .map_err(|e| e.to_string())?;

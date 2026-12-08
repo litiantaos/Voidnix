@@ -107,10 +107,10 @@ export const CMD = {
 
   // —— window-manager ——
   setFrontmostWindowLayout: 'set_frontmost_window_layout',
-  setWindowManagerEnabled: 'set_window_manager_enabled',
+  setWindowManagerPanels: 'set_window_manager_panels',
   setSnapSize: 'set_snap_size',
   // —— window-manager 窗口面板 ——
-  hideWindowSwitcher: 'hide_window_switcher',
+  hideWindowPanels: 'hide_window_panels',
   closeWindow: 'close_window',
   switchToWindow: 'switch_to_window',
 

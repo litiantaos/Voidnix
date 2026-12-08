@@ -262,6 +262,7 @@ onUnmounted(() => {
 /* 离场前奏：Vue 先收缩淡出，随后窗口 alpha 淡出 */
 .snap-panel.snap-exit {
   opacity: 0;
+  pointer-events: none;
   transform: translateX(-50%) translateY(-8px) scale(0.96);
   transition:
     opacity var(--duration-fastest) var(--ease-in),
