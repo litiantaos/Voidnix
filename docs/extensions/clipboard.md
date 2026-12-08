@@ -109,7 +109,8 @@ defineConfig('extensions/clipboard/config', { maxDays: 30 })
 ## 动作菜单
 
 - **触发**：`Cmd+Enter` 或结果项右键（经 `useActionPanel` 统一 `toggleOpen`，二次触发关闭）
-- **单项菜单**：预览（非 file）/ 收藏·取消收藏 / 编辑（仅文本）/ 删除
+- **单项菜单**：预览（非 file）/ 钉图（仅 image）/ 收藏·取消收藏 / 编辑（仅文本）/ 删除
+- **钉图**：复用截屏扩展的钉图窗口（`pin_image_data` 命令，`pin.html`），图片按光标屏 backing scale 换算点尺寸 1:1 贴屏，光标居中定位，可拖动 / 滚轮缩放 / 调透明度 / Esc 关闭；前端取完整 data URL（优先命中 `imageCache`）交给 Rust，Rust 建窗成功后自行 `hide_main`（焦点交接给 pin 窗口，关闭时归还唤起前的前台应用），不经前端 `hideWindow`（同粘贴路径：`window-hiding` 不派发，`window-hidden` 照常广播）
 - **多选菜单**：多选状态下触发 → 批量删除（`删除 N 条`）
 - **收藏态可视**：已收藏项副标题末尾经点分隔显示空心小星（`i-ri-star-line`，色随副标题文字），随收藏切换即时增删
 

@@ -84,6 +84,7 @@ export const CMD = {
   copyScrollResultToClipboard: 'copy_scroll_result_to_clipboard',
   setScrollToolbarRect: 'set_scroll_toolbar_rect',
   pinImage: 'pin_image',
+  pinImageData: 'pin_image_data',
   pinGlobalMouse: 'pin_global_mouse',
   setPinWindowOpacity: 'set_pin_window_opacity',
   scalePinWindow: 'scale_pin_window',

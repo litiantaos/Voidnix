@@ -59,7 +59,8 @@ vi.mock('@tauri-apps/plugin-store', () => ({
 import View from './View.vue'
 import BaseList from '@/components/ui/BaseList.vue'
 import { CMD } from '@/commands'
-import { history, fetchClipboardHistory } from './index'
+import { useAppStore } from '@/stores/app'
+import { history, fetchClipboardHistory, invalidateCache } from './index'
 // 注册框架级文案（main.ts 职责，测试环境补位）：toast 断言按已解析文案匹配
 import '@/locales'
 
@@ -143,6 +144,72 @@ describe('clipboard View 粘贴置顶刷新', () => {
     expect(toastCall?.[1]).toMatchObject({ message: '已复制' })
     // 复制同样刷新 created_at（等效最近使用）：置顶重拉照常
     expect(history.value.map((i) => i.id)).toEqual(['2000', '1000'])
+
+    wrapper.unmount()
+  })
+})
+
+// 图片记录右键「钉图」：复用截屏扩展的 pin 窗口（pin_image_data），
+// 数据 URL 由缩略图缓存或 get_clipboard_image 提供，文本 / 文件记录不出现该项。
+const IMAGE_ITEM = {
+  id: '3000',
+  content: '',
+  content_type: 'image',
+  source_app: 'Safari',
+  created_at: '2026-09-26 06:00:00',
+  is_favorite: false,
+  score: 0,
+  file_size: 204800,
+  image_width: 400,
+  image_height: 300,
+}
+const IMAGE_DATA_URL = 'data:image/png;base64,iVBORw0KGgo='
+
+describe('clipboard View 图片钉图', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    invokeMock.mockReset()
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === CMD.getClipboardHistory) return Promise.resolve([IMAGE_ITEM, OLD_ITEM])
+      if (cmd === CMD.getClipboardImage) return Promise.resolve(IMAGE_DATA_URL)
+      return Promise.resolve(null)
+    })
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('右键图片记录含「钉图」，点击把完整 data URL 交给 pin_image_data；文本记录不含该项', async () => {
+    useAppStore().setActiveExtension('clipboard')
+    // 上一组用例已填充 tabCache（文本记录），切到图片数据必须失效缓存
+    invalidateCache()
+    await fetchClipboardHistory('', false)
+    const wrapper = mount(View, { attachTo: document.body })
+    await flushPromises()
+
+    async function openMenu(labels: string) {
+      wrapper.findComponent(BaseList).vm.$emit('contextmenu')
+      await flushPromises()
+      return document.querySelector('[role="menu"]')?.textContent?.includes(labels) ?? false
+    }
+
+    expect(await openMenu('钉图')).toBe(true)
+
+    const pinRow = [...document.querySelectorAll('[role="menu"] div')].find((el) =>
+      el.textContent?.includes('钉图'),
+    )!
+    pinRow.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushPromises()
+
+    // 钉图命令收到完整 data URL（与预览同源），面板收起
+    const pinCall = invokeMock.mock.calls.find(([cmd]) => cmd === CMD.pinImageData)
+    expect(pinCall?.[1]).toMatchObject({ imageData: IMAGE_DATA_URL })
+    expect(document.querySelector('[role="menu"]')).toBeNull()
+
+    // 选中文本记录：菜单无钉图项
+    wrapper.findComponent(BaseList).vm.$emit('select', 1)
+    await flushPromises()
+    expect(await openMenu('钉图')).toBe(false)
 
     wrapper.unmount()
   })

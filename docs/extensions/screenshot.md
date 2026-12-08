@@ -150,6 +150,7 @@ excludingApplications:)` 排除本应用（overlay 淡出、toast、菜单栏都
 
 ## 钉图
 
+- **两个入口**：`pin_image`（截屏选区：裁剪+标注合成，按选区屏内坐标落位）与 `pin_image_data`（外部图片数据 URL，如剪贴板图片记录：像素 ÷ 光标屏 backing scale 得点尺寸，超可见区 90% 等比缩小，光标居中后 clamp 进可见区；主窗先 `hide_main` 归还焦点再建窗，关闭时 `restore_pin_focus` 归还），共用 `create_pin_window` 收尾（CGImage 引用 + 临时文件所有权在 guard/Drop 里结算）。
 - **多窗**：每次钉图创建独立 `WebviewWindow`（`pin.html`，label 取毫秒时间戳），可同时钉多张；`NSStatusWindowLevel` + `always_on_top` + `CanJoinAllSpaces | FullScreenAuxiliary | Stationary`，`setHidesOnDeactivate:false`，切应用/切 Space 常驻，圆角 10（对齐 `radius-panel`）。
 - **渲染**：截图经 `crop_with_annotation` 合成标注后直接装 `CALayer` 背景（`kCAGravityResize`），不走 `<img>`；每窗一个临时 PNG（`TempHandle` guard），窗口 `Destroyed` 时移除注册并自动删文件。
 - **拖动**：无装饰窗口整面 `mousedown` → 全局 `mousemove` 按屏幕坐标差 `setPosition`（rAF 合帧，工具栏 `stop` 不接管），不用原生 drag region。

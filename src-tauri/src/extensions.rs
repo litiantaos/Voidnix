@@ -127,6 +127,7 @@ macro_rules! configure_app {
             crate::extensions::screenshot::open_extension_subview,
             crate::extensions::screenshot::pin::pin_global_mouse,
             crate::extensions::screenshot::pin::pin_image,
+            crate::extensions::screenshot::pin::pin_image_data,
             crate::extensions::screenshot::pin::restore_pin_focus,
             crate::extensions::screenshot::pin::scale_pin_window,
             crate::extensions::screenshot::pin::set_pin_window_opacity,

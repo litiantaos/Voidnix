@@ -351,6 +351,15 @@ const actionMenuItems = computed<PanelItem[]>(() => {
       icon: 'i-ri-eye-line',
     })
   }
+  // 钉图复用截屏扩展的 pin 窗口（图片贴屏幕、可拖动/滚轮缩放/调透明度）
+  if (item.content_type === 'image') {
+    items.push({
+      type: 'item',
+      key: 'pin',
+      label: t('clipboard.pin'),
+      icon: 'i-ri-pushpin-line',
+    })
+  }
   items.push({
     type: 'item',
     key: 'favorite',
@@ -410,6 +419,9 @@ function runMenuAction(key: string | number) {
       break
     case 'preview':
       void openPreview(target)
+      break
+    case 'pin':
+      void pinImage(target)
       break
     case 'edit':
       void openEdit(target)
@@ -483,6 +495,26 @@ async function openPreview(item: ClipboardItem) {
   } catch (e) {
     console.error('Failed to load text:', e)
     previewText.value = t('clipboard.loadFailed')
+  }
+}
+
+// ── 钉图 ──
+// 复用截屏扩展的 pin 窗口：图片贴在屏幕上，可拖动 / 滚轮缩放 / 调透明度。
+// Rust 侧建窗成功后自行隐藏主窗（焦点交接给 pin 窗口），故前端不再 hideWindow。
+async function pinImage(item: ClipboardItem) {
+  try {
+    // 缩略图缓存里就是完整 data URL，命中则免一次 IPC
+    const data =
+      imageCache.get(item.id) ??
+      (await invoke<string | null>(CMD.getClipboardImage, { id: item.id }))
+    if (!data) throw new Error('image not found')
+    await invoke(CMD.pinImageData, { imageData: data })
+  } catch (e) {
+    console.error('Failed to pin image:', e)
+    appStore.showStatus(toErrorMessage(e, t('clipboard.pinFailed')), {
+      kind: 'error',
+      duration: 4000,
+    })
   }
 }
 

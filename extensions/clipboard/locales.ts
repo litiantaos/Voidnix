@@ -12,6 +12,8 @@ registerMessages({
   // ─── action menu ───────────────────────────
   'clipboard.deleteBatch': { 'zh-CN': '删除 {count} 条', en: 'Delete {count} item(s)' },
   'clipboard.preview': { 'zh-CN': '预览', en: 'Preview' },
+  'clipboard.pin': { 'zh-CN': '钉图', en: 'Pin Image' },
+  'clipboard.pinFailed': { 'zh-CN': '钉图失败', en: 'Failed to pin image' },
   'clipboard.unfavorite': { 'zh-CN': '取消收藏', en: 'Unfavorite' },
   'clipboard.favorite': { 'zh-CN': '收藏', en: 'Favorite' },
   'clipboard.edit': { 'zh-CN': '编辑', en: 'Edit' },
