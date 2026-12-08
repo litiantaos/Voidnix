@@ -8,9 +8,9 @@
   >
     <!-- :key 会话自增：每次唤出重挂，进场动画重走；面板在屏幕内居中 -->
     <div :key="session" class="switcher-panel radius-window" :class="{ 'switcher-exit': exiting }">
-      <!-- MRU 平铺：每个窗口一张瓦片（缩略图 + 左下角 app 图标 + 单行窗口标题），首项当前窗口、次项
+      <!-- MRU 平铺：每个窗口一张卡片（帧图铺满 + 底部悬浮 app 图标/标题），首项当前窗口、次项
            上一窗口（AltTab / Windows Alt+Tab 语义，不按 app 分组）；
-           TransitionGroup FLIP 承担关闭瓦片后的补位过渡，离场瓦片由 before-leave 钉在原位 -->
+           TransitionGroup FLIP 承担关闭卡片后的补位过渡，离场卡片由 before-leave 钉在原位 -->
       <TransitionGroup
         name="switcher-grid"
         tag="div"
@@ -25,16 +25,24 @@
           @click="activate(w)"
           @mouseenter="enterTile(i)"
         >
-          <div class="switcher-thumb radius-panel">
+          <div class="switcher-thumb">
             <img v-if="thumbOf(w)" :src="thumbOf(w)" alt="" class="switcher-shot" />
             <span v-else class="switcher-placeholder i-ri-window-line text-muted" />
-            <!-- app 图标叠在缩略图左下角；无缩略图时媒体井中央显示窗口占位图标 -->
-            <img
-              v-if="appOf(w.pid)?.icon"
-              :src="appOf(w.pid)?.icon ?? undefined"
-              alt=""
-              class="switcher-app-badge"
-            />
+            <!-- 浮层：48px app 图标 + 单行窗口标题 pill，悬浮在帧图底部 -->
+            <div class="switcher-overlay">
+              <img
+                v-if="appOf(w.pid)?.icon"
+                :src="appOf(w.pid)?.icon ?? undefined"
+                alt=""
+                class="switcher-overlay-icon"
+              />
+              <span v-else class="switcher-overlay-icon i-ri-window-line text-muted" />
+              <div class="switcher-overlay-bar">
+                <span class="switcher-title" :title="w.title || appOf(w.pid)?.app">
+                  {{ w.title || appOf(w.pid)?.app }}
+                </span>
+              </div>
+            </div>
             <BaseButton
               v-if="sel === i"
               variant="default"
@@ -44,11 +52,6 @@
               @mousedown.prevent
               @click.stop="closeWindow(i)"
             />
-          </div>
-          <div class="switcher-caption">
-            <span class="switcher-title" :title="w.title || appOf(w.pid)?.app">
-              {{ w.title || appOf(w.pid)?.app }}
-            </span>
           </div>
         </div>
       </TransitionGroup>
@@ -82,9 +85,9 @@ const data = ref<SwitcherData | null>(null)
 const thumbs = reactive(new Map<number, string>())
 /** MRU 平铺序（定序权威在 Rust，这里不重排） */
 const windows = computed(() => data.value?.windows ?? [])
-/** pid → app 身份（名称 + 图标）：图标每 app 下发一次，瓦片按窗口 pid 取用 */
+/** pid → app 身份（名称 + 图标）：图标每 app 下发一次，卡片按窗口 pid 取用 */
 const apps = computed(() => new Map((data.value?.apps ?? []).map((a) => [a.pid, a])))
-/** 选中瓦片的平铺下标 */
+/** 选中卡片的平铺下标 */
 const sel = ref(0)
 const session = ref(0)
 /** 切换器视图显隐：与顶部布局条同窗，独立控制 */
@@ -111,19 +114,19 @@ function appOf(pid: number): SwitcherApp | undefined {
   return apps.value.get(pid)
 }
 
-/** 悬浮瓦片：选中（不切换，点击才切换） */
+/** 悬浮卡片：选中（不切换，点击才切换） */
 function enterTile(i: number) {
   if (hoverReady()) sel.value = i
 }
 
-/** 在场瓦片（排除离场中的）：DOM 序 = 数据序，下标即选中下标 */
+/** 在场卡片（排除离场中的）：DOM 序 = 数据序，下标即选中下标 */
 function liveTiles(): HTMLElement[] {
   return Array.from(
     document.querySelectorAll<HTMLElement>('.switcher-tile:not(.switcher-grid-leave-active)'),
   )
 }
 
-/** 待离场瓦片的布局位（`removeWindow` 在 splice 前记录）：`leave-active` 脱流为 absolute
+/** 待离场卡片的布局位（`removeWindow` 在 splice 前记录）：`leave-active` 脱流为 absolute
  *  后静态位在居中 flex 容器里会跳向中央，before-leave 按此钉回原位再淡出 */
 let leavingPos: { left: number; top: number } | null = null
 
@@ -140,7 +143,7 @@ function move(delta: number) {
   sel.value = step(sel.value, windows.value.length, delta)
 }
 
-/** 上下移动：几何取自在场瓦片（DOM 序 = 数据序），行 / 列判定在纯逻辑 rowTarget */
+/** 上下移动：几何取自在场卡片（DOM 序 = 数据序），行 / 列判定在纯逻辑 rowTarget */
 function moveRow(delta: 1 | -1) {
   const pos = liveTiles().map((el) => ({ top: el.offsetTop, left: el.offsetLeft }))
   sel.value = rowTarget(pos, sel.value, delta)
@@ -155,7 +158,7 @@ function activate(w: SwitcherWindow | undefined) {
   })
 }
 
-/** 关闭指定瓦片的窗口；成功后本地移除并顺延选中，不关闭面板 */
+/** 关闭指定卡片的窗口；成功后本地移除并顺延选中，不关闭面板 */
 async function closeWindow(i: number) {
   if (closing.value) return
   const w = windows.value[i]
@@ -209,8 +212,8 @@ function handleShow() {
   data.value = d
   thumbs.clear()
   switching.value = false
-  // 上一次离场瓦片的钉位坐标：正常由 before-leave 消费置空，跨会话残留会把旧坐标
-  // 钉到新面板的离场瓦片上
+  // 上一次离场卡片的钉位坐标：正常由 before-leave 消费置空，跨会话残留会把旧坐标
+  // 钉到新面板的离场卡片上
   leavingPos = null
   // 初始选中权威在 Rust：主窗隐藏（从别的 app 唤出）且前台 app 有窗口入列 → 次项
   // （上一窗口）；否则（从主界面唤出 / 前台 app 无窗口）首项已是上一窗口，选首项
@@ -287,7 +290,7 @@ function onKey(e: KeyboardEvent) {
   if (e.key === 'Tab') e.preventDefault()
 }
 
-// 选中瓦片跟随滚动：瓦片进视口（两轴 nearest，不抢滚动容器的其它位置）
+// 选中卡片跟随滚动：卡片进视口（两轴 nearest，不抢滚动容器的其它位置）
 watch(sel, async () => {
   await nextTick()
   liveTiles()[sel.value]?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
@@ -333,10 +336,10 @@ onUnmounted(() => {
 /* 面 = 实底 panel（完全不透桌面）+ 中性描边 + shadow-overlay：
    与桌面明确分层；不使用 backdrop-filter，避免透明窗上的采样闪烁。 */
 .switcher-panel {
-  /* 5 列大瓦片：瓦片宽与面板上限同源计算，避免列数、内边距、间距三者各写一份而脱钩。
+  /* 5 列大卡片：卡片宽与面板上限同源计算，避免列数、内边距、间距三者各写一份而脱钩。
      扣除项 = 左右内边距 ×2 + 描边 ×2 + 4 道列距 + 2px 余量（防亚像素取整把第 5 列
      挤到下一行）；面板 width: max-content，少窗时随内容收缩、多窗时正好 5 列。
-     列距 14、行距 24：行与行之间夹着上一行标题行，需要比列间更松才不粘连。 */
+     列距 14、行距 24：行与行之间留呼吸，需要比列间更松才不粘连。 */
   --switcher-col-gap: 14px;
   --switcher-row-gap: 24px;
   --switcher-pad: 14px;
@@ -352,7 +355,7 @@ onUnmounted(() => {
   width: max-content;
   box-sizing: border-box;
   max-width: min(92vw, 1600px);
-  /* 居中呈现：上下各留 48px 呼吸位，超出由瓦片网格内部滚动 */
+  /* 居中呈现：上下各留 48px 呼吸位，超出由卡片网格内部滚动 */
   max-height: calc(100vh - 96px);
   padding: var(--switcher-pad);
   overflow: hidden;
@@ -391,17 +394,24 @@ onUnmounted(() => {
   gap: var(--switcher-row-gap) var(--switcher-col-gap);
   overflow-y: auto;
   min-height: 0;
-  /* 离场脱流瓦片（switcher-grid-leave-active）的包含块：不定位会漂到更高祖先
+  /* 离场脱流卡片（switcher-grid-leave-active）的包含块：不定位会漂到更高祖先
      （面板 pop 动画的 transform 期间还会临时改变包含块），FLIP 定位不确定 */
   position: relative;
 }
 .switcher-tile {
   position: relative;
   width: var(--switcher-tile);
-  /* 不收缩：固定瓦片宽参与换行，否则第 5 列会被 flex 挤窄成不齐的宽度 */
+  /* 卡片：帧图铺满，底部信息层悬浮其上；描边与圆角统一由卡片承担，
+     选中只换卡片描边色。overflow:hidden 让帧图 / 浮层跟随卡片圆角裁切。 */
+  overflow: hidden;
+  background: var(--color-fill-4);
+  border: 2px solid var(--color-border);
+  border-radius: var(--radius-panel);
+  transition: border-color var(--duration-fast) var(--ease-out);
+  /* 不收缩：固定卡片宽参与换行，否则第 5 列会被 flex 挤窄成不齐的宽度 */
   flex: none;
 }
-/* 瓦片阵列 FLIP 布局过渡（关闭瓦片后兄弟平滑补位）。被移除的瓦片脱流让兄弟
+/* 卡片阵列 FLIP 布局过渡（关闭卡片后兄弟平滑补位）。被移除的卡片脱流让兄弟
    即刻滑入新位；脱流静态位在居中容器会跳向中央，由 before-leave 钉回原位。 */
 .switcher-grid-move {
   transition: transform 0.24s var(--ease-out);
@@ -425,21 +435,16 @@ onUnmounted(() => {
   opacity: 0;
   transform: scale(0.86);
 }
-/* 缩略图 = 媒体井：面板是实底 panel-fill，fill-ctrl（6%）+ divider（10%）在其上
-   过浅不可辨（浅色面板 × 浅色井观感不清的回归记录）——井底加深一档 fill-8，
-   描边升到控件级 border 且**恒 2px**：选中态只换描边色（见下），环就是描边本身，
-   没有第二层盒——外沿 / 圆角 / 媒体可见区在选中前后构造上完全一致。
+/* 媒体井：卡片上半部的 16:10 帧图；井底 fill-8，顶部圆角由卡片 overflow 裁切。
    子元素（缩略图 / 占位 / 关闭钮）全部绝对定位，无流内子元素。 */
 .switcher-thumb {
   position: relative;
   aspect-ratio: 16 / 10;
   overflow: hidden;
   background: var(--color-fill-8);
-  border: 2px solid var(--color-border);
-  transition: border-color var(--duration-fast) var(--ease-out);
 }
-/* 缩略图等比铺满瓦片、顶对齐裁切：窗口顶部（标题栏 / 工具栏）信息优先，
-   高窗裁底部、宽窗裁两侧，所有瓦片等高成整齐网格（圆角由井的 overflow 裁切） */
+/* 缩略图等比铺满卡片、顶对齐裁切：窗口顶部（标题栏 / 工具栏）信息优先，
+   高窗裁底部、宽窗裁两侧，所有卡片等高成整齐网格（圆角由井的 overflow 裁切） */
 .switcher-shot {
   position: absolute;
   inset: 0;
@@ -459,9 +464,9 @@ onUnmounted(() => {
   object-fit: contain;
   opacity: 0.55;
 }
-/* 选中 = 描边换色（设计系统「聚焦只改边框色」同源，同 ui-field / ui-chip）。
-   环与描边同一盒，不存在内缩 / 角缝 / 选中时媒体被盖掉 1px 的可能。 */
-.switcher-tile-selected .switcher-thumb {
+/* 选中 = 卡片描边换色（设计系统「聚焦只改边框色」同源）：描边包住帧图与
+   底部浮层，环与卡片同一盒，无第二道环 / 角缝。 */
+.switcher-tile-selected {
   border-color: var(--focus-ring-color);
 }
 .switcher-tile-selected .switcher-placeholder {
@@ -469,11 +474,11 @@ onUnmounted(() => {
 }
 /* 浮在缩略图上的关闭钮：复用通用 BaseButton（soft-chip 交互 + a11y），
    收小为 20px 圆形小钮（icon 走 !text-xs 单源覆盖）；面必须实底不透出截图，
-   并加 elevation 与瓦片分离。 */
+   并加 elevation 与卡片分离。 */
 .switcher-close {
   position: absolute;
-  top: 6px;
-  left: 6px;
+  top: 4px;
+  left: 4px;
   width: 20px;
   height: 20px;
   padding: 0;
@@ -492,31 +497,69 @@ onUnmounted(() => {
   border-color: var(--panel-border-hover) !important;
   box-shadow: var(--shadow-dialog);
 }
-/* app 图标：叠在媒体井左下角，替代原来的说明行图标；pointer-events 穿透到瓦片，
-   drop-shadow 走 --shadow-ink token，浅色截图上也能辨出图标轮廓。 */
-.switcher-app-badge {
+/* 帧图上的底部浮层：48px app 图标 + 单行标题 pill。
+   浮层本身 pointer-events:none（不挡卡片点击）；标题单独恢复 pointer-events
+   以保留原生 title 悬浮看全，点击仍冒泡到卡片。
+   左缘 4px = 关闭钮 left 4px（图标左缘对齐关闭钮）；右缘 10px：
+   左侧图标 PNG 带透明边、视觉偏小，右侧外部略留大一点做视觉平衡。 */
+.switcher-overlay {
   position: absolute;
-  left: 10px;
-  bottom: 10px;
-  width: 30px;
-  height: 30px;
+  left: 4px;
+  right: 10px;
+  bottom: 4px;
+  height: 48px;
   pointer-events: none;
-  filter: drop-shadow(0 1px 2px rgb(var(--shadow-ink) / 0.45));
 }
-/* 单行窗口标题：应用名已去掉，13px / 500 / 主色，单行省略号 + title 悬浮看全，
-   为空回退 app 名。 */
-.switcher-caption {
-  margin-top: 8px;
+.switcher-overlay-icon {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  z-index: 1;
+  width: 48px;
+  height: 48px;
+  filter: drop-shadow(0 2px 6px rgb(var(--shadow-ink) / 0.5));
+}
+/*
+ * 标题 pill：左侧伸进图标下层（left 24px = 图标一半），图标盖住 pill 左段；
+ * padding-left 28px = 图标 48px + 4px 间隙 − pill 左缘 24px，文字从图标右侧
+ * 4px 起，不被遮挡。pill 高 24px、字号 12px、右内距 8px；bottom 8px 比
+ * 一个圆角半径（--radius-ctrl）再上移一点。宽度 fit-content，随标题长度收缩。
+ */
+.switcher-overlay-bar {
+  position: absolute;
+  left: 24px;
+  bottom: 8px;
+  z-index: 0;
+  display: flex;
+  align-items: center;
+  /* 宽度随文字收缩；最多到浮层右缘，超长标题再省略 */
+  width: fit-content;
+  max-width: calc(100% - 24px);
+  height: 24px;
+  /* 左侧 28px 已含图标 48px + 4px 视觉间隙 − 左伸 24px；右侧内距回到 8px，
+     外部间距由浮层 right:10px 控制 */
+  padding: 0 8px 0 28px;
+  /* 实底面板 + 描边/较大阴影：浮在截图上的可读性优先，不再透出画面 */
+  background: var(--panel-fill);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius-ctrl);
+  box-shadow: var(--shadow-dialog);
 }
 .switcher-title {
   display: block;
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1.3;
   color: var(--color-text-primary);
   text-overflow: ellipsis;
   white-space: nowrap;
+  /* 字形视觉重心偏低，上移 1px 与 pill 几何中心对齐 */
+  transform: translateY(-1px);
+  /* 恢复命中以保留原生 title tooltip；点击冒泡到卡片，不改变激活语义 */
+  pointer-events: auto;
 }
 .switcher-warn {
   padding: 6px 6px 4px;

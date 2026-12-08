@@ -46,14 +46,14 @@ export function clampIndex(index: number, len: number): number {
   return Math.min(Math.max(index, 0), len - 1)
 }
 
-/** 瓦片在网格里的布局位置（`offsetTop` / `offsetLeft`，同一包含块；DOM 序 = 数据序） */
+/** 卡片在网格里的布局位置（`offsetTop` / `offsetLeft`，同一包含块；DOM 序 = 数据序） */
 export interface TilePos {
   top: number
   left: number
 }
 
 /**
- * `↑↓` 的目标下标：按实际换行取上 / 下一行（首尾行环形）中水平最近的瓦片——末行不满时
+ * `↑↓` 的目标下标：按实际换行取上 / 下一行（首尾行环形）中水平最近的卡片——末行不满时
  * 对齐最近列；只有一行时退化为环形步进 ±1，方向键在单行面板上不「没反应」
  */
 export function rowTarget(pos: TilePos[], index: number, delta: 1 | -1): number {
