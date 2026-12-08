@@ -8,7 +8,7 @@
   >
     <!-- :key 会话自增：每次唤出重挂，进场动画重走；面板在屏幕内居中 -->
     <div :key="session" class="switcher-panel radius-window" :class="{ 'switcher-exit': exiting }">
-      <!-- MRU 平铺：每个窗口一张瓦片（缩略图 + app 图标 + 标题），首项当前窗口、次项
+      <!-- MRU 平铺：每个窗口一张瓦片（缩略图 + 左下角 app 图标 + 单行窗口标题），首项当前窗口、次项
            上一窗口（AltTab / Windows Alt+Tab 语义，不按 app 分组）；
            TransitionGroup FLIP 承担关闭瓦片后的补位过渡，离场瓦片由 before-leave 钉在原位 -->
       <TransitionGroup
@@ -27,13 +27,14 @@
         >
           <div class="switcher-thumb radius-panel">
             <img v-if="thumbOf(w)" :src="thumbOf(w)" alt="" class="switcher-shot" />
+            <span v-else class="switcher-placeholder i-ri-window-line text-muted" />
+            <!-- app 图标叠在缩略图左下角；无缩略图时媒体井中央显示窗口占位图标 -->
             <img
-              v-else-if="appOf(w.pid)?.icon"
+              v-if="appOf(w.pid)?.icon"
               :src="appOf(w.pid)?.icon ?? undefined"
               alt=""
-              class="switcher-placeholder"
+              class="switcher-app-badge"
             />
-            <span v-else class="switcher-placeholder i-ri-window-line text-muted" />
             <BaseButton
               v-if="sel === i"
               variant="default"
@@ -45,19 +46,9 @@
             />
           </div>
           <div class="switcher-caption">
-            <img
-              v-if="appOf(w.pid)?.icon"
-              :src="appOf(w.pid)?.icon ?? undefined"
-              alt=""
-              class="switcher-app-icon"
-            />
-            <span v-else class="switcher-app-icon i-ri-window-line text-muted" />
-            <div class="switcher-text">
-              <span v-if="appOf(w.pid)?.app" class="switcher-app">{{ appOf(w.pid)?.app }}</span>
-              <span class="switcher-title" :title="w.title || undefined">
-                {{ w.title || appOf(w.pid)?.app }}
-              </span>
-            </div>
+            <span class="switcher-title" :title="w.title || appOf(w.pid)?.app">
+              {{ w.title || appOf(w.pid)?.app }}
+            </span>
           </div>
         </div>
       </TransitionGroup>
@@ -345,7 +336,7 @@ onUnmounted(() => {
   /* 5 列大瓦片：瓦片宽与面板上限同源计算，避免列数、内边距、间距三者各写一份而脱钩。
      扣除项 = 左右内边距 ×2 + 描边 ×2 + 4 道列距 + 2px 余量（防亚像素取整把第 5 列
      挤到下一行）；面板 width: max-content，少窗时随内容收缩、多窗时正好 5 列。
-     列距 14、行距 24：行与行之间夹着上一行的说明行，需要比列间更松才不粘连。 */
+     列距 14、行距 24：行与行之间夹着上一行标题行，需要比列间更松才不粘连。 */
   --switcher-col-gap: 14px;
   --switcher-row-gap: 24px;
   --switcher-pad: 14px;
@@ -501,45 +492,29 @@ onUnmounted(() => {
   border-color: var(--panel-border-hover) !important;
   box-shadow: var(--shadow-dialog);
 }
-/* 说明行：41px app 图标 + 右侧「应用名 / 说明」两行，垂直居中。
-   Apple 图标 PNG 自带约 10% 透明边距（64px 画布里可见图形约 57px，约 0.89），41px 盒子
-   实际画出 ~37px；右侧两行文本块 13×1.3 + 1 + 12×1.3 = 33.5px——图标刻意略高出约 3.5px，
-   作为「哪个 app」的识别锚点，视觉上不显小。应用名加粗深色作主信息，说明小一号 + 浅色
-   退后；两行之间留 1px gap，配合 1.3 行高的 leading，说明行紧凑，呼吸留给瓦片行距（24px）。
-   标题单行省略号 + title 悬浮看全。 */
+/* app 图标：叠在媒体井左下角，替代原来的说明行图标；pointer-events 穿透到瓦片，
+   drop-shadow 走 --shadow-ink token，浅色截图上也能辨出图标轮廓。 */
+.switcher-app-badge {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  width: 30px;
+  height: 30px;
+  pointer-events: none;
+  filter: drop-shadow(0 1px 2px rgb(var(--shadow-ink) / 0.45));
+}
+/* 单行窗口标题：应用名已去掉，13px / 500 / 主色，单行省略号 + title 悬浮看全，
+   为空回退 app 名。 */
 .switcher-caption {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 10px;
-  color: var(--color-text-primary);
-}
-.switcher-app-icon {
-  width: 41px;
-  height: 41px;
-  flex: none;
-}
-.switcher-text {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-.switcher-app {
-  overflow: hidden;
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.3;
-  color: var(--color-text-primary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  margin-top: 8px;
 }
 .switcher-title {
+  display: block;
   overflow: hidden;
-  font-size: 12px;
+  font-size: 13px;
+  font-weight: 500;
   line-height: 1.3;
-  color: var(--color-text-muted);
+  color: var(--color-text-primary);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
