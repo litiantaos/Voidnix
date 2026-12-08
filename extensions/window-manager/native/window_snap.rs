@@ -74,7 +74,9 @@ mod inner {
     const PANEL_TOP_GAP: f64 = 8.0;
     /// 触发后必须在此时长内把鼠标移进面板，否则视为只是路过，自动收起——
     /// 否则鼠标停在菜单栏（触发区内）时面板会常驻并占着 key。
-    const HOVER_ENTER_GRACE_MS: u64 = 500;
+    /// 面板顶边在菜单栏下方（约 47px），500ms 内从屏幕顶缘移到面板对慢速手不够；
+    /// 2s 给足「看到面板 → 下移进入」的余量，同时路过顶部的面板不会久留。
+    const HOVER_ENTER_GRACE_MS: u64 = 2000;
     /// 面板可交互区外扩：鼠标贴着面板边缘 / 在面板下方 10px 内仍视为在面板上。
     const PANEL_HIT_MARGIN: f64 = 10.0;
     /// 面板呈现期间的指针看护间隔（轮询 hover / 移出检测）。
@@ -150,6 +152,16 @@ mod inner {
             && mx <= rect.origin.x + rect.size.width + PANEL_HIT_MARGIN
             && my >= rect.origin.y - PANEL_HIT_MARGIN
             && my <= rect.origin.y + rect.size.height + PANEL_HIT_MARGIN
+    }
+
+    /// 面板接近通道：面板横向范围内、从面板下缘（含 10px）直到屏幕顶的竖直带。
+    /// 触发后鼠标沿这条通道下移即可进入面板；离开通道视为放弃，立即收起。
+    fn is_in_approach_area(mx: f64, my: f64, screen: &ScreenInfo) -> bool {
+        let rect = compute_panel_rect(screen);
+        mx >= rect.origin.x - PANEL_HIT_MARGIN
+            && mx <= rect.origin.x + rect.size.width + PANEL_HIT_MARGIN
+            && my >= rect.origin.y - PANEL_HIT_MARGIN
+            && my <= screen.y + screen.height
     }
 
     /// 当前指针是否已在布局面板内（主线程）。
@@ -266,17 +278,25 @@ mod inner {
                         return;
                     }
                     let (mx, my) = get_mouse_location();
-                    let in_panel =
-                        find_screen_for_point(mx, my).is_some_and(|s| is_in_panel_area(mx, my, &s));
+                    let screen = find_screen_for_point(mx, my);
+                    let in_panel = screen.as_ref().is_some_and(|s| is_in_panel_area(mx, my, s));
                     if in_panel {
                         ENTERED.store(true, Ordering::SeqCst);
                         forward_mouse_to_snap_panel(mx, my);
                     } else {
                         let entered = ENTERED.load(Ordering::SeqCst);
+                        // 未进入时只在「接近通道」（触发区 → 面板的竖直带）内等待；
+                        // 已离开通道说明用户放弃，立即收起，避免长宽限让面板久留。
+                        let in_approach = screen
+                            .as_ref()
+                            .is_some_and(|s| is_in_approach_area(mx, my, s));
                         let elapsed = lock_or_recover(&SHOWN_AT)
                             .map(|t| t.elapsed())
                             .unwrap_or_default();
-                        if entered || elapsed >= Duration::from_millis(HOVER_ENTER_GRACE_MS) {
+                        if entered
+                            || !in_approach
+                            || elapsed >= Duration::from_millis(HOVER_ENTER_GRACE_MS)
+                        {
                             hide_panel_now(&app_for_main);
                         }
                     }
@@ -370,12 +390,16 @@ mod inner {
                 forward_mouse_to_snap_panel(mx, my);
                 return;
             }
-            // 进入前留给鼠标从触发区下移到面板的宽限；超时收起由看护线程兜底
-            //（面板呈现后 mouseMoved 事件不可靠，事件路径仅作快速响应）
+            // 进入前只在「接近通道」（触发区 → 面板的竖直带）内等待；超时收起由
+            // 看护线程兜底（面板呈现后 mouseMoved 事件不可靠，事件路径仅作快速响应）
+            let in_approach = screen
+                .as_ref()
+                .is_some_and(|s| is_in_approach_area(mx, my, s));
             let elapsed = lock_or_recover(&SHOWN_AT)
                 .map(|t| t.elapsed())
                 .unwrap_or_default();
             if ENTERED.load(Ordering::SeqCst)
+                || !in_approach
                 || elapsed >= Duration::from_millis(HOVER_ENTER_GRACE_MS)
             {
                 if let Some(app) = lock_or_recover(&APP).clone() {

@@ -643,7 +643,8 @@ def test_snap_panel(rc: ResultCollector):
     move_mouse_to_snap_trigger(w / 2, h * 0.75)
     time.sleep(0.3)
     move_mouse_to_snap_trigger(w / 2, 2)
-    time.sleep(1.1)
+    # 进入宽限 2s：等待超过宽限再判定（留 0.6s 余量）
+    time.sleep(2.6)
     if not is_snap_panel_visible():
         rc.add_pass('wm-overlay', '悬停顶部未进入面板时自动收起')
     else:
