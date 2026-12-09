@@ -142,7 +142,7 @@ LaunchAgent 常驻方案，监控 release 构建主进程 + 扩展子进程的 R
 
 ## 发布管道与代码签名
 
-正式版发布走 `.github/workflows/release.yml`（`git tag v*` 触发，`tauri-action` 打包；工作流内仅保留 `check:drift` 构建完整性校验（`extensions.rs` 生成产物与命令注册一致性是打包正确性前提，漂移时构建仍成功、静默缺注册，并行跑的 main CI 事后拦截拦不住已发布的 release），lint/typecheck/双端测试不再重复 main CI——tag 指向的 commit 与 main 同源、push 时 main CI 已全量覆盖，重复跑纯属第二套编译耗时约 6 分钟；发布纪律为 tag 仅打在本地 precommit 全绿的 commit 上）。
+正式版发布走 `.github/workflows/release.yml`（`git tag v*` 触发，`tauri-action` 打包；工作流内显式校验仅保留 `check:drift`——与 beforeBuildCommand 的 `bun run build` 首段重复，作凭证注入前的 fail-fast，漂移本身即构建失败、不会静默缺注册；其余独立校验步骤不再重复 main CI——tag 指向的 commit 与 main 同源、push 时 main CI 已全量覆盖，重跑纯属第二套编译耗时约 6 分钟，其中 lint/typecheck 仍随 `bun run build` 在构建内执行，真正不再门控 release 的是 fmt/clippy/单元测试/e2e；发布纪律为 tag 仅打在本地 precommit 全绿的 commit 上）。
 
 **DMG 安装引导**：`bundle.macOS.dmg` 配背景图 `icons/dmg-background.png`（拖拽引导：accent 箭头 + 一句话，图标槽位由 Finder 渲染）。图由 `bun run generate:dmg-bg`（`scripts/gen-dmg-background.py`）生成，@2x 1320×800 + pHYs 144dpi（Finder 按内嵌 DPI 折算逻辑 660×400pt，retina 全分辨率）。实测几何（macOS 26）：660×400pt 窗口 = 32pt 标题栏 + 340pt 背景绘制区 + 28pt 隐藏状态栏白带，图标位置为内容区坐标的中心点，渐变须在 340pt 内淡出到纯白衔接白带；改布局须同步 tauri.conf.json dmg 段与生成脚本。背景与图标定位经 Finder AppleScript 写入 .DS_Store，tauri-bundler 检测到 CI 环境默认跳过该步骤（产物退化为白背景默认排列），release.yml 已设 `TAURI_BUNDLER_DMG_IGNORE_CI=true` 强制执行（取值须为 true，1 无效），勿删。
 
@@ -150,7 +150,7 @@ LaunchAgent 常驻方案，监控 release 构建主进程 + 扩展子进程的 R
 
 - CI 凭证走 GitHub secrets（签名 `APPLE_CERTIFICATE` / `APPLE_CERTIFICATE_PASSWORD` / `APPLE_SIGNING_IDENTITY` 同 `.env`，公证 `APPLE_ID` / `APPLE_PASSWORD`（app 专用密码）/ `APPLE_TEAM_ID`），两组各配齐才经前置步骤写入 `GITHUB_ENV`——GitHub 对未配置的 secrets 注入空字符串，tauri-bundler 以 `var_os` 判定会把空串当已配置致构建硬失败，缺省则 bundler 自动退回 adhoc/跳过公证（仅警告）；公证配齐时 tauri-bundler 在 build 阶段自动公证 + staple
 - 本地 `deploy.sh` 同款：build 阶段 bundler 已自动公证，第 3 步先 `stapler validate` 通过即跳过手动 submit（防重复公证浪费配额），未 staple 才兜底 notarytool submit + staple
-- 两端在打包后均断言 `TeamIdentifier=NB22FJ9QD3` 硬拦 adhoc（build 环境静默退化）；非 Developer ID Application 证书仅警告放行（Apple Development 开发证书 DR 稳定可部署，代价见下）
+- 两端在打包后均断言 `TeamIdentifier=NB22FJ9QD3` 硬拦 adhoc（build 环境静默退化）；非 Developer ID Application 证书仅警告放行（Apple Development 开发证书 DR 稳定可部署，代价见下）。CI 的断言位于 tauri-action 之后，而该步骤内已建 Release 并上传产物——故以 draft 建 Release、断言通过后末步才转正式发布（非 draft 时断言失败 Release 已公开且立即成为 updater 的 latest，硬拦形同虚设；draft 重跑语义基于 tauri-action v0.6.x）；`stapler validate` 与 `deploy.sh` 同款按公证三件套齐备判定，仅凭 `APPLE_TEAM_ID` 会对未公证产物断言失败
 - 当前无 Apple Developer Program 订阅：CI 与本地均未公证（签名走免费 Apple Development 证书，TeamIdentifier 稳定保 TCC 跨版本关联），CI 日志的 skipping notarization 警告是预期状态、非配置漂移；未公证走手动添加授权分流（见下条），订阅补配前无需为该警告处理（配齐公证组后自动恢复公证 + staple）
 
 **TCC 权限与公证分流（macOS 15+）**：未公证应用经 API 请求写入的辅助功能/屏幕录制条目**无效**（开关打开也不生效），系统设置手动「+ 添加」的条目**有效**。授权入口按 `check_app_notarized`（stapler validate 本地检测 + 一次性缓存）分流：公证版先走 API 请求（一键允许）；手动档（未公证三权限，或完全磁盘——无 API 请求路径）跳过请求直达系统设置（`open_privacy_settings` **授权会话**）。授权会话时序、主窗避让、重启确认弹窗检测、前端钉住/linger、拖拽指引浮窗等实现细节见 [docs/permissions.md](docs/permissions.md)。dev 构建（adhoc）同属未公证档，TCC 恢复法：`tccutil reset Accessibility com.litiantao.voidnix.dev`（或 `ScreenCapture`）。完全磁盘与「文件与文件夹」权限不查公证，不受此影响。

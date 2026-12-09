@@ -27,16 +27,17 @@ jobs:
       - name: 安装前端依赖
         run: bun install
 
-      # 构建完整性漂移校验保留在 release 本地执行：extensions.rs 生成产物与命令注册
-      # 一致性是打包正确性前提（漂移时构建照样成功、静默缺注册），并行跑的 main CI
-      # 事后拦截拦不住已发布的 release。check:drift 全套实测仅数秒，必须保留。
+      # 显式 fail-fast（与构建内重复）：下方 beforeBuildCommand 的 `bun run build` 首段同样
+      # 执行 check:drift，漂移即构建失败、不会静默缺注册；本步骤仅数秒，价值在于凭证注入前
+      # 以独立步骤暴露，且不依赖 build 脚本的组成。
       - name: 漂移校验（构建完整性）
         run: bun run check:drift
 
-      # 其余校验（lint/typecheck/双端测试/e2e）不在此重复 main CI（ci.yml）：tag 指向的
-      # commit 与 main 同源，push 时 main CI 已全量执行，release 重跑纯属重复编译
-      # （实测约 6 分钟，主因 Rust 测试的 test profile 第二套编译）；
-      # 发布纪律为 tag 仅打在本地 precommit 全绿的 commit 上，构建期错误仍由打包拦截。
+      # 其余校验不以独立步骤重复 main CI（ci.yml）：tag 指向的 commit 与 main 同源，push 时
+      # main CI 已全量执行，重跑纯属第二套编译（实测约 6 分钟，主因 Rust 测试的 test profile
+      # 第二套编译）。lint/typecheck 仍随 beforeBuildCommand 的 `bun run build` 在构建内执行
+      # （lint 为写盘版）；真正不再门控 release 的是 fmt/clippy/单元测试/e2e——发布纪律为
+      # tag 仅打在本地 precommit 全绿的 commit 上，构建期错误仍由打包拦截。
 
       # 凭证经 GITHUB_ENV 按组（签名三件套 / 公证三件套）配齐才注入：GitHub 对未配置的
       # secrets 注入空字符串，tauri-bundler 以 var_os 判定会把空串当已配置（空凭证走
@@ -66,7 +67,11 @@ jobs:
             echo "APPLE_TEAM_ID=$APPLE_TEAM_ID" >> "$GITHUB_ENV"
           fi
 
+      # 先 draft、后校验、再发布：本步骤内即建 Release 并上传产物，签名断言位于其后——非 draft
+      # 时断言失败 Release 已公开且立即成为 updater 的 latest，硬拦形同虚设；draft 对用户与
+      # updater 不可见，断言通过后由末步转正式。
       - name: 构建并打包（zsh binary 经 bundle.resources 自动嵌入）
+        id: build
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -82,15 +87,13 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: ${{ github.ref_name }}
-          releaseDraft: false
+          releaseDraft: true
           prerelease: false
           includeUpdaterJson: true
 
       # adhoc 硬拦（同 deploy.sh 防线）：TCC 权限模型依赖非 adhoc 签名，secrets 漂移
-      # 导致的静默退化必须在 CI 暴露，不能带着失效权限发布
+      # 导致的静默退化必须在发布前暴露——此时 Release 仍是 draft，失败即停在不可见态
       - name: 校验产物签名（拦截 adhoc 回归）
-        env:
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           APP="src-tauri/target/release/bundle/macos/Voidnix.app"
           codesign --verify --deep --strict "$APP"
@@ -98,6 +101,16 @@ jobs:
           echo "$SIG_DUMP" | grep -E "Identifier|TeamIdentifier|Authority=Developer|flags"
           echo "$SIG_DUMP" | grep -q "TeamIdentifier=NB22FJ9QD3" \
             || { echo "错误：签名退化为 adhoc（缺少 TeamIdentifier=NB22FJ9QD3），TCC 权限将失效"; exit 1; }
-          if [ -n "$APPLE_TEAM_ID" ]; then
+          # 公证三件套齐备（前置凭证步骤已注入 GITHUB_ENV）时 bundler 已自动公证 + staple，断言
+          # ticket；判定与 deploy.sh 同款——仅凭 APPLE_TEAM_ID 会对未公证产物断言失败
+          if [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
             xcrun stapler validate "$APP"
           fi
+
+      # 上一步失败则本步不执行（步骤默认 success() 条件），Release 停留 draft
+      - name: 发布 Release（签名校验通过后 draft 转正式）
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${{ steps.build.outputs.releaseId }}" \
+            -F draft=false --jq '.html_url'
