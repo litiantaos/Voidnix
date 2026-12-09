@@ -23,10 +23,8 @@ use crate::runtime::lock_or_recover;
 /// 框架唯一的菜单栏托盘 id。
 const TRAY_ID: &str = "voidnix_menubar";
 
-/// 菜单栏图标显示高度（pt）：tray-icon 0.25 时代固定渲染的高度，升级后须主动保持。
-const TRAY_ICON_HEIGHT_PT: u32 = 18;
-
-/// 图标注入倍率（像素/point）：@2x 恰合 Retina 菜单栏。
+/// 菜单栏图标资产倍率：bar_icon.png 为 36px @2x，注入时以此倍率换算 pt（36/2 = 18pt，
+/// 即 tray-icon 0.25 时代固定渲染的高度；资产变更时须按 @2x 重新预制）。
 const TRAY_ICON_SCALE: f64 = 2.0;
 
 /// 框架基础项 id（打开主窗口，菜单首组）。
@@ -228,61 +226,24 @@ fn ensure_tray(app: &AppHandle) -> Result<(), String> {
         .on_menu_event(dispatch_event)
         .build(app)
         .map_err(|e| e.to_string())?;
-    // tray-icon 0.27 起图标按自然尺寸（px/scale）显示并封顶 22pt，而 tauri builder
-    // 转换图标时固定 scale=1（64px 母图落到 22pt，比历史上固定 18pt 渲染大一圈）；
-    // 故不走 builder 的 icon 通道，改经 inner tray 以 @2x 注入模板图标，显示尺寸回到
-    // 18pt 且 Retina 下锐度不丢。注入在 build 同步段内、托盘可见前完成，无闪变。
-    let icon_px = (f64::from(TRAY_ICON_HEIGHT_PT) * TRAY_ICON_SCALE) as u32;
-    let rgba = downscale_rgba(src.rgba(), src.width(), src.height(), icon_px, icon_px);
-    let icon = tray_icon::Icon::from_rgba_with_scale(rgba, icon_px, icon_px, TRAY_ICON_SCALE)
-        .map_err(|e| e.to_string())?;
+    // tray-icon 0.27 起图标按调用方声明的逻辑尺寸（px/scale）显示并封顶 22pt（封顶仅防
+    // 图标撑破菜单栏、低于封顶的尺寸由调用方决定），但 tauri builder 转换图标时固定
+    // scale=1（其 Image 无 scale 通道，框架文档亦未给尺寸指引），图标资产直接走 builder
+    // 会落到 22pt。遵 tray-icon 的 from_rgba_with_scale 模型，改经 tauri 官方的
+    // with_inner_tray_icon 逃逸口注入，显示尺寸回到升级前的 18pt 且 Retina 下锐度不丢；
+    // 注入在 build 同步段内、托盘可见前完成，无闪变。
+    let icon = tray_icon::Icon::from_rgba_with_scale(
+        src.rgba().to_vec(),
+        src.width(),
+        src.height(),
+        TRAY_ICON_SCALE,
+    )
+    .map_err(|e| e.to_string())?;
     let res: Result<(), tray_icon::Error> = tray
         .with_inner_tray_icon(|inner| inner.set_icon_templated(Some(icon)))
         .map_err(|e| e.to_string())?;
     res.map_err(|e| e.to_string())?;
     Ok(())
-}
-
-/// RGBA 面积平均下采样（图标母图缩到注入尺寸；模板图标仅 alpha 参与显示，
-/// 四通道等权平均即可）。src 长度须为 sw*sh*4，dw/dh 非零。
-fn downscale_rgba(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
-    debug_assert_eq!(src.len(), (sw * sh * 4) as usize);
-    debug_assert!(dw > 0 && dh > 0);
-    let mut out = vec![0u8; (dw * dh * 4) as usize];
-    let (swf, shf) = (f64::from(sw), f64::from(sh));
-    for dy in 0..dh {
-        let y0 = f64::from(dy) * shf / f64::from(dh);
-        let y1 = f64::from(dy + 1) * shf / f64::from(dh);
-        for dx in 0..dw {
-            let x0 = f64::from(dx) * swf / f64::from(dw);
-            let x1 = f64::from(dx + 1) * swf / f64::from(dw);
-            let mut acc = [0f64; 4];
-            let mut weight_sum = 0f64;
-            for sy in y0.floor() as u32..y1.ceil() as u32 {
-                let oy = (f64::from(sy + 1).min(y1) - f64::from(sy).max(y0)).max(0.0);
-                if oy == 0.0 {
-                    continue;
-                }
-                for sx in x0.floor() as u32..x1.ceil() as u32 {
-                    let ox = (f64::from(sx + 1).min(x1) - f64::from(sx).max(x0)).max(0.0);
-                    let w = ox * oy;
-                    if w == 0.0 {
-                        continue;
-                    }
-                    let i = ((sy * sw + sx) * 4) as usize;
-                    for c in 0..4 {
-                        acc[c] += f64::from(src[i + c]) * w;
-                    }
-                    weight_sum += w;
-                }
-            }
-            let o = ((dy * dw + dx) * 4) as usize;
-            for c in 0..4 {
-                out[o + c] = (acc[c] / weight_sum).round() as u8;
-            }
-        }
-    }
-    out
 }
 
 /// 菜单点击分派：框架基础项直接处理（打开窗口 / 检查更新 emit 前端 / 退出），
@@ -361,27 +322,4 @@ fn entries_to_items(
         }
     }
     Ok(out)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::downscale_rgba;
-
-    #[test]
-    fn downscale_identity_keeps_pixels() {
-        let src: Vec<u8> = vec![10, 20, 30, 40, 50, 60, 70, 80];
-        assert_eq!(downscale_rgba(&src, 2, 1, 2, 1), src);
-    }
-
-    #[test]
-    fn downscale_averages_area() {
-        // 2x2 → 1x1：四像素等权面积平均（0+100+200+255）/4 = 138.75 → 139
-        let src: Vec<u8> = vec![
-            0, 0, 0, 0, //
-            100, 100, 100, 100, //
-            200, 200, 200, 200, //
-            255, 255, 255, 255,
-        ];
-        assert_eq!(downscale_rgba(&src, 2, 2, 1, 1), vec![139, 139, 139, 139]);
-    }
 }
