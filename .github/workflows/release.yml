@@ -27,9 +27,15 @@ jobs:
       - name: 安装前端依赖
         run: bun install
 
-      # 不在此重复 main CI（ci.yml）的校验：tag 指向的 commit 与 main 同源，push 时
-      # main CI 已全量执行漂移校验/lint/typecheck/双端测试/e2e，release 重跑同一批
-      # 校验纯属重复编译（实测约 7 分钟，主因 Rust 测试的 test profile 第二套编译）；
+      # 构建完整性漂移校验保留在 release 本地执行：extensions.rs 生成产物与命令注册
+      # 一致性是打包正确性前提（漂移时构建照样成功、静默缺注册），并行跑的 main CI
+      # 事后拦截拦不住已发布的 release。check:drift 全套实测仅数秒，必须保留。
+      - name: 漂移校验（构建完整性）
+        run: bun run check:drift
+
+      # 其余校验（lint/typecheck/双端测试/e2e）不在此重复 main CI（ci.yml）：tag 指向的
+      # commit 与 main 同源，push 时 main CI 已全量执行，release 重跑纯属重复编译
+      # （实测约 6 分钟，主因 Rust 测试的 test profile 第二套编译）；
       # 发布纪律为 tag 仅打在本地 precommit 全绿的 commit 上，构建期错误仍由打包拦截。
 
       # 凭证经 GITHUB_ENV 按组（签名三件套 / 公证三件套）配齐才注入：GitHub 对未配置的
