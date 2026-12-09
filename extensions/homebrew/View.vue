@@ -28,29 +28,20 @@
                 >
                 <span text="secondary" shrink="0">{{ formulaCount }} formula</span>
                 <span text="secondary" shrink="0">{{ caskCount }} cask</span>
-                <span v-if="outdatedCount > 0" text="warning" font="medium" shrink="0">{{
-                  t('homebrew.updates', { count: outdatedCount })
+                <span v-if="pendingOutdatedCount > 0" text="warning" font="medium" shrink="0">{{
+                  t('homebrew.updates', { count: pendingOutdatedCount })
                 }}</span>
               </BaseMeta>
             </template>
-            <!-- 运行中：按钮位滚动显示进度详情（步骤名 / 升级步骤的包名+计数；后台元数据刷新
-                 同位显示「刷新列表」），文案切换走纵向滚动 + 宽度渐变（宽度盒锁旧量新） -->
+            <!-- 运行中：按钮只报总数进度——升级步骤显示「完成数/总数」计数（包名不滚动进按钮，
+                 逐包进度归包行行尾条），其余步骤显示步骤名（后台元数据刷新同位「刷新列表」） -->
             <template v-if="status.has_update || refreshing" #trailing>
               <BaseButton
                 icon="i-ri-arrow-up-circle-line"
                 :loading="running"
                 @click.stop="run('update_upgrade')"
               >
-                <span ref="labelBoxRef" class="brew-label-box" @transitionend="onLabelWidthSettled">
-                  <Transition
-                    name="brew-roll"
-                    mode="out-in"
-                    @leave="onLabelLeave"
-                    @enter="onLabelEnter"
-                  >
-                    <span :key="updateButtonLabel" class="brew-label">{{ updateButtonLabel }}</span>
-                  </Transition>
-                </span>
+                {{ updateButtonLabel }}
               </BaseButton>
             </template>
           </BaseListItem>
@@ -113,6 +104,13 @@
                 }}</span>
               </BaseMeta>
             </template>
+            <!-- 逐包进度（并行下载下多行可同时在途）：仅在途项行尾跑马条，🍺 完成即撤条并
+                 脱离置顶组回正常位（见 packageItem）；行尾槽不改行高，进度出现不推挤列表 -->
+            <template v-if="item.upgradeState" #trailing>
+              <div class="shrink-0 w-20">
+                <BaseProgress :value="null" />
+              </div>
+            </template>
           </BaseListItem>
         </template>
       </BaseList>
@@ -139,6 +137,7 @@ import BaseListItem from '@/components/ui/BaseListItem.vue'
 import BaseMeta from '@/components/ui/BaseMeta.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseEmptyState from '@/components/ui/BaseEmptyState.vue'
+import BaseProgress from '@/components/ui/BaseProgress.vue'
 
 interface InstalledPackage {
   name: string
@@ -178,6 +177,8 @@ type ListItem =
       version: string
       new_version: string
       outdated: boolean
+      /** 升级逐包进度：仅在途（已启动未完成）有值，行尾跑马条；完成项撤条回正常位，不再有状态 */
+      upgradeState?: 'active'
     }
 
 const appStore = useAppStore()
@@ -189,9 +190,10 @@ const error = ref('')
 const running = ref(false)
 const runningStep = ref('')
 const runningOperation = ref('')
-/** 升级步骤的单包进度：🍺 行计数完成、Pouring/Downloading/Upgrading 行取当前包名（总数 = 列表过期数） */
-const upgradeDone = ref(0)
-const currentPackage = ref('')
+/** 升级步骤的逐包进度集（brew 下载可并行，多包可同时在途，禁止单值「当前包」模型）：
+ *  upgrading = 已见启动行未见 🍺，upgraded = 已见 🍺 完成行（均存归一化短名，与列表行匹配） */
+const upgradingPackages = ref<Set<string>>(new Set())
+const upgradedPackages = ref<Set<string>>(new Set())
 const refreshing = ref(false)
 const selectedIndex = ref(0)
 
@@ -206,51 +208,21 @@ const stepLabels = computed<Record<string, string>>(() => ({
   'services restart': t('homebrew.step.servicesRestart'),
 }))
 
-/** 更新按钮文案：空闲「更新」，运行中滚动进度详情——升级步骤显示当前包名 + 完成数/总数
- *  （包名未知或重挂载恢复时回落步骤名），其余步骤与服务操作显示步骤名 / 处理中 */
+/** 更新按钮文案：空闲「更新」；运行中升级步骤只显示完成数/总数计数（逐包进度归行尾条，
+ *  按钮不滚动包名；计数未知——重挂载恢复态无逐包集——回落步骤名），其余步骤与服务操作
+ *  显示步骤名 / 处理中（后台元数据刷新经 step=update 同样落「刷新列表」） */
 const updateButtonLabel = computed(() => {
   if (!running.value) return t('homebrew.update')
   if (
     runningOperation.value === 'update_upgrade' &&
     runningStep.value === 'upgrade' &&
-    currentPackage.value &&
-    outdatedCount.value > 0
+    outdatedCount.value > 0 &&
+    (upgradingPackages.value.size > 0 || upgradedPackages.value.size > 0)
   ) {
-    return `${currentPackage.value} ${upgradeDone.value}/${outdatedCount.value}`
+    return `${upgradeDone.value}/${outdatedCount.value}`
   }
   return stepLabels.value[runningStep.value] || t('homebrew.processing')
 })
-
-// ── 文案宽度过渡（auto↔px 无 CSS 过渡，同 BaseDialog 内容高 FLIP 范式）──
-// leave 锁旧宽（out-in 空档防坍缩），enter 量新宽后由宽度盒常驻 width transition 插值，
-// transitionend 清回 auto；文案的滚动 transform/opacity 与宽度互不干扰
-const labelBoxRef = ref<HTMLElement | null>(null)
-
-function onLabelLeave() {
-  const box = labelBoxRef.value
-  if (box) box.style.width = `${box.offsetWidth}px`
-}
-
-function onLabelEnter() {
-  const box = labelBoxRef.value
-  if (!box) return
-  const from = parseInt(box.style.width)
-  box.style.width = 'auto'
-  const to = box.offsetWidth
-  if (!Number.isFinite(from) || from === to) {
-    box.style.width = ''
-    return
-  }
-  box.style.width = `${from}px`
-  void box.offsetWidth
-  box.style.width = `${to}px`
-}
-
-function onLabelWidthSettled(e: TransitionEvent) {
-  if (e.propertyName === 'width' && e.target === labelBoxRef.value) {
-    labelBoxRef.value!.style.width = ''
-  }
-}
 
 const hasQuery = computed(() => appStore.searchQuery.trim().length > 0)
 
@@ -264,6 +236,41 @@ const outdatedCount = computed(
   () => (status.value?.packages ?? []).filter((p) => p.new_version).length,
 )
 
+/** 状态行「N 项可更新」口径：已升级完成的包即时退出待更新计数（未更新时与总数一致） */
+const pendingOutdatedCount = computed(
+  () =>
+    (status.value?.packages ?? []).filter(
+      (p) => p.new_version && !upgradedPackages.value.has(p.name),
+    ).length,
+)
+
+/** 完成计数：仅计列表内过期包名（依赖重装等列表外 🍺 不入总数比，上限为总数） */
+const upgradeDone = computed(() => {
+  const outdated = (status.value?.packages ?? []).filter((p) => p.new_version)
+  if (outdated.length === 0) return 0
+  return outdated.filter((p) => upgradedPackages.value.has(p.name)).length
+})
+
+function resetUpgradeProgress() {
+  upgradingPackages.value = new Set()
+  upgradedPackages.value = new Set()
+}
+
+function markUpgrading(name: string) {
+  if (upgradedPackages.value.has(name) || upgradingPackages.value.has(name)) return
+  upgradingPackages.value = new Set(upgradingPackages.value).add(name)
+}
+
+function markUpgraded(name: string) {
+  if (upgradedPackages.value.has(name)) return
+  upgradedPackages.value = new Set(upgradedPackages.value).add(name)
+  if (upgradingPackages.value.has(name)) {
+    const next = new Set(upgradingPackages.value)
+    next.delete(name)
+    upgradingPackages.value = next
+  }
+}
+
 const filteredPackages = computed(() => {
   const pkgs = status.value?.packages ?? []
   const q = appStore.searchQuery.trim().toLowerCase()
@@ -271,24 +278,33 @@ const filteredPackages = computed(() => {
   return pkgs.filter((p) => p.name.toLowerCase().includes(q))
 })
 
-// 有更新的包置顶成组（紧跟状态行，与「N 更新」摘要呼应），不重复留在 formula/cask 组
+// 有更新的包置顶成组（紧跟状态行，与「N 更新」摘要呼应），不重复留在 formula/cask 组；
+// 已升级完成的包脱离置顶组、回当前组正常位（见 packageItem 的完成态口径）
 const outdatedItems = computed<ListItem[]>(() =>
-  filteredPackages.value.filter((p) => p.new_version).map((p) => packageItem(p)),
+  filteredPackages.value
+    .filter((p) => p.new_version && !upgradedPackages.value.has(p.name))
+    .map((p) => packageItem(p)),
 )
 const currentItems = computed<ListItem[]>(() =>
-  filteredPackages.value.filter((p) => !p.new_version).map((p) => packageItem(p)),
+  filteredPackages.value
+    .filter((p) => !p.new_version || upgradedPackages.value.has(p.name))
+    .map((p) => packageItem(p)),
 )
 
 function packageItem(p: InstalledPackage): ListItem {
+  // 🍺 已完成：以目标版本即时回正常项（版本号转 muted、撤行尾条）；在途：保留橙色
+  // 版本与置顶位，行尾跑马条；未启动与未更新包不带任何升级状态
+  const done = upgradedPackages.value.has(p.name)
   return {
     type: 'package',
     id: `${p.kind}:${p.name}`,
     kind: p.kind,
     name: p.name,
     desc: p.desc,
-    version: p.version,
-    new_version: p.new_version,
-    outdated: !!p.new_version,
+    version: done && p.new_version ? p.new_version : p.version,
+    new_version: done ? '' : p.new_version,
+    outdated: !!p.new_version && !done,
+    upgradeState: !done && upgradingPackages.value.has(p.name) ? 'active' : undefined,
   }
 }
 
@@ -363,20 +379,49 @@ async function fetchStatus() {
   }
 }
 
-/** 升级行 → 当前包名（Pouring 的 `name--version` 取 name；Upgrading 行滤掉
- *  「N outdated packages:」表头与 cask 的「Cask」前缀；Downloading 取 ghcr blobs
- *  URL 段（下载先于 Pouring，是 formula 升级的最长阶段）；tap 全限定名归一化为短名，
- *  与列表一致 */
-function currentPackageFrom(line: string): string | null {
-  let m = /^==> Pouring (.+?)--/.exec(line)
-  if (m) return m[1]!.split('/').pop() ?? null
+/** tap 全限定名归一化为短名，与列表（parse_outdated 同口径）一致 */
+function shortPackageName(name: string): string {
+  return name.split('/').pop() ?? name
+}
+
+/** 在途行 → 包名集（可多包：并行下载队列表头一次列全）：
+ *  - `==> Fetching downloads for: a, b and c`（新版下载队列汇总表头，全量在途）
+ *  - `✔︎ Bottle|Cask|Formula <name> (<ver>)`（下载队列单包下载完成行，非 tty 管道下落盘；
+ *    Bottle Manifest 同形，name 段直接取包名——其余 Resource/Patch 名非包名不取）
+ *  - `==> Pouring name--ver`（旧式 formula 解包行）
+ *  - `==> Downloading .../<name>/blobs/...`（旧式 ghcr 下载行，下载先于 Pouring）
+ *  - `==> Upgrading [Cask] name`（滤掉「N outdated packages:」表头的数字首 token）
+ *  - `==> Installing Cask name`（旧式 cask 安装行） */
+function upgradingPackagesFrom(line: string): string[] {
+  let m = /^==> Fetching downloads for: (.+)$/.exec(line)
+  if (m) {
+    return m[1]!
+      .split(/,\s*|\s+and\s+/)
+      .map((n) => shortPackageName(n.trim()))
+      .filter(Boolean)
+  }
+  m = /^\u2714\uFE0E?\s+(?:Bottle(?: Manifest)?|Cask|Formula)\s+(\S+)\s+\(/.exec(line)
+  if (m) return [shortPackageName(m[1]!)]
+  m = /^==> Pouring (.+?)--/.exec(line)
+  if (m) return [shortPackageName(m[1]!)]
   m = /^==> Downloading \S*\/([^/\s]+)\/blobs\//.exec(line)
-  if (m) return m[1]!.split('/').pop() ?? null
+  if (m) return [shortPackageName(m[1]!)]
   m = /^==> Upgrading(?: Cask)? (\S+)/.exec(line)
-  if (m && !/^\d/.test(m[1]!)) return m[1]!.split('/').pop() ?? null
+  if (m && !/^\d/.test(m[1]!)) return [shortPackageName(m[1]!)]
   m = /^==> Installing Cask (\S+)/.exec(line)
-  if (m) return m[1]!.split('/').pop() ?? null
-  return null
+  if (m) return [shortPackageName(m[1]!)]
+  return []
+}
+
+/** 🍺 完成行 → 包名：新式 formula 为 `🍺  /opt/homebrew/Cellar/<name>/<ver>: ...`（路径段取名），
+ *  旧式 formula `🍺  <name> <old> -> <new> ...` 与 cask `🍺  <name> was successfully upgraded!`
+ *  首 token 即包名（tap 全限定名归一化短名） */
+function upgradedPackageFrom(line: string): string | null {
+  if (!line.startsWith('🍺')) return null
+  const cellar = /\/Cellar\/([^/\s]+)\//.exec(line)
+  if (cellar) return cellar[1]!
+  const token = line.slice('🍺'.length).trimStart().split(/\s+/, 1)[0]
+  return token ? shortPackageName(token) : null
 }
 
 async function run(operation: string) {
@@ -384,23 +429,27 @@ async function run(operation: string) {
   running.value = true
   runningStep.value = ''
   runningOperation.value = operation
-  upgradeDone.value = 0
-  currentPackage.value = ''
+  resetUpgradeProgress()
   const channel = new Channel<BrewEvent>()
   channel.onmessage = (e: BrewEvent) => {
     if (e.kind === 'step') {
       runningStep.value = e.text
     } else if (e.kind === 'line' && runningStep.value === 'upgrade') {
-      // 🍺 行 = 单包升级完成；Pouring / Downloading / Upgrading 行 = 当前包
-      if (e.text.startsWith('🍺')) upgradeDone.value += 1
-      const name = currentPackageFrom(e.text)
-      if (name) currentPackage.value = name
+      // 🍺 行 = 该包升级完成（撤条脱离置顶组回正常位）；其余启动行入在途集
+      // （并行下载下可多包同时在途，各归各行行尾条，互不覆盖）
+      const doneName = upgradedPackageFrom(e.text)
+      if (doneName) {
+        markUpgraded(doneName)
+      } else {
+        for (const name of upgradingPackagesFrom(e.text)) markUpgrading(name)
+      }
     }
   }
 
   try {
     await invoke(CMD.brewRun, { operation, onEvent: channel })
-    running.value = false
+    // 先等重拉落盘再由 finally 清运行态：期间保持旋转与旧步骤文案防按钮闪「更新」再消失
+    // （旧状态 has_update 仍为真、按钮可见时 running=false 会立刻翻「更新」可点）
     await fetchStatus()
     appStore.showStatus(t('homebrew.updateDone'))
   } catch (e) {
@@ -409,6 +458,7 @@ async function run(operation: string) {
     running.value = false
     runningStep.value = ''
     runningOperation.value = ''
+    resetUpgradeProgress()
   }
 }
 
@@ -474,12 +524,18 @@ async function ensureDoneListener() {
   // 常驻到组件卸载：先注册监听再查状态，消除「查询返回 Some → 操作恰在此间隙结束 → 事件无人接收」的 TOCTOU 竞态
   unlistenDone = await listen<BrewRunState | null>('brew-run-done', async () => {
     doneSeen = true
-    running.value = false
-    runningStep.value = ''
-    runningOperation.value = ''
-    refreshing.value = false
-    loading.value = false
-    await fetchStatus()
+    // 先重拉落盘再清运行态（同 run() 收尾口径）：fetch 在途期间按钮保持旋转态，
+    // 不闪「更新」/不消失；loading 由 fetchStatus 自身收尾
+    try {
+      await fetchStatus()
+    } finally {
+      running.value = false
+      runningStep.value = ''
+      runningOperation.value = ''
+      resetUpgradeProgress()
+      refreshing.value = false
+      loading.value = false
+    }
   })
 }
 
@@ -499,7 +555,8 @@ onActivated(async () => {
     running.value = true
     runningStep.value = state.step
     if (state.operation === 'update_upgrade') {
-      // 更新进行中：按钮位滚动恢复当前步骤
+      // 更新进行中：恢复运行态与当前步骤（逐包进度集无跨实例数据源，行尾条、
+      // 按钮计数待后续行事件重新积累，此间按钮回落步骤名不伪造计数）
       runningOperation.value = 'update_upgrade'
     }
   }
@@ -511,40 +568,3 @@ onUnmounted(() => {
   unlistenDone = null
 })
 </script>
-
-<style scoped>
-/* 文案宽度盒：常驻 width transition 承接 FLIP 的 px→px 插值；overflow hidden 同时
- * 裁剪滚动的进出场位移 */
-.brew-label-box {
-  display: block;
-  overflow: hidden;
-  transition: width var(--duration-fast) var(--ease-out);
-}
-
-/* 滚动文案：inline-block 使宽度盒可量宽、transform 可作用于自身 */
-.brew-label {
-  display: inline-block;
-  white-space: nowrap;
-}
-
-/* 更新按钮滚动详情：文案切换纵向滚动（旧文上出、新文下入），仅 transform/opacity
- * GPU 合成属性，时长/曲线走 token（同 ui-popup 族语义，位移幅度更收敛） */
-.brew-roll-enter-active {
-  transition:
-    transform var(--duration-fast) var(--ease-out),
-    opacity var(--duration-fast) var(--ease-out);
-}
-.brew-roll-leave-active {
-  transition:
-    transform var(--duration-fastest) var(--ease-in),
-    opacity var(--duration-fastest) var(--ease-in);
-}
-.brew-roll-enter-from {
-  opacity: 0;
-  transform: translateY(6px);
-}
-.brew-roll-leave-to {
-  opacity: 0;
-  transform: translateY(-6px);
-}
-</style>

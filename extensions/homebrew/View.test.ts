@@ -123,7 +123,7 @@ describe('homebrew View 运行态恢复', () => {
     await flush()
 
     const text = second.wrapper.text()
-    // 列表与状态行保持渲染（可浏览），进度经按钮位滚动显示当前步骤
+    // 列表与状态行保持渲染（可浏览），按钮恢复显示当前步骤（逐包集不跨实例回落步骤名）
     expect(text).toContain('git')
     expect(text).toContain('Homebrew')
     expect(text).toContain('升级中')
@@ -135,12 +135,24 @@ describe('homebrew View 运行态恢复', () => {
     second.wrapper.unmount()
   })
 
-  it('一键更新：按钮位滚动显示进度详情，line 输出不渲染，完成后回常态', async () => {
+  it('一键更新：逐包行尾进度条并行显示，按钮只报完成计数，完成后回常态', async () => {
     let resolveRun: () => void = () => {}
     const runPromise = new Promise<void>((r) => (resolveRun = r))
+    const outdatedPayload: BrewStatusPayload = {
+      version: '4.4.0',
+      packages: [
+        { name: 'git', kind: 'formula', desc: '', version: '2.40.0', new_version: '2.43.0' },
+        { name: 'curl', kind: 'formula', desc: '', version: '8.4.0', new_version: '8.5.0' },
+        { name: 'firefox', kind: 'cask', desc: '', version: '120.0', new_version: '121.0' },
+      ],
+      has_update: true,
+      refreshing: false,
+    }
+    let currentPayload: BrewStatusPayload = outdatedPayload
+    let fetchGate: Promise<BrewStatusPayload> | null = null
     mocks.invoke.mockImplementation((cmd: string) => {
       if (cmd === 'brew_run_state') return Promise.resolve(null)
-      if (cmd === 'brew_status') return Promise.resolve(statusPayload())
+      if (cmd === 'brew_status') return fetchGate ?? Promise.resolve(currentPayload)
       if (cmd === 'brew_services') return Promise.resolve([])
       if (cmd === 'brew_run') return runPromise
       return Promise.resolve(null)
@@ -161,49 +173,139 @@ describe('homebrew View 运行态恢复', () => {
     const runCall = mocks.invoke.mock.calls.find((c) => c[0] === 'brew_run')
     const onEvent = (runCall?.[1] as { onEvent: { onmessage: unknown } })?.onEvent
     const fire = onEvent?.onmessage as (e: { kind: string; text: string }) => void
+    const progressBars = () => wrapper.findAll('[role="progressbar"]')
+    const buttonWith = (label: string) => wrapper.findAll('button').find((b) => b.text() === label)
 
     fire({ kind: 'step', text: 'update' })
     await flush()
     expect(wrapper.text()).toContain('刷新列表')
 
     fire({ kind: 'step', text: 'upgrade' })
-    fire({ kind: 'line', text: '==> Upgrading 1 outdated package:' })
+    fire({ kind: 'line', text: '==> Upgrading 3 outdated packages:' })
     await flush()
-    // 表头行不误判为包名，显示步骤名
-    expect(wrapper.text()).toContain('升级中')
-    expect(wrapper.text()).not.toContain('outdated')
+    // 表头行不误判为包名：逐包集仍空，按钮回落步骤名、无行尾条
+    expect(buttonWith('升级中')?.exists()).toBe(true)
+    expect(progressBars()).toHaveLength(0)
 
-    // 下载行（ghcr blobs URL 段）即取包名——下载先于 Pouring，是最长阶段
+    // 下载队列汇总表头：一行点亮全部在途包（并行下载——各行同时不定进度），
+    // 按钮只显示完成计数，不出现包名
+    fire({ kind: 'line', text: '==> Fetching downloads for: git, curl and firefox' })
+    await flush()
+    expect(progressBars()).toHaveLength(3)
+    expect(progressBars().every((b) => b.attributes('aria-valuenow') === undefined)).toBe(true)
+    expect(buttonWith('0/3')?.exists()).toBe(true)
+
+    // 下载完成行（✔︎ Bottle）与旧式 Downloading/Pouring 行：同包重复点亮不新增条、
+    // 不冒充完成（仍不定进度）
+    fire({ kind: 'line', text: '✔︎ Bottle git (2.43.0)' })
     fire({
       kind: 'line',
-      text: '==> Downloading https://ghcr.io/v2/homebrew/core/git/blobs/sha256:9f2c',
+      text: '==> Downloading https://ghcr.io/v2/homebrew/core/curl/blobs/sha256:9f2c',
     })
+    fire({ kind: 'line', text: '==> Pouring curl--8.5.0.arm64_sonoma.bottle.tar.gz' })
     await flush()
-    expect(wrapper.text()).toContain('git 0/1')
-
-    // cask 升级行（Upgrading Cask <token>）不把 Cask 当包名
-    fire({ kind: 'line', text: '==> Upgrading Cask google-chrome' })
-    await flush()
-    expect(wrapper.text()).toContain('google-chrome 0/1')
-
-    fire({ kind: 'line', text: '==> Pouring git--2.43.0.arm64_sonoma.bottle.tar.gz' })
-    await flush()
-    // 当前包名 + 计数
-    expect(wrapper.text()).toContain('git 0/1')
-
-    fire({ kind: 'line', text: '🍺  git 2.40.0 -> 2.43.0' })
-    await flush()
-    // 🍺 行计数完成
-    expect(wrapper.text()).toContain('git 1/1')
+    expect(progressBars()).toHaveLength(3)
+    expect(progressBars().every((b) => b.attributes('aria-valuenow') === undefined)).toBe(true)
     // line 事件不产生任何终端输出
     expect(wrapper.text()).not.toContain('Pouring')
 
-    // 完成：滚动详情退场、成功 toast
+    // 新式 formula 🍺 行（Cellar 路径）→ git 完成即撤条脱离置顶组，以新版本回当前组正常位，
+    // 按钮计数 +1、状态行待更新数递减，curl/firefox 仍在置顶组跑马
+    fire({ kind: 'line', text: '🍺  /opt/homebrew/Cellar/git/2.43.0: 212 files, 12.3MB' })
+    await flush()
+    expect(buttonWith('1/3')?.exists()).toBe(true)
+    expect(progressBars()).toHaveLength(2)
+    expect(progressBars().every((b) => b.attributes('aria-valuenow') === undefined)).toBe(true)
+    expect(wrapper.text()).toContain('2 项可更新')
+    expect(wrapper.text()).not.toContain('2.40.0 ->')
+    expect(wrapper.text().indexOf('firefox')).toBeLessThan(wrapper.text().indexOf('git'))
+
+    // cask 完成行（🍺 <name> was successfully upgraded!）首 token 取名，同样撤条回正常位
+    fire({ kind: 'line', text: '==> Upgrading Cask firefox' })
+    fire({ kind: 'line', text: '🍺  firefox was successfully upgraded!' })
+    await flush()
+    expect(buttonWith('2/3')?.exists()).toBe(true)
+    expect(progressBars()).toHaveLength(1)
+
+    // 旧式 formula 🍺 行（🍺 <name> <old> -> <new>）同样首 token 取名；全部完成时
+    // 置顶组与待更新摘要一并消失，仅剩按钮计数（计数口径为原始总数）
+    fire({ kind: 'line', text: '🍺  curl 8.4.0 -> 8.5.0 (123 files)' })
+    await flush()
+    expect(buttonWith('3/3')?.exists()).toBe(true)
+    expect(progressBars()).toHaveLength(0)
+    expect(wrapper.text()).not.toContain('可更新')
+
+    // 完成：invoke 返回后先等状态重拉落盘——fetch 在途期间按钮保持计数旋转态，不得先闪「更新」
+    currentPayload = {
+      ...outdatedPayload,
+      packages: outdatedPayload.packages.map((p) => ({ ...p, new_version: '' })),
+      has_update: false,
+    }
+    let resolveFetch: (v: BrewStatusPayload) => void = () => {}
+    fetchGate = new Promise<BrewStatusPayload>((r) => (resolveFetch = r))
     resolveRun()
     await flush()
+    expect(buttonWith('更新')).toBeUndefined()
+    expect(buttonWith('3/3')?.exists()).toBe(true)
+    resolveFetch(currentPayload)
+    await flush()
     expect(wrapper.text()).not.toContain('升级中')
-    expect(wrapper.text()).not.toContain('git 1/1')
+    expect(progressBars()).toHaveLength(0)
     expect(mocks.showStatus).toHaveBeenCalledWith('更新完成')
+    wrapper.unmount()
+  })
+
+  it('一键更新：Bottle Manifest 行点亮在途、tap 全限定名 🍺 归一化短名匹配列表行', async () => {
+    let resolveRun: () => void = () => {}
+    const runPromise = new Promise<void>((r) => (resolveRun = r))
+    const payload: BrewStatusPayload = {
+      version: '7.0.20',
+      packages: [
+        { name: 'git', kind: 'formula', desc: '', version: '2.40.0', new_version: '2.43.0' },
+        { name: 'node', kind: 'formula', desc: '', version: '21.6.2', new_version: '22.11.0' },
+      ],
+      has_update: true,
+      refreshing: false,
+    }
+    mocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === 'brew_run_state') return Promise.resolve(null)
+      if (cmd === 'brew_status') return Promise.resolve(payload)
+      if (cmd === 'brew_services') return Promise.resolve([])
+      if (cmd === 'brew_run') return runPromise
+      return Promise.resolve(null)
+    })
+    const { wrapper } = mountHost()
+    await flush()
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text() === '更新')!
+      .trigger('click')
+    await flush()
+
+    const runCall = mocks.invoke.mock.calls.find((c) => c[0] === 'brew_run')
+    const onEvent = (runCall?.[1] as { onEvent: { onmessage: unknown } })?.onEvent
+    const fire = onEvent?.onmessage as (e: { kind: string; text: string }) => void
+    const progressBars = () => wrapper.findAll('[role="progressbar"]')
+    const buttonWith = (label: string) => wrapper.findAll('button').find((b) => b.text() === label)
+
+    fire({ kind: 'step', text: 'upgrade' })
+    // Bottle Manifest 行：类型两段词，name 段须取第三 token 的包名（非 "Manifest"）
+    fire({ kind: 'line', text: '✔︎ Bottle Manifest node (22.11.0)' })
+    await flush()
+    expect(progressBars()).toHaveLength(1)
+    expect(buttonWith('0/2')?.exists()).toBe(true)
+
+    // tap 全限定名 🍺 行：首 token 含 user/tap 前缀，归一化短名后命中 node 行，
+    // 完成即撤条脱离置顶组（旧版本行消失）
+    fire({ kind: 'line', text: '🍺  user/tap/node 21.6.2 -> 22.11.0' })
+    await flush()
+    expect(buttonWith('1/2')?.exists()).toBe(true)
+    expect(progressBars()).toHaveLength(0)
+    expect(wrapper.text()).not.toContain('21.6.2 ->')
+
+    resolveRun()
+    await flush()
+    expect(progressBars()).toHaveLength(0)
     wrapper.unmount()
   })
 
@@ -281,10 +383,10 @@ describe('homebrew View 运行态恢复', () => {
     wrapper.unmount()
   })
 
-  it('后台元数据刷新完成：按钮先短暂消失（fetch 在途），落盘新状态后恢复更新按钮', async () => {
+  it('后台元数据刷新完成：fetch 在途按钮保持旋转不闪消失，落盘新状态后恢复更新按钮', async () => {
     // 时间线：进入视图时元数据陈旧（旧元数据下无 outdated）→ 后台 brew update
-    // → done → 重拉返回新元数据（有 outdated）。fetch 在途期间按钮消失是已知窗口，
-    // 但落盘 has_update=true 后按钮必须恢复显示（回车触发的前提与按钮可见性同源）。
+    // → done → 重拉返回新元数据（有 outdated）。fetch 在途期间按钮保持「刷新列表」
+    // 旋转态（不先闪「更新」也不消失），落盘 has_update=true 后按钮为「更新」。
     let doneFired = false
     let resolveFresh: (v: BrewStatusPayload) => void = () => {}
     const freshStatusPromise = new Promise<BrewStatusPayload>((r) => {
@@ -311,11 +413,12 @@ describe('homebrew View 运行态恢复', () => {
     // 后台刷新中：按钮旋转显示「刷新列表」
     expect(wrapper.text()).toContain('刷新列表')
 
-    // 后台 update 完成：done 先清运行态（按钮消失窗口），重拉挂起
+    // 后台 update 完成：done 触发重拉但运行态不清（fetch 在途按钮不闪消失、不闪「更新」）
     doneFired = true
     mocks.listeners.get('brew-run-done')?.({ payload: null })
     await flush()
-    expect(wrapper.text()).not.toContain('刷新列表')
+    expect(wrapper.text()).toContain('刷新列表')
+    expect(wrapper.findAll('button').some((b) => b.text() === '更新')).toBe(false)
 
     // 新元数据落盘：有 outdated → 按钮必须恢复为「更新」
     resolveFresh({

@@ -24,7 +24,7 @@
 - **soft-chip**：控件 — 实白 + 1px 冷灰 solid border，无 elevation；focus 改边框色 `--focus-ring-color`
 - **ext-tag**：搜索栏扩展名（悬停 × 关闭扩展；子视图内点击回该扩展一级界面）
 - **ui-active**：列表选中色块（无边、无阴影、无 blur）；按钮选中（`soft-chip.ui-active`）以透明 1px 边占位保持盒模型恒定——防切换时内容盒 ±2px、同行按钮平移跳动。BaseList 行的色块由组件内脱流滑块承载（同 `--ui-active-fill`，选中切换 translateY 滑动，见 docs/extensions.md「选中滑层（BaseList）」）
-- **ui-btn-***：BaseButton variant 面类（primary 实心主钮 / ghost 透明 / danger 淡红底 + 红字 + 红边，hover 加深边色、active 加深底与边）。**禁用态**统一走 `disabled` prop（内容色降透明；主钮例外：与加载态同面，60% accent 透明底 + 88% 白字，避免实心蓝底上白字混灰）。**加载态**统一走 `loading` prop：前置 `i-ri-loader-4-line animate-spin` spinner（`text-sm`，与 icon 槽同大——loading ↔ idle 切换零尺寸跳变优先于环径视觉；与文字的间距同 icon 槽统一 `gap-2`）+ 禁交互（同 disabled），主钮加载面与禁用同面（`.ui-btn-primary.ui-disabled, .ui-btn-primary.ui-loading`），loading 仅由组件追加 spinner / aria-busy，不再单独改面色；文案可随进度切换（homebrew 滚动段范式）；处理任务的完成落位由面板标题完成文案（「处理完成」等）+ 满进度条承担（见处理态），不占用按钮；禁止业务侧手写 spinner icon 三元（`loading ? 'i-ri-loader-4-line…' : …`）。**图标尺寸单源**：icon/spinner 统一 `text-sm`（14px 配 12px 字的光学配对，与 BaseSelect 箭头同惯例）；覆盖须走 `!text-xs`（!important 确定胜出；裸尺寸类与组件类同 specificity，胜负取决于 UnoCSS 生成顺序，禁用）。**尺寸变体** `size="inline"`（`ui-btn-inline` shortcut）：表单内联图标钮（输入框行内眼睛钮等）随文字行高、贴边内距、muted 色，禁止业务侧手写 `!h-auto !px-1 …` 覆盖串。**无障碍**：icon-only 且传 `title` 时组件自动透传为 `aria-label`，icon-only 按钮必须传 `title`
+- **ui-btn-***：BaseButton variant 面类（primary 实心主钮 / ghost 透明 / danger 淡红底 + 红字 + 红边，hover 加深边色、active 加深底与边）。**禁用态**统一走 `disabled` prop（内容色降透明；主钮例外：与加载态同面，60% accent 透明底 + 88% 白字，避免实心蓝底上白字混灰）。**加载态**统一走 `loading` prop：前置 `i-ri-loader-4-line animate-spin` spinner（`text-sm`，与 icon 槽同大——loading ↔ idle 切换零尺寸跳变优先于环径视觉；与文字的间距同 icon 槽统一 `gap-2`）+ 禁交互（同 disabled），主钮加载面与禁用同面（`.ui-btn-primary.ui-disabled, .ui-btn-primary.ui-loading`），loading 仅由组件追加 spinner / aria-busy，不再单独改面色；文案可随进度切换（homebrew 更新按钮只报完成计数范式）；处理任务的完成落位由面板标题完成文案（「处理完成」等）+ 满进度条承担（见处理态），不占用按钮；禁止业务侧手写 spinner icon 三元（`loading ? 'i-ri-loader-4-line…' : …`）。**图标尺寸单源**：icon/spinner 统一 `text-sm`（14px 配 12px 字的光学配对，与 BaseSelect 箭头同惯例）；覆盖须走 `!text-xs`（!important 确定胜出；裸尺寸类与组件类同 specificity，胜负取决于 UnoCSS 生成顺序，禁用）。**尺寸变体** `size="inline"`（`ui-btn-inline` shortcut）：表单内联图标钮（输入框行内眼睛钮等）随文字行高、贴边内距、muted 色，禁止业务侧手写 `!h-auto !px-1 …` 覆盖串。**无障碍**：icon-only 且传 `title` 时组件自动透传为 `aria-label`，icon-only 按钮必须传 `title`
 - **dialog-\***：弹窗近实白（非 soft-surface）；标题/底栏为浮层 + 透明渐变，内容可滚入；高度随内容形态切换平滑重排（JS FLIP + `transition: height`）
 - **fill-ctrl**：实底填充（kbd 等底材，非卡片壳）；进度轨用 `fill-active`（见处理态）
 
@@ -89,7 +89,7 @@
 - 原子组件 `@/components/ui/`；BaseButton default = `ui-ctrl` + `soft-chip`（danger 与 default 同面），其余 variant 走 `.ui-btn-*` 面类（见分层）
 - `ui-field`：大输入；`BaseInput panel`：soft-surface 白边（非 field）
 - 图标井 `fill-mist`；仪表盘卡 `soft-card`（`fill-ctrl` 仅作 kbd / 预览 / 计数等实底底材）
-- `BaseListItem` 行：两行标题间距 `gap-1`（4px）；图标井按右侧两行标题栈定尺寸（42px = 标题 20 + 间距 4 + 副标题 16 + 上下各留 1px），单行行沿用同一井宽保持图标列一致；行尾默认按内容收放，可编辑字段行（archive 归档名称）经 `trailingGrow` 让标题列退出伸展、行尾控件占满剩余宽度，并在行内 `gap-3` 之外再留 `pl-4` 呼吸间距（标签不贴输入框边框，标签→输入框 28px）
+- `BaseListItem` 行：两行标题间距 `gap-1`（4px）；图标井按右侧两行标题栈定尺寸（42px = 标题 20 + 间距 4 + 副标题 16 + 上下各留 1px），单行行沿用同一井宽保持图标列一致；行尾默认按内容收放并靠右对齐，可编辑字段（archive 归档名称输入框）由消费方自定固定宽度（480），标题列占满剩余宽度并截断
 - 搜索栏拆层 `search-bar` / `search-bar-surface` / `search-bar-content`
 - 动作面板：`dropdown-panel` + `fixed bottom-3 right-3`（toast 已迁原生 NSPanel 浮窗，不再走 web 层——详见 AGENTS.md「toast 提示」节）
 - `ActionMenuHint`：快捷键键帽，渲染于 BaseList 选中滑层（`.selection-hint`）内随焦点行平滑移动——运动由滑层 transform 承载，切换项零显隐（absolute、`right` 12px、flex 垂直居中，canvas 实底 + divider 细边，底部透明模糊遮罩 backdrop blur + mask 渐变、上下撑满行高、`pointer-events: none`）；显隐只表达「焦点行有无动作」的数据语义（actionHint 谓词），翻转时淡入淡出（无位移无缩放），opacity 落在 scrim/key 子元素自身（祖先 opacity 隔断 backdrop 采样致遮罩突现），退场完成后容器延迟交还 visibility，稳态未显示时整树跳过绘制；经 BaseList `actionHint` prop 供给（boolean / item 谓词），未传零渲染
@@ -164,23 +164,25 @@ video / image / archive 统一表现（同一套文案与控件，不按模式�
 `value: null` = 不定进度）；需要百分比时统一套 `BaseProgressGroup`（条 + 固定百分比槽位），
 禁止业务侧手写「条 + `v-if` 百分比」造成布局跳动。按「谁拥有这个操作」分工，不得越界：
 
-| 场景                                        | 载体                                                                   | 消费者                                        |
-| ------------------------------------------- | ---------------------------------------------------------------------- | --------------------------------------------- |
-| 可取消处理（批量 / 单任务，可能有分母）     | 文件行尾：`BaseProgressGroup`（条 + 百分比槽位）+ 取消（清单在面板）   | video、archive                                |
-| 独立窗口内操作（剪辑台导出）                | 窗口状态栏：`BaseProgressGroup`（条 + 百分比槽位）+ 阶段文案 + 取消    | video 剪辑窗口                                |
-| image 批量（无分母 / 不可取消）             | 图片文件行尾：`BaseProgress` 不定进度（已选清单在面板）                | image                                         |
-| 控件拥有的长操作（依赖下载 / 包管理器命令） | 触发按钮内文案（百分比 / 步骤滚动），不占文件行                        | video FFmpeg、proxy 核心、homebrew 更新与服务 |
-| 弹窗内全局操作（检查更新 / 下载安装）       | 弹窗内 `BaseProgressGroup`                                             | UpdateDialog                                  |
-| 数据仪表（占用 / 配额，不是任务）           | `BaseProgress` 按阈值切 tone（系统占用）；文本 + SparkLine（模型配额） | system-status、ai-providers                   |
-| 无分母加载（搜索 / OCR / 握手）             | `BaseButton` loading / `BaseEmptyState` spinner                        | 全局                                          |
+| 场景                                        | 载体                                                                                     | 消费者                                            |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| 可取消处理（批量 / 单任务，可能有分母）     | 文件行尾：`BaseProgressGroup`（条 + 百分比槽位）+ 取消（清单在面板）                     | video、archive                                    |
+| 独立窗口内操作（剪辑台导出）                | 窗口状态栏：`BaseProgressGroup`（条 + 百分比槽位）+ 阶段文案 + 取消                      | video 剪辑窗口                                    |
+| image 批量（无分母 / 不可取消）             | 图片文件行尾：`BaseProgress` 不定进度（已选清单在面板）                                  | image                                             |
+| 控件拥有的长操作（依赖下载 / 包管理器命令） | 触发按钮内文案（百分比 / 步骤）；homebrew 升级逐包进度例外归包行行尾条、按钮只报完成计数 | video FFmpeg、proxy 核心、homebrew 服务与更新包行 |
+| 弹窗内全局操作（检查更新 / 下载安装）       | 弹窗内 `BaseProgressGroup`                                                               | UpdateDialog                                      |
+| 数据仪表（占用 / 配额，不是任务）           | `BaseProgress` 按阈值切 tone（系统占用）；文本 + SparkLine（模型配额）                   | system-status、ai-providers                       |
+| 无分母加载（搜索 / OCR / 握手）             | `BaseButton` loading / `BaseEmptyState` spinner                                          | 全局                                              |
 
 - **文件行**：处理任务可批量、多阶段、可取消，需要同时表达「在做什么 / 到哪 / 怎么停」，且处理期间
   表单整体失活——进度属于整个视图，必须离开按钮；**不得**写成某行副标题纯文本（旧 video
   `进度 2/5 · 45%`：信息与载体脱钩、无取消入口）。进度放在文件行尾（不在副标题），
   任务名移到清单面板标题。
 - **按钮内**：操作由触发按钮拥有——依赖下载（单一产物、字节可量化、无取消）写百分比
-  （`min-w-*` + `tabular-nums` 防宽度抖动）；包管理器命令（homebrew update / upgrade / services）
-  无分母、无取消，按钮内滚动步骤文案（`brew-roll`），不挪文件行。
+  （`min-w-*` + `tabular-nums` 防宽度抖动）；包管理器命令无分母、无取消，按钮内写步骤文案
+  （homebrew services）。homebrew 一键升级是例外：每个包有真实列表行、下载可并行，逐包进度
+  归包行行尾条（在途跑马、完成即撤条回正常位），按钮只显示完成数/总数计数、非升级步骤回落步骤名——
+  包名依次滚动进按钮会把并行进度误报成串行。
 - **数据仪表**：不是任务进度——系统占用按阈值切语义色（阈值见 `usageTone`），配额是文本 + SparkLine，
   不套取消 / 完成语义。
 - **禁止手写轨道 / 填充**：`UpdateDialog` 与 system-status 已统一到 `BaseProgress`（各自的
