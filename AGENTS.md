@@ -151,6 +151,7 @@ LaunchAgent 常驻方案，监控 release 构建主进程 + 扩展子进程的 R
 - CI 凭证走 GitHub secrets（签名 `APPLE_CERTIFICATE` / `APPLE_CERTIFICATE_PASSWORD` / `APPLE_SIGNING_IDENTITY` 同 `.env`，公证 `APPLE_ID` / `APPLE_PASSWORD`（app 专用密码）/ `APPLE_TEAM_ID`），两组各配齐才经前置步骤写入 `GITHUB_ENV`——GitHub 对未配置的 secrets 注入空字符串，tauri-bundler 以 `var_os` 判定会把空串当已配置致构建硬失败，缺省则 bundler 自动退回 adhoc/跳过公证（仅警告）；公证配齐时 tauri-bundler 在 build 阶段自动公证 + staple
 - 本地 `deploy.sh` 同款：build 阶段 bundler 已自动公证，第 3 步先 `stapler validate` 通过即跳过手动 submit（防重复公证浪费配额），未 staple 才兜底 notarytool submit + staple
 - 两端在打包后均断言 `TeamIdentifier=NB22FJ9QD3` 硬拦 adhoc（build 环境静默退化）；非 Developer ID Application 证书仅警告放行（Apple Development 开发证书 DR 稳定可部署，代价见下）
+- 当前无 Apple Developer Program 订阅：CI 与本地均未公证（签名走免费 Apple Development 证书，TeamIdentifier 稳定保 TCC 跨版本关联），CI 日志的 skipping notarization 警告是预期状态、非配置漂移；未公证走手动添加授权分流（见下条），订阅补配前无需为该警告处理（配齐公证组后自动恢复公证 + staple）
 
 **TCC 权限与公证分流（macOS 15+）**：未公证应用经 API 请求写入的辅助功能/屏幕录制条目**无效**（开关打开也不生效），系统设置手动「+ 添加」的条目**有效**。授权入口按 `check_app_notarized`（stapler validate 本地检测 + 一次性缓存）分流：公证版先走 API 请求（一键允许）；手动档（未公证三权限，或完全磁盘——无 API 请求路径）跳过请求直达系统设置（`open_privacy_settings` **授权会话**）。授权会话时序、主窗避让、重启确认弹窗检测、前端钉住/linger、拖拽指引浮窗等实现细节见 [docs/permissions.md](docs/permissions.md)。dev 构建（adhoc）同属未公证档，TCC 恢复法：`tccutil reset Accessibility com.litiantao.voidnix.dev`（或 `ScreenCapture`）。完全磁盘与「文件与文件夹」权限不查公证，不受此影响。
 
