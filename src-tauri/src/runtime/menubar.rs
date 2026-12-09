@@ -217,8 +217,7 @@ fn ensure_tray(app: &AppHandle) -> Result<(), String> {
     let icon = tauri::image::Image::from_bytes(include_bytes!("../../../public/bar_icon.png"))
         .map_err(|e| e.to_string())?;
     TrayIconBuilder::with_id(TRAY_ID)
-        .icon(icon)
-        .icon_as_template(true)
+        .icon_templated(icon)
         .tooltip("Voidnix")
         .show_menu_on_left_click(true)
         .on_menu_event(dispatch_event)

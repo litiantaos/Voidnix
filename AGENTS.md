@@ -304,7 +304,7 @@ LaunchAgent 常驻方案，监控 release 构建主进程 + 扩展子进程的 R
 
 ### 菜单栏
 
-`runtime/menubar.rs`，框架唯一托盘图标（`public/bar_icon.png` + `icon_as_template` 深浅色自适应），左键弹聚合菜单；另供 `is_icon_visible` 可见性查询（常驻采样方据此挂起）。
+`runtime/menubar.rs`，框架唯一托盘图标（`public/bar_icon.png` + `icon_templated` 深浅色自适应），左键弹聚合菜单；另供 `is_icon_visible` 可见性查询（常驻采样方据此挂起）。
 
 **扩展贡献**：含 native/ 的扩展在 Rust `setup` 内 `menubar::register(MenuBarContribution{ title, order, build, on_event })`：
 

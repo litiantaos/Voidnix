@@ -16,7 +16,7 @@
         <div class="border-b border-divider" m="x-3 y-3" />
         <template v-if="metaItems.length > 0">
           <BaseDropdownItems :items="metaItems" />
-          <div class="border-b border-divider" m="x-3 t-3 b-1" />
+          <div class="border-b border-divider" m="x-3 b-1 t-3" />
         </template>
         <BaseDropdownItems
           :items="actionItems"

@@ -14,9 +14,9 @@
     "generate:demo": "node scripts/capture-demo.mjs"
   },
   "dependencies": {
-    "astro": "^7.4.11"
+    "astro": "^7.4.14"
   },
   "devDependencies": {
-    "playwright": "1.65.0"
+    "playwright": "1.65.2"
   }
 }

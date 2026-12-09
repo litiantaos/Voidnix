@@ -22,7 +22,7 @@ serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 # AI 网关本地服务器(http1 + tokio 最小特性集;reqwest 已带入 hyper 客户端侧)
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 serde_norway = "0.9"
-rusqlite = { version = "0.42", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "process", "net", "io-util"] }
 tokio-util = "0.7"
 base64 = "0.23"
@@ -41,7 +41,7 @@ sevenz-rust = { version = "0.6", features = ["aes256"] }
 unrar = "0.5"
 tar = "0.4"
 flate2 = "1"
-walkdir = "2"
+walkdir = "3"
 
 [dev-dependencies]
 # mock runtime（tauri::test）：llm/client.rs 流式解析回归测试注入 AppHandle 用
@@ -51,8 +51,8 @@ tauri = { version = "2", features = ["test"] }
 core-graphics = { version = "0.25", features = ["elcapitan"] }
 core-foundation = "0.10"
 libc = "0.2"
-notify = "8.2.0"
-rlimit = "0.11"
+notify = "9"
+rlimit = "0.12"
 plist = "1"
 block2 = "0.6"
 objc2 = { version = "0.6.4", features = ["exception"] }
