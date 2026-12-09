@@ -46,6 +46,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
+ "tray-icon",
  "unrar",
  "urlencoding",
  "walkdir 3.1.0",

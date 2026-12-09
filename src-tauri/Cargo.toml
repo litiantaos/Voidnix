@@ -54,6 +54,8 @@ libc = "0.2"
 notify = "9"
 rlimit = "0.12"
 plist = "1"
+# 与 tauri 的 tray-icon 同版本（inner tray 注入 @2x 图标须同类型，见 runtime/menubar.rs）
+tray-icon = "0.27"
 block2 = "0.6"
 objc2 = { version = "0.6.4", features = ["exception"] }
 objc2-foundation = { version = "0.3.2", features = ["NSString", "NSURL", "NSGeometry", "NSData", "NSDictionary", "NSArray", "NSEnumerator", "NSProcessInfo", "NSTimer", "NSDate", "NSUserDefaults", "block2"] }
