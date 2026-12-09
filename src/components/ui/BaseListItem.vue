@@ -28,14 +28,8 @@
         <i v-else-if="icon" :class="icon" text="sm"></i>
       </slot>
     </div>
-    <!-- 行尾伸展行（可编辑字段）：标题列不再抢占剩余宽度，行尾控件占满 -->
-    <div
-      class="flex flex-col"
-      :class="trailingGrow ? 'flex-initial' : 'flex-1'"
-      min-w="0"
-      justify="center"
-      gap="1"
-    >
+    <!-- 标题列占满剩余宽度，行尾控件按自身尺寸靠右收放 -->
+    <div class="flex flex-1 flex-col" min-w="0" justify="center" gap="1">
       <div text="sm" font="medium" :class="[titleClass, { truncate: !multilineTitle }]">
         <slot name="title">{{ title }}</slot>
       </div>
@@ -52,13 +46,10 @@
         </slot>
       </div>
     </div>
-    <!-- 伸展行（可编辑字段）：控件贴标题过紧，在根 gap-3 之外再留 16px 呼吸间距 -->
     <div
       v-if="hasSlot('trailing')"
-      :class="[
-        trailingGrow ? 'min-w-0 flex-1 pl-4' : 'flex-none',
-        { 'h-10.5 flex items-center': multilineTitle },
-      ]"
+      class="flex-none"
+      :class="{ 'h-10.5 flex items-center': multilineTitle }"
     >
       <slot name="trailing" />
     </div>
@@ -75,8 +66,6 @@ const props = defineProps<{
   icon?: string
   iconWrapperClass?: string
   multilineTitle?: boolean
-  /** 行尾槽按可用宽度伸展（可编辑字段行：输入框占满标题外剩余宽度） */
-  trailingGrow?: boolean
   /** 标题色调：accent（强调，如代理当前节点）/ danger（危险操作，如移除） */
   tone?: 'accent' | 'danger'
 }>()

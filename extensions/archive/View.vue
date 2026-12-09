@@ -83,9 +83,10 @@
         </div>
       </template>
       <template #trailing-name>
+        <!-- 固定 480 宽：窗口定宽 780，输入框走行尾默认靠右收放（不设专属撑满机制） -->
         <BaseInput
           v-model="outputName"
-          class="w-full"
+          class="w-120"
           :disabled="job.busy"
           @keydown.enter.stop.prevent="startJob"
         />
@@ -316,7 +317,8 @@ const canRun = computed(() => {
 
 type SettingItemT = import('@/types/settings').SettingItem
 
-/** 输出目录行：解压 / 压缩共用同一表现（标题 / 副标题 / 重置 + 选择），避免两处文案漂移。 */
+/** 输出目录行：解压 / 压缩共用同一表现（标题 / 副标题 / 重置 + 选择），避免两处文案漂移。
+ *  并入通用组、居于文件行（开始项）下方，不再单设输出组。 */
 function outputDirItem(): SettingItemT {
   return {
     id: 'destDir',
@@ -326,7 +328,7 @@ function outputDirItem(): SettingItemT {
       : t('common.sameAsSource'),
     icon: 'i-ri-folder-line',
     type: 'custom',
-    group: t('archive.group.output'),
+    group: t('archive.group.common'),
   }
 }
 
@@ -346,20 +348,34 @@ const items = computed<SettingItemT[]>(() => {
       update: onModeChange,
       group: t('archive.group.common'),
     },
-    {
-      id: 'source',
-      // 文件行标题 = 当前模式（解压 / 压缩），无副标题
-      title: mode.value === 'extract' ? t('archive.extract') : t('archive.compress'),
-      icon: mode.value === 'extract' ? 'i-ri-folder-zip-line' : 'i-ri-archive-line',
-      type: 'custom',
-      group: t('archive.group.common'),
-    },
   ]
 
-  // 解压：选包后展开输出目录；单包另给二级界面入口（高级组 = 流水线之外的跳转，多选无浏览语义）
+  // 名称并入通用组、模式行下方展开（仅压缩）；输出目录行在文件行（开始项）下方，两模式共有；
+  // 均仅选完文件才出现，空态保持「模式 + 文件行」。
+  if (inputs.value.length && mode.value === 'compress') {
+    list.push({
+      id: 'name',
+      title: t('archive.outputName'),
+      icon: 'i-ri-price-tag-3-line',
+      type: 'custom',
+      group: t('archive.group.common'),
+    })
+  }
+
+  list.push({
+    id: 'source',
+    // 文件行标题 = 当前模式（解压 / 压缩），无副标题
+    title: mode.value === 'extract' ? t('archive.extract') : t('archive.compress'),
+    icon: mode.value === 'extract' ? 'i-ri-folder-zip-line' : 'i-ri-archive-line',
+    type: 'custom',
+    group: t('archive.group.common'),
+  })
+
+  if (inputs.value.length) list.push(outputDirItem())
+
+  // 解压：单包另给二级界面入口（高级组 = 流水线之外的跳转，多选无浏览语义）
   if (mode.value === 'extract') {
     if (!inputs.value.length) return list
-    list.push(outputDirItem())
     if (inputs.value.length > 1 || !browseInfo.value) return list
     list.push({
       id: 'browse',
@@ -375,7 +391,7 @@ const items = computed<SettingItemT[]>(() => {
     return list
   }
 
-  // 压缩：选完来源后展开参数 / 输出 / 过滤（空态只留通用入口行）
+  // 压缩：选完来源后展开参数 / 过滤（空态只留通用组；名称在模式行下方、目录在文件行下方）
   if (!inputs.value.length) return list
   list.push(
     {
@@ -409,16 +425,6 @@ const items = computed<SettingItemT[]>(() => {
       type: 'custom',
       group: t('archive.group.params'),
     },
-    outputDirItem(),
-    {
-      id: 'name',
-      title: t('archive.outputName'),
-      icon: 'i-ri-price-tag-3-line',
-      type: 'custom',
-      group: t('archive.group.output'),
-      // 可编辑名称占满行尾可用宽度（长归档名可直接看全）
-      trailingGrow: true,
-    },
     {
       id: 'junkFilter',
       title: t('archive.junkFilter'),
@@ -446,6 +452,14 @@ const items = computed<SettingItemT[]>(() => {
   )
   return list
 })
+
+/** 文件行当前索引（名称行插入模式行下方后随模式 / 是否已选变化，选后落点统一由此推导）。 */
+function sourceIndex(): number {
+  return Math.max(
+    0,
+    items.value.findIndex((i) => i.id === 'source'),
+  )
+}
 
 /** 切格式同步输出名（内容格式由请求体决定，扩展名必须跟随，否则 7z 内容会叫 .zip）。 */
 function setFormat(v: CompressFormat) {
@@ -519,7 +533,7 @@ function addSources(paths: string[]) {
   const wasEmpty = inputs.value.length === 0
   if (wasEmpty) resetParams()
   inputs.value = [...inputs.value, ...added]
-  selectedIndex.value = 1
+  selectedIndex.value = sourceIndex()
   applyAutoName(wasEmpty)
   // 限高后新行可能在滚动区外：追加滚到底，首次选择回顶（清单顺序即入包顺序，不重排）
   void nextTick(() => {
@@ -536,7 +550,7 @@ function addArchives(paths: string[]) {
   const wasEmpty = inputs.value.length === 0
   if (wasEmpty) resetParams()
   inputs.value = [...inputs.value, ...added]
-  selectedIndex.value = 1
+  selectedIndex.value = sourceIndex()
   // 限高后新行可能在滚动区外：追加滚到底，首次选择回顶（清单顺序即解压顺序，不重排）
   void nextTick(() => {
     const el = fileListRef.value
@@ -585,7 +599,7 @@ function loadArchives(paths: string[]) {
   mode.value = 'extract'
   inputs.value = []
   infos.value = {}
-  selectedIndex.value = 1
+  selectedIndex.value = sourceIndex()
   scrollPanelTop()
   addArchives(paths)
 }
@@ -619,7 +633,7 @@ function acceptPaths(paths: string[]) {
   resetParams()
   mode.value = 'compress'
   inputs.value = paths
-  selectedIndex.value = 1
+  selectedIndex.value = sourceIndex()
   infos.value = {}
   applyAutoName(true)
   scrollPanelTop()
@@ -924,7 +938,7 @@ function keepPending(completed: readonly string[]) {
     clearSelection()
     return
   }
-  selectedIndex.value = 1
+  selectedIndex.value = sourceIndex()
 }
 
 async function runExtract() {

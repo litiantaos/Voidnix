@@ -111,7 +111,7 @@ test.describe('archive', () => {
     await expect(panel).toContainText('ZIP · 5 个条目 · 105 KB')
     await expect(panel.getByRole('button', { name: '移除文件' })).toBeVisible()
 
-    // 表单四行：模式 / 文件（标题=当前模式，自带主操作）/ 输出目录 / 查看压缩包（高级组末位）
+    // 表单四行：模式 / 文件（标题=当前模式，自带主操作）/ 输出目录（并入通用、文件行下方）/ 查看压缩包（高级组末位）
     const options = page.locator('.archive-view [role="option"]')
     await expect(options).toHaveCount(4, { timeout: 5000 })
     const sourceRow = page.locator('#si-source')
@@ -124,11 +124,11 @@ test.describe('archive', () => {
     const destRow = page.locator('#si-destDir')
     await expect(destRow).toContainText('输出目录')
     await expect(destRow).toContainText('与源文件相同')
-    await expect(page.locator('.archive-view .group-header')).toHaveText(['通用', '输出', '高级'])
+    await expect(page.locator('.archive-view .group-header')).toHaveText(['通用', '高级'])
     // 选完压缩包焦点落在文件行（回车即主操作，同 video 源行语义）
     await expect(page.locator('.archive-view .list-focus-row')).toContainText('解压')
 
-    // 回车进入二级文件树：文件(1) → 输出目录(2) → 查看压缩包(3)
+    // 回车进入二级文件树：文件行（当前焦点）→ 输出目录 → 查看压缩包
     await page.keyboard.press('ArrowDown')
     await page.keyboard.press('ArrowDown')
     await page.keyboard.press('Enter')
@@ -168,8 +168,8 @@ test.describe('archive', () => {
     // 每个包各自 inspect（mock 同结果）：两行都带格式 / 条目元信息
     await expect(panel.locator('.py-1')).toHaveCount(2)
     await expect(panel.locator('.py-1').first()).toContainText('ZIP · 5 个条目 · 105 KB')
-    // 多选无「查看压缩包」入口（仅单包可浏览），输出组仍在
-    await expect(page.locator('.archive-view .group-header')).toHaveText(['通用', '输出'])
+    // 多选无「查看压缩包」入口（仅单包可浏览），输出目录仍在通用组
+    await expect(page.locator('.archive-view .group-header')).toHaveText(['通用'])
     await expect(page.locator('.archive-view [role="option"]')).toHaveCount(3)
   })
 
@@ -223,13 +223,8 @@ test.describe('archive', () => {
     expect(await lastPickerArgs(page)).toMatchObject({ allowsMultiple: true })
     expect((await lastPickerArgs(page)).canChooseDirectories).toBe(true)
 
-    // 表单：通用（模式 / 文件）+ 参数（格式 / 级别 / 密码）+ 输出（输出目录 / 名称）+ 过滤
-    await expect(page.locator('.archive-view .group-header')).toHaveText([
-      '通用',
-      '参数',
-      '输出',
-      '过滤',
-    ])
+    // 表单：通用（模式 / 名称 / 文件 / 输出目录）+ 参数（格式 / 级别 / 密码）+ 过滤
+    await expect(page.locator('.archive-view .group-header')).toHaveText(['通用', '参数', '过滤'])
     const sourceRow = page.locator('#si-source')
     await expect(sourceRow).toContainText('压缩')
     await expect(sourceRow.getByRole('button', { name: '选择', exact: true })).toHaveCount(0)
@@ -240,10 +235,15 @@ test.describe('archive', () => {
     await expect(destRow.getByRole('button', { name: '选择', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: '选择目录' })).toHaveCount(0)
     await expect(page.getByText('归档名称')).toBeVisible()
-    // 归档名称输入框占满行尾可用宽度（可编辑字段行 → trailingGrow）
+    // 归档名称输入框固定 480 宽靠右（行尾默认按内容收放，右缘与行尾齐平；内层 input 扣壳内边距约 456）
     const nameInput = await page.locator('#si-name input').boundingBox()
     const nameRow = await page.locator('#si-name').boundingBox()
-    expect(nameInput!.width).toBeGreaterThan(nameRow!.width * 0.6)
+    expect(nameInput!.width).toBeGreaterThan(440)
+    expect(nameInput!.width).toBeLessThan(500)
+    const nameField = await page.locator('#si-name .ui-input').boundingBox()
+    expect(Math.abs(nameRow!.x + nameRow!.width - (nameField!.x + nameField!.width))).toBeLessThan(
+      20,
+    )
     await expect(page.getByText('压缩级别')).toBeVisible()
     await expect(page.getByText('过滤系统垃圾文件')).toBeVisible()
     await expect(page.getByText('过滤隐藏文件')).toBeVisible()
@@ -258,7 +258,8 @@ test.describe('archive', () => {
 
     // 密码行回车 = 打开弹窗（键盘可达性，与行尾按钮同动作）；
     // 在任何 BaseSelect 交互前执行——select 收起后残留聚焦的控件会让列表键盘让位
-    // 选完来源焦点在文件行：文件(1) → 格式(2) → 级别(3) → 密码(4)
+    // 选完来源焦点在文件行：文件 → 输出目录 → 格式 → 级别 → 密码
+    await page.keyboard.press('ArrowDown')
     await page.keyboard.press('ArrowDown')
     await page.keyboard.press('ArrowDown')
     await page.keyboard.press('ArrowDown')
@@ -338,12 +339,7 @@ test.describe('archive', () => {
 
     // 解压 → 压缩：同一清单复用为压缩源，压缩参数组展开
     await selectMode(page, '压缩')
-    await expect(page.locator('.archive-view .group-header')).toHaveText([
-      '通用',
-      '参数',
-      '输出',
-      '过滤',
-    ])
+    await expect(page.locator('.archive-view .group-header')).toHaveText(['通用', '参数', '过滤'])
     await expect(page.locator('#si-format')).toBeVisible()
     await expect(page.locator('.archive-view .soft-card')).toContainText('demo-project.zip')
 

@@ -8,7 +8,6 @@ registerMessages({
   'archive.removeFile': { 'zh-CN': '移除文件', en: 'Remove file' },
   'archive.group.common': { 'zh-CN': '通用', en: 'General' },
   'archive.group.params': { 'zh-CN': '参数', en: 'Parameters' },
-  'archive.group.output': { 'zh-CN': '输出', en: 'Output' },
   'archive.group.filter': { 'zh-CN': '过滤', en: 'Filters' },
   'archive.group.advanced': { 'zh-CN': '高级', en: 'Advanced' },
   'archive.extract': { 'zh-CN': '解压', en: 'Extract' },

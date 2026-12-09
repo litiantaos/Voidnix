@@ -9,17 +9,6 @@ import BaseListItem from './BaseListItem.vue'
 // 响应式读取失效后重算为 false，缺席分支依赖集为空，false 永久锁死，slot 再度传入
 // 也不恢复（brew 更新按钮「刷新列表」完成后消失且不回来的根因）。
 describe('BaseListItem 动态 slot 翻转', () => {
-  it('trailingGrow：标题列让出剩余宽度，行尾槽伸展', () => {
-    const wrapper = mount(BaseListItem, {
-      props: { title: '归档名称', trailingGrow: true },
-      slots: { trailing: () => h('div', { class: 'ti' }) },
-    })
-    const [content, trailing] = Array.from(wrapper.element.children) as HTMLElement[]
-    expect(content.className).toContain('flex-initial')
-    expect(trailing.className).toContain('flex-1')
-    wrapper.unmount()
-  })
-
   it('默认：标题列占满，行尾槽按内容收放', () => {
     const wrapper = mount(BaseListItem, {
       props: { title: '归档名称' },

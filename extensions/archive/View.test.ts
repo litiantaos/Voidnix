@@ -112,7 +112,13 @@ describe('archive 文件行 + 已选清单', () => {
     expect(panel.text()).toContain('截图.png')
     expect(buttonByText(panel, '清空')).toBeTruthy()
     expect(buttonByText(panel, '添加')).toBeTruthy()
-    // 参数 / 输出 / 过滤组随来源展开
+    // 通用组：名称在模式行下方、目录在文件行（开始项）下方；参数 / 过滤组随来源展开（不再单设输出组）
+    expect(wrapper.find('#si-name').exists()).toBe(true)
+    const compressRows = wrapper.findAll('[role="option"]').map((r) => r.text())
+    expect(compressRows[1]).toContain('归档名称')
+    expect(compressRows[2]).toContain('压缩')
+    expect(compressRows[3]).toContain('输出目录')
+    expect(wrapper.findAll('.group-header').map((g) => g.text())).toEqual(['通用', '参数', '过滤'])
     expect(wrapper.find('#si-format').exists()).toBe(true)
     expect(wrapper.find('#si-destDir').exists()).toBe(true)
     expect(wrapper.find('#si-junkFilter').exists()).toBe(true)
@@ -256,9 +262,13 @@ describe('archive 文件行 + 已选清单', () => {
     expect(buttonByText(wrapper.find('#si-source'), '开始')).toBeTruthy()
     expect(wrapper.find('#si-destDir').text()).toContain('输出目录')
     expect(wrapper.find('#si-destDir').text()).toContain('与源文件相同')
-    // 查看压缩包 = 流水线之外的跳转，收在「高级」组末位
+    // 查看压缩包 = 流水线之外的跳转，收在「高级」组末位；输出目录并入通用组、文件行（开始项）下方。
+    // 无名称行（解压只剩目录）：行序为模式 → 解压（文件行）→ 输出目录 → 查看压缩包
     expect(wrapper.find('#si-browse').exists()).toBe(true)
-    expect(wrapper.findAll('.group-header').map((g) => g.text())).toEqual(['通用', '输出', '高级'])
+    const extractRows = wrapper.findAll('[role="option"]').map((r) => r.text())
+    expect(extractRows[1]).toContain('解压')
+    expect(extractRows[2]).toContain('输出目录')
+    expect(wrapper.findAll('.group-header').map((g) => g.text())).toEqual(['通用', '高级'])
 
     await buttonByText(wrapper.find('#si-source'), '开始')!.trigger('click')
     await flushPromises()

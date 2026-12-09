@@ -16,7 +16,6 @@
         :subtitle="item.subtitle"
         :icon="item.icon"
         :tone="item.tone"
-        :trailing-grow="item.trailingGrow"
       >
         <template v-if="item.type === 'shortcut'" #trailing>
           <ShortcutInput
