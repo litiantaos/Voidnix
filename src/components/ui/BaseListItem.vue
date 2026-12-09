@@ -1,24 +1,18 @@
 <template>
-  <div
-    flex
-    p="3"
-    gap="3"
-    text="primary"
-    :class="{ 'items-start': multilineTitle, 'items-center': !multilineTitle }"
-  >
-    <!-- 图标井统一按两行标题栈定尺寸（标题 20 + gap 4 + 副标题 16 = 40，上下各留 1px）；
-         单行行沿用同一井宽，保持列表内图标列一致 -->
+  <div flex p="3" gap="3" text="primary" :class="hasSlot('title') ? 'items-start' : 'items-center'">
+    <!-- 图标井经 list-icon-well 令牌定 42 方（行高基准：单行标题与两行栈均以此定高，
+         图标列跨行一致；尺寸独立于文字尺度，改字号不联动） -->
     <div
       v-if="icon || $slots.icon"
-      class="radius-ctrl flex-center h-10.5 w-10.5"
+      class="radius-ctrl flex-center list-icon-well"
       :class="iconWrapperClass || 'fill-mist'"
       shrink="0"
       overflow="hidden"
     >
       <slot name="icon">
         <img
-          v-if="isImageIcon"
-          :src="iconSrc"
+          v-if="isImageIcon(icon)"
+          :src="iconImageSrc(icon)"
           h="[57%]"
           max-w="[57%]"
           w="[57%]"
@@ -28,11 +22,15 @@
         <i v-else-if="icon" :class="icon" text="sm"></i>
       </slot>
     </div>
-    <!-- 标题列占满剩余宽度，行尾控件按自身尺寸靠右收放 -->
+    <!-- 标题列占满剩余宽度，行尾控件按自身尺寸靠右收放。
+         title slot 优先于 title prop：走 slot 时根改顶对齐且包装层不截断（换行/截断由内容自管）；
+         走 prop 时单行截断、整行居中对齐 -->
     <div class="flex flex-1 flex-col" min-w="0" justify="center" gap="1">
-      <div text="sm" font="medium" :class="[titleClass, { truncate: !multilineTitle }]">
+      <div text="sm" font="medium" :class="[titleClass, { truncate: !hasSlot('title') }]">
         <slot name="title">{{ title }}</slot>
       </div>
+      <!-- 副标题槽契约：flex 行（见下方包装层），消费方在此排分段值/行内操作，
+           溢出由包装层 overflow-hidden 裁切，单值文本须自加 truncate -->
       <div
         v-if="hasSlot('subtitle')"
         text="xs muted"
@@ -46,11 +44,7 @@
         </slot>
       </div>
     </div>
-    <div
-      v-if="hasSlot('trailing')"
-      class="flex-none"
-      :class="{ 'h-10.5 flex items-center': multilineTitle }"
-    >
+    <div v-if="hasSlot('trailing')" class="flex-none self-center">
       <slot name="trailing" />
     </div>
   </div>
@@ -58,26 +52,19 @@
 
 <script setup lang="ts">
 import { computed, useSlots, Comment } from 'vue'
+import { isImageIcon, iconImageSrc } from '@/utils/icons'
 
 const props = defineProps<{
   title?: string
   subtitle?: string
-  /** 字体图标类（i- 前缀）或 base64 图片图标（应用图标，与 ResultIcon 同优先级语义） */
+  /** 字体图标类（`i-` 前缀）或图片图标（裸 base64 / data URI）：形态判定与拼装归 utils/icons，
+   *  本组件只负责呈现尺寸（图片 57% 居中于井内）。富图标走 #icon slot（如 ResultIcon） */
   icon?: string
+  /** 图标井背景覆盖：默认 fill-mist；slot 满幅呈现图片（如 ResultItem）时由消费方关底 */
   iconWrapperClass?: string
-  multilineTitle?: boolean
   /** 标题色调：accent（强调，如代理当前节点）/ danger（危险操作，如移除） */
   tone?: 'accent' | 'danger'
 }>()
-
-/** 图片图标判定与 src 组装（与 ResultIcon 同源：i- 前缀 = 字体图标，其余 = base64）。
- *  面板行图片图标取 57%（ResultIcon 115% 的一半），外框（fill-mist 圆角底）保留 */
-const isImageIcon = computed(() => !!props.icon && !props.icon.startsWith('i-'))
-const iconSrc = computed(() => {
-  const i = props.icon
-  if (!i) return ''
-  return i.startsWith('data:') ? i : 'data:image/png;base64,' + i
-})
 
 const slots = useSlots()
 
@@ -88,12 +75,12 @@ const titleClass = computed(() => {
   return undefined
 })
 
-/** 副标题是否实际有内容：prop 或 slot 渲染出非注释节点。空 slot（条件全 false）
- *  返回注释节点数组，v-if 据此跳过整行渲染。
+/** 槽位（title/subtitle/trailing）是否实际有内容：prop 或 slot 渲染出非注释节点。
+ *  空 slot（条件全 false）返回注释节点数组，v-if 据此跳过整行/切换布局模式。
  *  不用 computed：slot 集合形态由父 render 驱动（动态 slot 经 DYNAMIC_SLOTS force
  *  update 同步到本组件），不在响应式系统内——slot 缺席分支的依赖集为空，false 会被
  *  永久缓存，父组件再度传入 slot 也不失效（brew 更新按钮运行态清空后不恢复的根因） */
-function hasSlot(name: 'subtitle' | 'trailing'): boolean {
+function hasSlot(name: 'title' | 'subtitle' | 'trailing'): boolean {
   if (name === 'subtitle' && props.subtitle) return true
   const v = slots[name]?.()
   return !!v && v.some((n) => n.type !== Comment)

@@ -28,7 +28,7 @@
       @contextmenu="toggleOpen"
     >
       <template #item="{ item }">
-        <BaseListItem :ref="(el: unknown) => setImageRef(el, item)" multiline-title>
+        <BaseListItem :ref="(el: unknown) => setImageRef(el, item)">
           <template #icon>
             <div
               v-if="getColor(item)"

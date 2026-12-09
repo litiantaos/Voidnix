@@ -101,6 +101,10 @@ export default defineConfig({
     'form-field': 'flex flex-col gap-1.5',
     'input-base': 'outline-none bg-transparent flex-1 min-w-0',
 
+    // 列表行图标井：42 方为行高基准（单行标题与两行栈均以此定高、图标列跨行一致），
+    // 尺寸独立于文字尺度——改字号不联动改井宽（勿再由标题栈反推）
+    'list-icon-well': 'h-10.5 w-10.5',
+
     // group-header：min-h-7 锚定控件高度，有无操作项行高一致（flex/gap-2 由容器兜底，slot 直平铺）
     'group-header': 'text-xs text-muted font-medium px-3 min-h-7 flex items-center gap-2',
     'overlay-abs': 'pointer-events-none absolute',

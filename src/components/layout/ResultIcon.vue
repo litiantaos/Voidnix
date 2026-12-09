@@ -2,8 +2,8 @@
   <!-- 纯图标渲染：背景由 ResultItem iconWrapper 统一（图片=透明、字体/file=fill-mist）
        file/folder 无显式 icon 按扩展名映射色，其他字体图标 text-muted -->
   <img
-    v-if="isImageIcon"
-    :src="iconSrc"
+    v-if="isImageIcon(icon)"
+    :src="iconImageSrc(icon)"
     h="[115%]"
     max-w="[115%]"
     w="[115%]"
@@ -20,7 +20,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { SearchResult } from '@/runtime/types'
-import { getFileIcon } from '@/utils/icons'
+import { getFileIcon, isImageIcon, iconImageSrc } from '@/utils/icons'
 
 const props = defineProps<{
   item: SearchResult
@@ -40,13 +40,7 @@ const icon = computed(() => {
   if (isFileOrFolder.value) return fileIcon.value.icon
   return props.extensionIcon
 })
-const isIconFont = computed(() => icon.value?.startsWith('i-') ?? false)
-const isImageIcon = computed(() => !!icon.value && !isIconFont.value)
 const isExtensionItem = computed(() => props.item.data?.kind === 'extension')
-const iconSrc = computed(() => {
-  const i = icon.value
-  return i?.startsWith('data:') ? i : 'data:image/png;base64,' + i
-})
 
 /** 字体图标类名 */
 const displayIcon = computed(() => icon.value)

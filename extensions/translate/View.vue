@@ -27,7 +27,7 @@
         @execute="onExecuteResult"
       >
         <template #item="{ item, index }">
-          <BaseListItem multiline-title>
+          <BaseListItem>
             <template #title>
               <div
                 v-if="item.loading && !item.translation"

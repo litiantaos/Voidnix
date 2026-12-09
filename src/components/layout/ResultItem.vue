@@ -4,7 +4,10 @@
       <ResultIcon :item="item" :extension-icon="extension?.meta.icon" />
     </template>
     <template #title>
-      <span :class="{ 'text-accent': item.data?.isHighlight }">{{ item.title }}</span>
+      <!-- 标题走 slot 路径（BaseListItem 不再代截断）：单行标题在此自加 block truncate -->
+      <span class="block truncate" :class="{ 'text-accent': item.data?.isHighlight }">{{
+        item.title
+      }}</span>
     </template>
     <template #subtitle>
       <!-- file/folder：父目录分段（head 截断 + tail 不换行），优先于 description（description=path 同时供 fuzzy 评分） -->
@@ -31,6 +34,7 @@ import { computed } from 'vue'
 import BaseListItem from '@/components/ui/BaseListItem.vue'
 import ResultIcon from '@/components/layout/ResultIcon.vue'
 import { getParentPath, formatPathParts } from '@/utils/format'
+import { isImageIcon } from '@/utils/icons'
 import type { Extension, SearchResult } from '@/runtime/types'
 
 const props = defineProps<{
@@ -52,7 +56,7 @@ const filePathInfo = computed(() => {
 /** 图标 wrapper 背景：图片图标透明底自显；其余默认 fill-mist 冷雾衬底 */
 const iconWrapperClass = computed(() => {
   const effective = props.item.icon || (props.item.data?.icon as string | undefined)
-  if (effective && !effective.startsWith('i-')) return 'bg-transparent'
+  if (isImageIcon(effective)) return 'bg-transparent'
   return undefined
 })
 </script>

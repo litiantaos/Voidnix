@@ -20,6 +20,28 @@ describe('BaseListItem 动态 slot 翻转', () => {
     wrapper.unmount()
   })
 
+  it('标题 prop 路径：整行居中对齐，标题包装层截断', () => {
+    const wrapper = mount(BaseListItem, { props: { title: '归档名称' } })
+    expect(wrapper.element.className).toContain('items-center')
+    const content = wrapper.element.children[0] as HTMLElement
+    expect(content.children[0].className).toContain('truncate')
+    wrapper.unmount()
+  })
+
+  it('标题 slot 路径：根顶对齐、包装层不截断（内容自管），行尾自居中', () => {
+    const wrapper = mount(BaseListItem, {
+      slots: {
+        title: () => h('div', { class: 'tt' }, '多行标题'),
+        trailing: () => h('div', { class: 'ti' }),
+      },
+    })
+    expect(wrapper.element.className).toContain('items-start')
+    const [content, trailing] = Array.from(wrapper.element.children) as HTMLElement[]
+    expect(content.children[0].className).not.toContain('truncate')
+    expect(trailing.className).toContain('self-center')
+    wrapper.unmount()
+  })
+
   it('trailing slot 消失后再出现，容器与内容必须恢复渲染', async () => {
     // slot 函数内的响应式读取：模拟真实消费（brew 按钮读 running/runningStep），
     // 使 computed 依赖非空、具备失效途径——这是锁死 false 的必要条件

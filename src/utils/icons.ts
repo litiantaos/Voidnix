@@ -1,5 +1,21 @@
 import type { SearchResult } from '@/runtime/types'
 
+/** 图标形态唯一判定：`i-` 前缀 = 字体图标类；其余非空字符串 = 图片图标（裸 base64 或完整 data URI）。
+ *  BaseListItem / ResultIcon / ResultItem 共用，禁止各处再写一遍前缀判定。 */
+export function isFontIcon(icon?: string | null): boolean {
+  return !!icon && icon.startsWith('i-')
+}
+
+export function isImageIcon(icon?: string | null): boolean {
+  return !!icon && !isFontIcon(icon)
+}
+
+/** 图片图标源：已带 `data:` 前缀原样透传，裸 base64 补 PNG 数据 URI；空值回归空串。 */
+export function iconImageSrc(icon?: string | null): string {
+  if (!icon) return ''
+  return icon.startsWith('data:') ? icon : `data:image/png;base64,${icon}`
+}
+
 export function getFileIcon(result: SearchResult): { icon: string; color: string } {
   if (result.data?.kind === 'folder') {
     const name = result.title.toLowerCase()
