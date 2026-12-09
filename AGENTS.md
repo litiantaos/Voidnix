@@ -142,7 +142,7 @@ LaunchAgent 常驻方案，监控 release 构建主进程 + 扩展子进程的 R
 
 ## 发布管道与代码签名
 
-正式版发布走 `.github/workflows/release.yml`（`git tag v*` 触发，`tauri-action` 打包）。
+正式版发布走 `.github/workflows/release.yml`（`git tag v*` 触发，`tauri-action` 打包；工作流内不再重复 main CI 的校验步骤——tag 指向的 commit 与 main 同源、push 时 main CI 已全量覆盖，重复跑纯属第二套编译耗时约 7 分钟；发布纪律为 tag 仅打在本地 precommit 全绿的 commit 上）。
 
 **DMG 安装引导**：`bundle.macOS.dmg` 配背景图 `icons/dmg-background.png`（拖拽引导：accent 箭头 + 一句话，图标槽位由 Finder 渲染）。图由 `bun run generate:dmg-bg`（`scripts/gen-dmg-background.py`）生成，@2x 1320×800 + pHYs 144dpi（Finder 按内嵌 DPI 折算逻辑 660×400pt，retina 全分辨率）。实测几何（macOS 26）：660×400pt 窗口 = 32pt 标题栏 + 340pt 背景绘制区 + 28pt 隐藏状态栏白带，图标位置为内容区坐标的中心点，渐变须在 340pt 内淡出到纯白衔接白带；改布局须同步 tauri.conf.json dmg 段与生成脚本。背景与图标定位经 Finder AppleScript 写入 .DS_Store，tauri-bundler 检测到 CI 环境默认跳过该步骤（产物退化为白背景默认排列），release.yml 已设 `TAURI_BUNDLER_DMG_IGNORE_CI=true` 强制执行（取值须为 true，1 无效），勿删。
 
