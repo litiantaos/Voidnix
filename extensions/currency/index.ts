@@ -75,7 +75,7 @@ export default defineExtension({
             description: t('common.networkError'),
             icon: 'i-ri-error-warning-line',
             boost: DYNAMIC_BOOST,
-            data: { kind: 'extension', extId: 'currency' },
+            data: { kind: 'extension', extId: 'currency', tone: 'danger' },
           },
         ]
       }

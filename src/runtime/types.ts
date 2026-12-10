@@ -25,6 +25,8 @@ export interface SearchData {
   icon?: string
   /** 高亮显示（ip 等首项强调）。 */
   isHighlight?: boolean
+  /** 语义色：danger = 错误结果行（仅副标题小字染 danger，标题/图标保持行常规色；如 ip/currency 接口失败） */
+  tone?: 'danger'
   /** 图标样式类（web 搜索等）。 */
   iconStyle?: string
   /** 扩展私有字段兜底。 */

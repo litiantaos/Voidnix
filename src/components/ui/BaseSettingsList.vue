@@ -14,6 +14,7 @@
         :id="`si-${item.id}`"
         :title="item.title"
         :subtitle="item.subtitle"
+        :subtitle-title="item.subtitleTitle"
         :icon="item.icon"
         :tone="item.tone"
       >

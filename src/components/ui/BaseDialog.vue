@@ -45,7 +45,7 @@
                 text="xs secondary"
                 leading="relaxed"
                 whitespace="pre-wrap"
-                break="all"
+                wrap-anywhere
               >
                 {{ message }}
               </p>

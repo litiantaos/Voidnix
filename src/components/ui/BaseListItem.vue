@@ -40,7 +40,7 @@
         overflow="hidden"
       >
         <slot name="subtitle">
-          <span class="flex-1 min-w-0 truncate">{{ subtitle }}</span>
+          <span class="flex-1 min-w-0 truncate" :title="subtitleTitle">{{ subtitle }}</span>
         </slot>
       </div>
     </div>
@@ -57,6 +57,8 @@ import { isImageIcon, iconImageSrc } from '@/utils/icons'
 const props = defineProps<{
   title?: string
   subtitle?: string
+  /** 副标题截断时的悬停全文（后端错误等长文案；无则不挂 title） */
+  subtitleTitle?: string
   /** 字体图标类（`i-` 前缀）或图片图标（裸 base64 / data URI）：形态判定与拼装归 utils/icons，
    *  本组件只负责呈现尺寸（图片 57% 居中于井内）。富图标走 #icon slot（如 ResultIcon） */
   icon?: string

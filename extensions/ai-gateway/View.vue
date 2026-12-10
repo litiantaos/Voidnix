@@ -94,6 +94,7 @@ const items = computed<SettingItem[]>(() => {
       type: 'toggle',
       title: t('ai-gateway.enable'),
       subtitle: statusTitle.value,
+      subtitleTitle: s?.bindError ?? undefined,
       tone: s?.bindError ? 'danger' : undefined,
       icon: s?.running ? 'i-ri-broadcast-line' : 'i-ri-stop-circle-line',
       value: config.enabled,
@@ -125,6 +126,7 @@ const items = computed<SettingItem[]>(() => {
     subtitle: ccApplyError.value
       ? t('ai-gateway.ccError', { msg: ccApplyError.value })
       : t('ai-gateway.ccTakeoverHint'),
+    subtitleTitle: ccApplyError.value ?? undefined,
     tone: ccApplyError.value ? 'danger' : undefined,
     icon: 'i-ri-terminal-box-line',
     value: config.ccTakeover,

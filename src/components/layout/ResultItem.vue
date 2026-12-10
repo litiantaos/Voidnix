@@ -19,9 +19,14 @@
           {{ filePathInfo.parts.tail }}
         </span>
       </template>
-      <span v-else-if="item.description" class="flex-1 min-w-0 truncate">{{
-        item.description
-      }}</span>
+      <!-- 副标题小字承载错误语义色（标题/图标保持行常规色） -->
+      <span
+        v-else-if="item.description"
+        class="flex-1 min-w-0 truncate"
+        :class="{ 'text-danger': item.data?.tone === 'danger' }"
+      >
+        {{ item.description }}
+      </span>
     </template>
     <template #trailing>
       <span v-if="item.source" text="xs muted" whitespace="nowrap">{{ item.source }}</span>

@@ -158,6 +158,10 @@ export const zhCNMessages: Msgs = {
   'updateDialog.installing': { 'zh-CN': '安装中…' },
   'updateDialog.installNow': { 'zh-CN': '立即安装并重启' },
   'updateDialog.retry': { 'zh-CN': '重试' },
+  'updateDialog.errorNetwork': { 'zh-CN': '网络连接失败，请检查网络后重试。' },
+  'updateDialog.errorServer': { 'zh-CN': '更新服务器响应异常，请稍后重试。' },
+  'updateDialog.errorServerStatus': { 'zh-CN': '更新服务器返回 {status}，请稍后重试。' },
+  'updateDialog.errorUnknown': { 'zh-CN': '更新失败，请稍后重试。' },
 
   // ─── search results ─────────────────────────
   'search.resultsLabel': { 'zh-CN': '搜索结果' },

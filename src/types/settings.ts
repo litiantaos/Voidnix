@@ -15,6 +15,8 @@ interface SettingItemBase {
   /** 标题；action/custom 类型若整体 slot 覆盖可省略 */
   title?: string
   subtitle?: string
+  /** 副标题截断时的全文悬停提示（如后端错误原文） */
+  subtitleTitle?: string
   icon?: string
   group?: string
   /** 标题色调（accent 强调 / danger 危险），透传 BaseListItem.tone */

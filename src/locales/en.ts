@@ -157,6 +157,14 @@ export const enMessages: Msgs = {
   'updateDialog.installing': { en: 'Installing…' },
   'updateDialog.installNow': { en: 'Install & Restart' },
   'updateDialog.retry': { en: 'Retry' },
+  'updateDialog.errorNetwork': {
+    en: 'Network connection failed. Check your network and try again.',
+  },
+  'updateDialog.errorServer': {
+    en: 'Unexpected response from the update server. Try again later.',
+  },
+  'updateDialog.errorServerStatus': { en: 'The update server returned {status}. Try again later.' },
+  'updateDialog.errorUnknown': { en: 'Update failed. Try again later.' },
 
   // ─── search results ─────────────────────────
   'search.resultsLabel': { en: 'Search results' },

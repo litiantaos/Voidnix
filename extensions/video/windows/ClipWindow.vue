@@ -6,6 +6,7 @@
       <BaseEmptyState
         :loading="phase !== 'error'"
         :icon="phase === 'error' ? 'i-ri-error-warning-line' : undefined"
+        :tone="phase === 'error' ? 'danger' : 'default'"
         :title="statusText"
         :description="phase !== 'error' ? loadingDescription : undefined"
       >
@@ -56,7 +57,9 @@
               class="p-6 flex items-center inset-0 justify-center absolute"
               style="background: var(--color-smoke)"
             >
-              <p class="text-sm text-white text-center max-w-md">{{ previewError }}</p>
+              <p class="text-sm text-white text-center max-w-md" wrap-anywhere>
+                {{ previewError }}
+              </p>
             </div>
           </div>
 

@@ -130,6 +130,7 @@ interface SearchContext {
 ```
 
 - `kind` 严格枚举：`application | folder | file | extension | clipboard | web | recent`（folder/file 同组；`recent` 仅框架合成的最近使用行，扩展禁止产出）。扩展须正确设置，否则分组错乱。
+- 错误结果行（接口失败等）：`data.tone = 'danger'` 让副标题小字染 danger（标题与图标保持常规色），不要自造红字或把错误渲染成普通结果；行仍是可选中/可回车的结果行。
 - `boost?`：扩展可选组内优先级提示（默认 0），`finalScore = fuzzy(title,query) + boost`。调整相关性**只能**通过 boost（score 框架独占）。
 - 扩展返回 `ProviderResult`（Omit extId/source），框架注入 extId 与 source（全局模式 + kind=extension 时自动注入来源扩展显示名，UI 右侧标注）。
 

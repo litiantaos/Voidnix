@@ -58,13 +58,14 @@ describe('UpdateDialog 全流程形态', () => {
     expect(buttonByText('稍后')).toBeFalsy()
   })
 
-  it('失败：错误信息 + 「重试 / 取消」双按钮，点重试走 startCheck 且不关窗', async () => {
+  it('失败（未知错误）：本地化说明 + 原始详情，点重试走 startCheck 且不关窗', async () => {
     const store = useUpdateStore()
     store.error = 'boom'
     const startCheckSpy = vi.spyOn(store, 'startCheck')
 
     mountDialog()
 
+    expect(bodyText()).toContain('更新失败，请稍后重试。')
     expect(bodyText()).toContain('boom')
     expect(buttonByText('取消')).toBeTruthy()
 
@@ -76,6 +77,39 @@ describe('UpdateDialog 全流程形态', () => {
     expect(startCheckSpy).toHaveBeenCalledOnce()
     // 重试不关窗（closeOnConfirm=false，弹窗保持承载新一轮检查）
     expect(store.dialogVisible).toBe(true)
+  })
+
+  it('失败（网络）：只展示可行动的中文说明，不铺长 URL 原文', () => {
+    const store = useUpdateStore()
+    store.error =
+      'error sending request for url (https://github.com/litiantaos/Voidnix/releases/latest/download/latest.json)'
+
+    mountDialog()
+
+    expect(bodyText()).toContain('网络连接失败，请检查网络后重试。')
+    // 原始错误串（含不可断行长 URL）不再进入弹窗 —— 溢出容器的根因
+    expect(bodyText()).not.toContain('error sending request')
+  })
+
+  it('失败（服务器无状态码）：通用服务器异常说明，不铺清单错误原文', () => {
+    const store = useUpdateStore()
+    store.error = 'Could not fetch a valid release JSON from the remote'
+
+    mountDialog()
+
+    expect(bodyText()).toContain('更新服务器响应异常，请稍后重试。')
+    expect(bodyText()).not.toContain('valid release JSON')
+  })
+
+  it('失败（服务器）：HTTP 状态码随说明透出', () => {
+    const store = useUpdateStore()
+    store.error =
+      'HTTP status client error (404 Not Found) for url (https://github.com/litiantaos/Voidnix/releases/latest/download/latest.json)'
+
+    mountDialog()
+
+    expect(bodyText()).toContain('更新服务器返回 404，请稍后重试。')
+    expect(bodyText()).not.toContain('HTTP status client error')
   })
 
   it('发现新版本：版本对比 + 「下载并安装 / 稍后」双按钮', () => {

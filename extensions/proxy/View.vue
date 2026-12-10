@@ -64,7 +64,9 @@
             <template v-else>
               <BaseMeta>
                 <span truncate>{{ t('proxy.coreVersion', { version: coreStatus.version }) }}</span>
-                <span v-if="coreError" text="danger" shrink="0">{{ coreError }}</span>
+                <span v-if="coreError" text="danger" truncate min-w="0" :title="coreError">{{
+                  coreError
+                }}</span>
                 <span v-else-if="updateInfo?.hasUpdate" text="success" shrink="0">{{
                   t('proxy.newCoreAvailable', { version: updateInfo.latest }) +
                   (isEnabled ? t('proxy.disableToUpdate') : t('proxy.clickToDownload'))

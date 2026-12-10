@@ -1,6 +1,6 @@
 <template>
   <div flex="~ col">
-    <BaseEmptyState v-if="error" icon="i-ri-error-warning-line" :title="error" />
+    <BaseEmptyState v-if="error" icon="i-ri-error-warning-line" tone="danger" :title="error" />
     <BaseEmptyState v-else-if="loading && !info" :loading="true" />
 
     <BaseList

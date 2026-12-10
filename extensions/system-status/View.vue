@@ -4,6 +4,7 @@
     <BaseEmptyState
       v-if="error"
       icon="i-ri-error-warning-line"
+      tone="danger"
       :title="error"
       :description="t('systemStatus.permissionHint')"
     />

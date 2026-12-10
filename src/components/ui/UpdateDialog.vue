@@ -18,41 +18,41 @@
         <BaseProgress :value="null" />
       </div>
 
-      <!-- 检查完成、无更新：失败错误 / 已是最新版本 -->
-      <template v-else-if="!updateStore.info">
-        <p v-if="updateStore.error" text="xs danger">{{ updateStore.error }}</p>
-        <p v-else text="xs secondary">
+      <!-- 检查完成：发现新版本 / 已是最新版本，失败提示统一落内容底部 -->
+      <template v-else>
+        <!-- 发现新版本 -->
+        <template v-if="updateStore.info">
+          <div text="xs secondary" flex gap="2" items="center">
+            <span>{{ t('updateDialog.newVersionFound') }}</span>
+            <span font="mono">v{{ updateStore.info.currentVersion }}</span>
+            <span class="i-ri-arrow-right-line" text="muted"></span>
+            <span text="accent" font="medium mono">v{{ updateStore.info.newVersion }}</span>
+          </div>
+
+          <p v-if="updateStore.info.body" text="xs secondary" leading="relaxed" line-clamp="4">
+            {{ updateStore.info.body }}
+          </p>
+
+          <!-- 下载进度：统一进度组（固定百分比槽位，百分比出现/位数变化不推挤条），无分母时走不定进度 -->
+          <BaseProgressGroup
+            v-if="updateStore.downloading || updateStore.downloaded"
+            :value="pct > 0 ? pct : null"
+            :percent="pct > 0 ? pct : null"
+            bar-class="flex-1 min-w-0"
+            text-class="text-xs text-muted font-mono"
+          />
+        </template>
+
+        <p v-else-if="!updateStore.error" text="xs secondary">
           {{
             updateStore.currentVersion
               ? t('settings.upToDate', { version: updateStore.currentVersion })
               : t('updateDialog.upToDate')
           }}
         </p>
-      </template>
 
-      <!-- 发现新版本 -->
-      <template v-else>
-        <div text="xs secondary" flex gap="2" items="center">
-          <span>{{ t('updateDialog.newVersionFound') }}</span>
-          <span font="mono">v{{ updateStore.info.currentVersion }}</span>
-          <span class="i-ri-arrow-right-line" text="muted"></span>
-          <span text="accent" font="medium mono">v{{ updateStore.info.newVersion }}</span>
-        </div>
-
-        <p v-if="updateStore.info.body" text="xs secondary" leading="relaxed" line-clamp="4">
-          {{ updateStore.info.body }}
-        </p>
-
-        <!-- 下载进度：统一进度组（固定百分比槽位，百分比出现/位数变化不推挤条），无分母时走不定进度 -->
-        <BaseProgressGroup
-          v-if="updateStore.downloading || updateStore.downloaded"
-          :value="pct > 0 ? pct : null"
-          :percent="pct > 0 ? pct : null"
-          bar-class="flex-1 min-w-0"
-          text-class="text-xs text-muted font-mono"
-        />
-
-        <p v-if="updateStore.error" text="xs danger">{{ updateStore.error }}</p>
+        <!-- 失败：本地化说明 + 未知错误的原始详情，统一错误提示块（长 URL 可任意断行） -->
+        <BaseErrorNotice v-if="updateStore.error" :message="errorSummary" :detail="errorDetail" />
       </template>
     </div>
   </BaseDialog>
@@ -62,10 +62,12 @@
 import { ref, computed } from 'vue'
 import { relaunch } from '@tauri-apps/plugin-process'
 import BaseDialog from './BaseDialog.vue'
+import BaseErrorNotice from './BaseErrorNotice.vue'
 import BaseProgress from './BaseProgress.vue'
 import BaseProgressGroup from './BaseProgressGroup.vue'
 import { t } from '@/runtime/i18n'
 import { useUpdateStore } from '@/stores/update'
+import { classifyUpdateError } from '@/utils/update-error'
 
 const emit = defineEmits<{ close: [] }>()
 
@@ -76,6 +78,26 @@ const pct = computed(() => Math.round((updateStore.progress ?? 0) * 100))
 
 const hasUpdate = computed(() => !!updateStore.info)
 const failed = computed(() => !updateStore.info && !!updateStore.error)
+
+const errorInfo = computed(() =>
+  updateStore.error ? classifyUpdateError(updateStore.error) : null,
+)
+
+/** 失败说明：已知类型给用户可行动的一句话；状态码随服务器错误透出。 */
+const errorSummary = computed(() => {
+  const info = errorInfo.value
+  if (!info) return ''
+  if (info.kind === 'network') return t('updateDialog.errorNetwork')
+  if (info.kind === 'server') {
+    return info.status
+      ? t('updateDialog.errorServerStatus', { status: info.status })
+      : t('updateDialog.errorServer')
+  }
+  return t('updateDialog.errorUnknown')
+})
+
+/** 原始错误详情：仅未知类型展示（已知类型已由说明覆盖，原文是开发者向英文串）。 */
+const errorDetail = computed(() => (errorInfo.value?.kind === 'unknown' ? updateStore.error : null))
 
 const okLabel = computed(() => {
   if (updateStore.checking) return t('common.cancel')

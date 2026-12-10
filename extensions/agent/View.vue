@@ -61,11 +61,14 @@
                 :streaming="isStreamingText(msg, i)"
               />
               <AgentToolStep v-else-if="part.type === 'toolCall'" :part="part" :index="i" />
+              <BaseErrorNotice
+                v-else-if="part.type === 'notice' && part.kind === 'error'"
+                :message="part.text"
+              />
               <div
                 v-else-if="part.type === 'notice'"
                 class="agent-notice"
                 :class="{
-                  'agent-notice--error': part.kind === 'error',
                   'agent-notice--aborted': part.kind === 'aborted',
                   'agent-notice--limit': part.kind === 'limit',
                 }"
@@ -74,7 +77,6 @@
                 <i
                   shrink="0"
                   :class="{
-                    'i-ri-error-warning-line': part.kind === 'error',
                     'i-ri-stop-circle-line': part.kind === 'aborted',
                     'i-ri-information-line': part.kind === 'limit',
                   }"
@@ -193,6 +195,7 @@ import { useAppStore } from '@/stores/app'
 import { useScreenSummary } from '@/composables/useScreenSummary'
 import { t } from '@/runtime/i18n'
 import BaseButton from '@/components/ui/BaseButton.vue'
+import BaseErrorNotice from '@/components/ui/BaseErrorNotice.vue'
 import BaseSetupState from '@/components/ui/BaseSetupState.vue'
 import BaseTextarea from '@/components/ui/BaseTextarea.vue'
 import AgentTextPart from './AgentTextPart.vue'
@@ -676,7 +679,7 @@ onUnmounted(() => {
   padding: var(--space);
 }
 
-/* 错误 / 中止 notice（不进 LLM）；内垫与 step 同 --space-soft */
+/* 中止 / 轮次上限 notice（不进 LLM）；错误 notice 统一走 BaseErrorNotice。内垫与 step 同 --space-soft */
 .agent-notice {
   display: flex;
   align-items: flex-start;
@@ -684,17 +687,12 @@ onUnmounted(() => {
   padding: var(--space-soft);
   border-radius: var(--radius-ctrl);
   line-height: 1.5;
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .agent-notice i {
   margin-top: 1px;
   font-size: 14px;
-}
-
-.agent-notice--error {
-  color: var(--color-danger);
-  background: var(--color-danger-soft);
 }
 
 .agent-notice--aborted {

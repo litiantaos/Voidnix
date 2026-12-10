@@ -243,6 +243,16 @@ describe('BaseDialog', () => {
     expect(wrapper.text()).toContain('- 不是列表')
   })
 
+  it('非 markdown 消息：长技术串任意断行，不整段硬断英文', () => {
+    const wrapper = mountDialog({
+      message: 'error sending request for url (https://example.com/a/b/c)',
+    })
+    const p = wrapper.find('[role="dialog"] p')
+    expect(p.attributes()).toHaveProperty('wrap-anywhere')
+    // break-all（word-break）会把每个英文单词切断，统一改 overflow-wrap:anywhere
+    expect(p.attributes('break')).toBeUndefined()
+  })
+
   it('role="dialog" 和 aria-modal', () => {
     const wrapper = mountDialog()
     const dialog = wrapper.find('[role="dialog"]')

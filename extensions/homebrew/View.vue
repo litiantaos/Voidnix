@@ -1,6 +1,6 @@
 <template>
   <div flex="~ col">
-    <BaseEmptyState v-if="error" icon="i-ri-error-warning-line" :title="error" />
+    <BaseEmptyState v-if="error" icon="i-ri-error-warning-line" tone="danger" :title="error" />
 
     <!-- 加载态仅在无数据时接管：重激活重拉期间保留 KeepAlive 缓存列表，防闪 spinner -->
     <BaseEmptyState v-else-if="loading && !status" :loading="true" />

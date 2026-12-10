@@ -94,6 +94,18 @@
 - 动作面板：`dropdown-panel` + `fixed bottom-3 right-3`（toast 已迁原生 NSPanel 浮窗，不再走 web 层——详见 AGENTS.md「toast 提示」节）
 - `ActionMenuHint`：快捷键键帽，渲染于 BaseList 选中滑层（`.selection-hint`）内随焦点行平滑移动——运动由滑层 transform 承载，切换项零显隐（absolute、`right` 12px、flex 垂直居中，canvas 实底 + divider 细边，底部透明模糊遮罩 backdrop blur + mask 渐变、上下撑满行高、`pointer-events: none`）；显隐只表达「焦点行有无动作」的数据语义（actionHint 谓词），翻转时淡入淡出（无位移无缩放），opacity 落在 scrim/key 子元素自身（祖先 opacity 隔断 backdrop 采样致遮罩突现），退场完成后容器延迟交还 visibility，稳态未显示时整树跳过绘制；经 BaseList `actionHint` prop 供给（boolean / item 谓词），未传零渲染
 
+### 错误提示
+
+按「错误影响的区域」分三类载体，禁止各写一套：
+
+- **原位错误**（弹窗 / 面板 / 对话流等容器内）：`BaseErrorNotice`（`@/components/ui`）——`danger-soft` 面 + 警告图标 + `wrap-anywhere` 说明；需保留后端原文时走 `detail`（mono 10px、任意断行、限高滚动）。已知类型优先给本地化、可行动的一句话，不直接铺 Rust / reqwest 英文串。
+- **整页失败**（加载失败 / 权限拒绝等占满内容区的空态）：`BaseEmptyState` + `tone="danger"`（居中、限宽 30rem、任意断行；描述保持 muted 作补充）。
+- **瞬时反馈**（操作失败但视图可继续）：原生 toast（`showToast` / `appStore.showStatus`，NSPanel 自身按宽度 word-wrap）。
+
+铁律：后端错误串常含长 URL / 路径，任何承载文案的容器都不得让不可断 token 溢出——行内文案用 `wrap-anywhere`（`overflow-wrap: anywhere`，参与 min-content 收缩）；列表行按既有 `truncate` 截断；设置行错误原文经 `SettingItem.subtitleTitle`（透传 `BaseListItem`）暴露全文，其余行内片段自挂 `title`。禁止依赖外层 `overflow: hidden` 裁切。短表单校验（如「两次密码不一致」）保持 `text-xs text-danger` 行内红字，不上通知块。
+
+列表行级错误（搜索结果行、设置/用量行）不套错误块：结果行保持 `ResultItem` 行形态与 `truncate`，错误结果行以 `data.tone="danger"` 声明语义（仅副标题小字 danger，标题与图标保持行常规色），用量副标题用 danger 语义片段；需要全文时按行约定挂 `title`，不改变行的选中/回车语义。
+
 ### 列表上方面板
 
 扩展视图在列表上方承载状态 / 队列信息时，统一用 `soft-card` 卡：`<section m="x-3" mb-3 p-3 class="soft-card">`

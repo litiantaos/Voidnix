@@ -28,6 +28,27 @@ describe('BaseListItem 动态 slot 翻转', () => {
     wrapper.unmount()
   })
 
+  it('副标题默认单行截断；subtitleTitle 提供悬停全文', () => {
+    const wrapper = mount(BaseListItem, {
+      props: { title: '网关', subtitle: '绑定失败：error sending request…' },
+    })
+    const subtitle = wrapper.find('.flex-1.min-w-0.truncate')
+    expect(subtitle.attributes('title')).toBeUndefined()
+
+    const withTooltip = mount(BaseListItem, {
+      props: {
+        title: '网关',
+        subtitle: '绑定失败：error sending request…',
+        subtitleTitle: 'error sending request for url (https://example.com)',
+      },
+    })
+    expect(withTooltip.find('.flex-1.min-w-0.truncate').attributes('title')).toContain(
+      'https://example.com',
+    )
+    wrapper.unmount()
+    withTooltip.unmount()
+  })
+
   it('标题 slot 路径：根顶对齐、包装层不截断（内容自管），行尾自居中', () => {
     const wrapper = mount(BaseListItem, {
       slots: {

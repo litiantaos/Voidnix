@@ -127,7 +127,7 @@ export default defineExtension({
             title: t('ip.queryFailed'),
             description: data.message || t('common.unknownError'),
             icon: 'i-ri-error-warning-line',
-            data: { kind: 'extension' },
+            data: { kind: 'extension', tone: 'danger' },
           },
         ]
       } catch (e: unknown) {
@@ -137,7 +137,7 @@ export default defineExtension({
             title: t('ip.networkFailed'),
             description: e instanceof Error ? e.message : String(e),
             icon: 'i-ri-error-warning-line',
-            data: { kind: 'extension' },
+            data: { kind: 'extension', tone: 'danger' },
           },
         ]
       }

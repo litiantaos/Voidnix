@@ -5,6 +5,7 @@ registerMessages({
   'screenshot.previewAlt': { 'zh-CN': '截屏预览', en: 'Screenshot preview' },
   'screenshot.ocrResult': { 'zh-CN': '识别结果', en: 'Recognition result' },
   'screenshot.noContent': { 'zh-CN': '未识别到内容', en: 'No content recognized' },
+  'screenshot.ocrFailed': { 'zh-CN': '识别失败', en: 'Recognition failed' },
   'screenshot.copy': { 'zh-CN': '复制', en: 'Copy' },
   'screenshot.translate': { 'zh-CN': '翻译', en: 'Translate' },
   'screenshot.trimSpaces': { 'zh-CN': '去空格', en: 'Trim Spaces' },

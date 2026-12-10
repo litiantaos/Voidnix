@@ -43,11 +43,9 @@
       </Transition>
     </div>
 
-    <!-- 错误 -->
+    <!-- 错误：统一错误提示块（原始技术串可任意断行，不收进窄面板） -->
     <div v-if="session.error" p="x-3 b-3" shrink="0">
-      <div text="sm danger" p="3" class="radius-ctrl bg-danger-soft">
-        {{ session.error }}
-      </div>
+      <BaseErrorNotice :message="t('screenshot.ocrFailed')" :detail="session.error" />
     </div>
 
     <!-- 结果 -->
@@ -90,6 +88,7 @@ import { onKeyStroke } from '@/composables/events'
 import { isComposing, isModalDialogOpen, wrapIndex } from '@/utils/dom'
 import { pendingOcrData, ocrSession } from './index'
 import BaseEmptyState from '@/components/ui/BaseEmptyState.vue'
+import BaseErrorNotice from '@/components/ui/BaseErrorNotice.vue'
 import BaseTextarea from '@/components/ui/BaseTextarea.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 

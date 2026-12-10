@@ -42,6 +42,7 @@ import './locales'
 import { ocrSession, pendingOcrData } from './index'
 import OcrView from './OcrView.vue'
 import BaseEmptyState from '@/components/ui/BaseEmptyState.vue'
+import BaseErrorNotice from '@/components/ui/BaseErrorNotice.vue'
 import BaseTextarea from '@/components/ui/BaseTextarea.vue'
 
 function injectPending(overrides: Partial<NonNullable<typeof pendingOcrData.value>> = {}) {
@@ -192,6 +193,26 @@ describe('screenshot OcrView 会话状态跨 KeepAlive 卸载保留', () => {
     resolveOcr({ text: '识别文本', qr: [] })
     await flush()
     expect(wrapper.findComponent(BaseEmptyState).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('识别失败：错误走统一错误提示块（原始技术串可任意断行）', async () => {
+    mocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === 'ocr_image') return Promise.reject('vision failed: https://example.com/a/b/c')
+      return Promise.resolve(null)
+    })
+    injectPending()
+    const { wrapper } = mountHost()
+    await flush()
+
+    const notice = wrapper.findComponent(BaseErrorNotice)
+    expect(notice.exists()).toBe(true)
+    // 本地化说明 + 原始技术串归 detail（原文不直接当标题）
+    expect(notice.props('message')).toBe('识别失败')
+    expect(notice.props('detail')).toContain('vision failed')
+    expect(notice.find('p').attributes()).toHaveProperty('wrap-anywhere')
+    // 结果区让位：错误态不渲染文本框
+    expect(wrapper.findComponent(BaseTextarea).exists()).toBe(false)
     wrapper.unmount()
   })
 
