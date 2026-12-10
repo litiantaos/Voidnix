@@ -16,7 +16,7 @@ export const config = defineConfig(CONFIG_PATH, {
 
 /// 面板唤出快捷键 id（键位覆盖 settings.shortcutOverrides 的键）与默认键位
 export const SWITCHER_SHORTCUT_ID = 'window-switcher'
-export const SWITCHER_SHORTCUT_DEFAULT = 'Alt+W'
+export const SWITCHER_SHORTCUT_DEFAULT = 'Alt+Tab'
 
 /// 自定义尺寸 floor/cap（权威在 native/mod.rs WIDTH_BOUNDS/HEIGHT_BOUNDS，
 /// 须手动同步，check:wm-bounds CI 强制约束）。

@@ -695,7 +695,7 @@ def test_snap_panel(rc: ResultCollector):
     ensure_finder_window()
     move_mouse_to_snap_trigger(w / 2, h * 0.6)
     time.sleep(0.3)
-    trigger_ext_shortcut('w', DEV_MODE)
+    trigger_ext_shortcut('tab', DEV_MODE)
     time.sleep(1.2)
     if is_snap_panel_visible():
         rc.add_pass('wm-overlay', '快捷键唤出切换面板')
@@ -746,10 +746,10 @@ def test_snap_panel(rc: ResultCollector):
     else:
         rc.add_fail('wm-overlay', 'UI 点击禁用后顶部触发区已停止', '布局面板仍可触发')
 
-    # 快捷键注销：Opt+W 不应再唤出切换面板
+    # 快捷键注销：Opt+Tab 不应再唤出切换面板
     move_mouse_to_snap_trigger(w / 2, h * 0.6)
     time.sleep(0.2)
-    trigger_ext_shortcut('w', DEV_MODE)
+    trigger_ext_shortcut('tab', DEV_MODE)
     time.sleep(1.0)
     if not is_snap_panel_visible():
         rc.add_pass('wm-overlay', 'UI 点击禁用后切换面板快捷键已注销')

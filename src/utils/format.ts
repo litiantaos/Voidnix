@@ -107,6 +107,7 @@ const SHORTCUT_KEY_SYMBOLS: Record<string, string> = {
   Option: '⌥',
   Shift: '⇧',
   Space: 'Space',
+  Tab: '⇥',
 }
 
 /** 快捷键串（`Alt+Space`）→ 显示键列表（`['⌥', 'Space']`）。ShortcutInput 与首启引导卡共用。 */

@@ -1,4 +1,4 @@
-// Window switcher：Option+W 唤出屏幕居中的覆盖面板，按最近使用（MRU）平铺展示所有窗口
+// Window switcher：Option+Tab 唤出屏幕居中的覆盖面板，按最近使用（MRU）平铺展示所有窗口
 // （含其它 Space / 已最小化）的缩略图，点击或回车切到目标窗口。AltTab / Windows Alt+Tab
 // 语义：首项当前窗口、次项上一窗口，不按 app 分组，不占屏、不限数量。
 //

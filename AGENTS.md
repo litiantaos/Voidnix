@@ -274,7 +274,7 @@ LaunchAgent 常驻方案，监控 release 构建主进程 + 扩展子进程的 R
 
 `runtime/shortcut.rs`，快捷键 id 驱动（前端传 id + shortcut，Rust 自管注册表 + 录制模态 + 扩展钩子）。
 
-- 默认 Option 基：`Option+Space` 呼出，`Option+C/S/T/A/F/N/W` = 剪贴板 / 截屏 / 翻译 / Agent / 访达工具 / 记事本 / 窗口切换
+- 默认 Option 基：`Option+Space` 呼出，`Option+C/S/T/A/F/N` + `Option+Tab` = 剪贴板 / 截屏 / 翻译 / Agent / 访达工具 / 记事本 / 窗口切换
 - 键位唯一：每个 id 只注册一条键位；与其它 id 已注册键位重复时显式报错（避免注册表半更新）
 - 可选 `isEnabled` 谓词：为 false 时框架启动注册与覆盖变更重注册均跳过（关闭的功能不吞全局按键）；开关翻转时的注册 / 注销由扩展自行负责，注册失败统一经 `runtime/shortcut.ts::registerGlobalShortcut` 落 `appStore.shortcutErrors`
 - dev 构建（debug）注册时经 `cfg!(debug_assertions)` 自动叠加 `Shift`，与 prod（release）区分且可并存；叠加须经 `Shortcut::new` 重算 id（id 是 mods/key 派生值，只改 mods 会带旧 id 进注册表）

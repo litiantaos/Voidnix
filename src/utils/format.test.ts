@@ -21,6 +21,10 @@ describe('formatShortcutKeys', () => {
     expect(formatShortcutKeys('Option+A')).toEqual(['⌥', 'A'])
   })
 
+  it('Tab 映射为 ⇥', () => {
+    expect(formatShortcutKeys('Alt+Tab')).toEqual(['⌥', '⇥'])
+  })
+
   it('普通键大写、空串返回空数组', () => {
     expect(formatShortcutKeys('F1')).toEqual(['F1'])
     expect(formatShortcutKeys('a')).toEqual(['A'])

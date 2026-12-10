@@ -316,9 +316,9 @@ def shortcut_press(dev_mode: bool):
     post_key(49, flags=ext_flags(dev_mode))
 
 
-def trigger_ext_shortcut(key_char: str, dev_mode: bool):
-    """触发扩展全局快捷键（Alt+key，dev 叠加 Shift）。"""
-    kc = _char_to_keycode(key_char.lower())
+def trigger_ext_shortcut(key: str, dev_mode: bool):
+    """触发扩展全局快捷键（Alt+key，dev 叠加 Shift）；key 支持单字符或 'tab'。"""
+    kc = (KEY_TAB, 0) if key.lower() == 'tab' else _char_to_keycode(key.lower())
     if kc:
         post_key(kc[0], flags=ext_flags(dev_mode))
 
