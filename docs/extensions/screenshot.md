@@ -165,16 +165,20 @@ excludingApplications:)` 排除本应用（overlay 淡出、toast、菜单栏都
 
 ## 滚动截屏拼接算法
 
-纯像素路径（`scroll_capture/stitch.rs` + `encode.rs`）：CG 选区抓帧（12ms/帧）→ 行签名位移匹配（`find_offset_from_sigs`）→ 追加 + 末尾刷新。
+纯像素路径（`scroll_capture/stitch.rs` + `encode.rs`）：CG 选区抓帧（12ms/帧）→ 行签名位移匹配（`find_offset_from_sigs_masked`，正文行 mask）→ 底部固定带检测（`detect_bottom_band`）→ 追加式拼接（`apply_viewport_frame`）。方案调研与取舍（T 检测为何被否决、业界同类对照）见 [scroll-capture.md](scroll-capture.md)。
 
-**行签名**：多项式滚动哈希（base 31），位置敏感、碰撞率远低于 RGB 求和。位移检测按精确匹配计数（match ratio），置信度阈值 0.25。
+**长图布局**：`buf = header + body + footer`。首帧整帧写入；之后**只追加正文**，header 永远停留在首帧位置、不需要检测——这从根上避免了「header 被当成正文反复拷贝」的拖影，毛玻璃/动态 header 天然只出现一次；正文里的 sticky 子表头同理：卡住时其行静态（不进 mask、不进底部追加条），只随正文入图一次，被它遮挡的内容先经过底部追加条（捕获）才滚到顶部（遮挡），零丢失。footer 是底部固定带 B，需要识别，避免每步把 footer 当新内容追加。
 
-**顶部固定元素去重（差分掩码）**：选区内不随滚动的顶部固定元素（Chrome 工具栏、网页 sticky header）自动检测，避免 toolbar 在拼接图中重复堆叠。底部 footer 不做去重（会随 append 自然重复，保持可预测的完整段落）。
+**位移匹配**：多项式滚动哈希（base 31），按精确匹配计数（match ratio），置信度阈值 0.25。全程只用「同位置行差异 > 2」的正文行做 mask（不足 4 行回退全行）：固定 header/footer 不参与，避免大 footer 单独让 `k=0` 拿到 25% 匹配率。
 
-- `update_static_mask`：帧间存在位移（k>0）时，行哈希帧间精确匹配的行累计投票（+2/-1），达阈值（≥2）标记为固定区域。
-- `append_frame`：每帧追加末尾 k 行（保持 buf 对齐）；末尾刷新逐行跳过固定行——固定行号位置不被刷成最新帧的固定元素。
-- 预览实时性由末尾刷新保证（每帧刷新 buf 末尾 h 行）。
+**底部固定带检测**：从帧底向上找「同位置跨帧不变」的行（允许 1 行 gap，覆盖闪烁光标/小动画），得到 B；连续两次候选相差 ≤2px 锁定（取较大值，宁高勿低）；最多 6 次或累计位移 ≥ h/2 仍无一致结论则强制锁定——取最后一次候选（<8px 视为无 footer），无候选才回退 B=0。半透明 footer 顶部像素会变、静态后缀会低估 B（实测 124px vs 实际 141px，顶部 17px 被当正文反复追加）；因此再在 B 上方 64px 内找「跨帧同位置、覆盖≥75% 宽度的水平过渡」，候选 ≤4 条时取最靠近静态带的一条把 B 补到该边界（周期表格线候选过多则忽略）。锁定前不拼接，只累计位移 S；锁定时先用「首帧 ↔ 当前帧」直接匹配校准 S（解锁窗口内丢帧会让累计值低估、catch_up 接缝出现缺口），再一次 `catch_up` 把当前帧 footer 上方的 S 行新正文追加到首帧正文尾部。
 
-**自动停止检测**：`capture_loop` 追踪 `static_streak`（连续无位移帧数），达到 20 帧（~240ms）时发 `screenshot-scroll-stopped` 事件，前端显示"已到底部"提示。
+**追加式拼接**：Forward 在 `old_total - B` 处插入当前帧 `[h-B-k, h-B)` 的 k 行新正文，再把 footer 挪到新的底部并用当前帧刷新；Backward 截掉尾部 k 行并上移 footer；`k=0` 只刷新 footer。正文旧像素不再被整段重写，k 有 1px 误差时最多影响接缝（误差不复合：每步追加内容锚定当前帧实际行号），不会把整段正文拖花。`k > h-B`（无重叠）时丢帧。**B 误判不对称**：高估无害——被多算进 footer 的正文会随滚动经过 `h-B` 边界照常入图，末帧底部 B 行恰好补齐收尾，零丢失零重复；低估才会每步重复 `min(k, B真−B)` 行 footer。锁定取 max、refine 只向上补，都是向无害侧倾斜。
+
+**取舍**：正文像素一次写入不回访——视口内迟到加载的内容（懒加载图片出图）不再像旧「末尾刷新」那样自愈；全窗口回写需要识别顶部固定带 T，已被否决（T 失败会把 header 反复贴进正文，见 scroll-capture.md 的 v1 记录）。视口中部悬浮元素（FAB/浮窗）不在顶部也不构成 footer，仍会随底部条重复——像素级工具的共同局限，选区规避是兜底。
+
+**输出**：header（首帧一次）+ body + footer（最后帧一次）。固定 footer、动态 footer、无 footer 都走同一条路径；header 不需要识别，毛玻璃/动态 header 也不会被反复拷贝。
+
+**自动停止检测**：`capture_loop` 追踪 `static_streak`（连续无可判定位移的帧数，**含被丢弃的帧**——无滚动 + ≥4 行原地动画的页面 mask 全失配、帧被永久丢弃，不计入则提示永不出现），达到 20 帧（~240ms）时发 `screenshot-scroll-stopped` 事件，前端显示"已到底部"提示。
 
 **工具栏布局**：scroll 模式下 AnnotationPalette 通过 `set_scroll_toolbar_rect` 命令把屏幕矩形同步给 Rust，`mouse_monitor` 的穿透洞排除该区域（`in_hole = in_sel && !in_toolbar`），工具栏即使落在选区内（insideBottom 布局）也可点击；显式 `pointerEvents:auto` 覆盖父级 `none`。

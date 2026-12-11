@@ -16,8 +16,18 @@ pub struct ScrollSession {
     pub ns_window_addr: usize,
     pub ignoring_mouse: bool,
     pub emit_seq: u64,
-    pub static_mask: Vec<bool>,
-    pub static_votes: Vec<u32>,
+    /// 底部固定带 B（屏幕像素）。检测锁定前为 0。
+    pub bottom_fixed: usize,
+    /// B 是否已锁定（锁定后 footer 高度不再变；变更高度不在当前范围）。
+    pub bottom_locked: bool,
+    /// 上一次检测到的 B 候选；连续两次相差 ≤2px 才锁定。
+    pub band_candidate: Option<usize>,
+    /// 已执行的 footer 检测次数。
+    pub band_checks: u32,
+    /// 上一次检测时的累计位移 S；防止同一位置每帧重复检测。
+    pub band_last_check_delta: i64,
+    /// 从首帧起的累计位移 S（向下为正，向上为负）。
+    pub pending_delta: i64,
     pub toolbar_rect: Option<(f64, f64, f64, f64)>,
     pub static_streak: u32,
 }

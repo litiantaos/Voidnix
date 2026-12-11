@@ -22,6 +22,7 @@ pub use encode::encode_png;
 pub use mouse::{start as start_mouse_monitor, stop as stop_mouse_monitor};
 pub use state::{ScrollSession, IS_RUNNING, PENDING_TOOLBAR, SESSION};
 pub use stitch::capture_loop;
+use stitch::finalize_session;
 
 // ── Tauri commands ────────────────────────────────────────────────────────────
 
@@ -95,8 +96,12 @@ pub async fn enter_scroll_capture(
                 ns_window_addr,
                 ignoring_mouse: false,
                 emit_seq: 0,
-                static_mask: Vec::new(),
-                static_votes: Vec::new(),
+                bottom_fixed: 0,
+                bottom_locked: false,
+                band_candidate: None,
+                band_checks: 0,
+                band_last_check_delta: 0,
+                pending_delta: 0,
                 toolbar_rect: pending_tb,
                 static_streak: 0,
             });
@@ -219,6 +224,9 @@ pub async fn finish_scroll_capture(app: tauri::AppHandle) -> Result<String, Stri
 
         let session = {
             let mut guard = lock_or_recover(&SESSION);
+            if let Some(s) = guard.as_mut() {
+                finalize_session(s);
+            }
             guard.take()
         };
         let session = session.ok_or("无滚动截屏会话".to_string())?;
