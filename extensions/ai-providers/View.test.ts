@@ -66,6 +66,29 @@ const zhipuProvider: AiProvider = {
   usageKind: '',
 }
 
+const deepseekProvider: AiProvider = {
+  id: 'ds',
+  name: 'DeepSeek',
+  chatEndpoint: 'https://api.deepseek.com/v1',
+  responsesEndpoint: '',
+  anthropicEndpoint: '',
+  models: ['deepseek-chat'],
+  keys: [{ id: 'd1', label: '主号', apiKey: 'sk-deepseek-key' }],
+  usageKind: '',
+}
+
+/** 无用量监控（OpenAI 兼容等）：副标题 = 脱敏 Key 单独行（与改版前一致），无加载态 */
+const plainProvider: AiProvider = {
+  id: 'oa',
+  name: 'OpenRouter',
+  chatEndpoint: 'https://openrouter.ai/api/v1',
+  responsesEndpoint: '',
+  anthropicEndpoint: '',
+  models: ['gpt-5'],
+  keys: [{ id: 'o1', label: '聚合 Key', apiKey: 'sk-zhipu-key' }],
+  usageKind: '',
+}
+
 /** KeepAlive 宿主 + activeExtId 同步（真实 app 中 MainView 激活扩展时两者一体变化） */
 const mountedHosts: { wrapper: ReturnType<typeof mount> }[] = []
 
@@ -125,16 +148,158 @@ describe('ai-providers View 每次进入拉最新', () => {
     expect(mocks.invoke).toHaveBeenCalledTimes(2)
     expect(wrapper.text()).not.toContain('网络不可达')
     expect(wrapper.text()).toContain('MAX')
-    expect(wrapper.text()).toContain('5h 61%')
+    expect(wrapper.text()).toContain('61%')
   })
 
-  it('行尾 SparkLine 经 BaseListItem trailing 渲染，副标题用规范分隔符', async () => {
+  it('用量卡片：5h/7d 阈值卡 + 30d 计数曲线卡，无动作键帽遮罩', async () => {
     const { wrapper } = mountHost()
     await flushPromises()
 
     const row = wrapper.find('[role="option"]')
-    expect(row.find('svg').exists()).toBe(true)
-    expect(row.text()).toContain('sk-zhi…-key · MAX')
+    expect(row.find('.plan-tag').text()).toBe('MAX')
+    expect(row.find('.usage-key').text()).toBe('sk-zhi…-key')
+
+    // 三张卡：5h / 周 / 30d；前两张带阈值条，30d 卡是计数 + 曲线
+    const cards = row.findAll('.usage-card')
+    expect(cards).toHaveLength(3)
+    expect(cards[0]!.find('[role="progressbar"]').attributes('aria-valuenow')).toBe('61')
+    expect(cards[1]!.find('[role="progressbar"]').attributes('aria-valuenow')).toBe('24')
+    expect(cards[2]!.find('[role="progressbar"]').exists()).toBe(false)
+    expect(cards[0]!.text()).toContain('5h')
+    expect(cards[1]!.text()).toContain('7d')
+    // 数值分档：18px 数字 + 12px 单位
+    expect(cards[0]!.find('.usage-num').text()).toBe('61')
+    expect(cards[0]!.find('.usage-unit').text()).toBe('%')
+    expect(cards[2]!.find('.usage-num').text()).toBe('1.2M')
+    expect(cards[2]!.find('.usage-unit').text()).toBe('tokens')
+    expect(cards[2]!.attributes('title')).toContain('10 次')
+    // 紧凑倒计时 caption（时钟图标 + 短值，无「…后重置」长文案）
+    expect(cards[0]!.find('.usage-card-caption').text()).toBe('2h')
+    expect(cards[1]!.find('.usage-card-caption').text()).toBe('5.1d')
+    expect(row.find('.usage-card-chart svg').exists()).toBe(true)
+
+    // 卡片行不再挂 Cmd+Enter 键帽（会盖住 30d 卡）；快捷键经帮助弹窗 / 右键发现
+    expect(wrapper.find('.action-menu-hint').exists()).toBe(false)
+  })
+
+  it('窗口部分缺失：网格列随实际卡数收缩不留空洞；仅 30d 数据也能出卡', async () => {
+    // 周窗口缺失：两卡两列，30d 卡自然落在第 2 列（无 gridColumn 定位、无空洞）
+    quota = () =>
+      Promise.resolve({
+        level: 'MAX',
+        expired: false,
+        fiveHour: { percentage: 61, nextResetTime: Date.now() + 3_600_000 },
+        totalCalls: 10,
+        totalTokens: 1_200_000,
+        tokensSeries: [1, 2, 3],
+        error: null,
+      })
+    const { wrapper } = mountHost()
+    await flushPromises()
+
+    let row = wrapper.find('[role="option"]')
+    let cards = row.findAll('.usage-card')
+    expect(cards).toHaveLength(2)
+    expect(cards[1]!.classes()).toContain('usage-card-30d')
+    const gridStyle = row.find('.usage-cards').attributes('style') ?? ''
+    expect(gridStyle).toContain('minmax(0, 1fr)')
+    expect(gridStyle).toContain('minmax(0, 1.35fr)')
+    expect(gridStyle.match(/minmax/g)).toHaveLength(2)
+
+    // 两个窗口全缺但 30d 用量在：单卡满宽（此前该形态副标题整行落空、数据被丢弃）
+    quota = () =>
+      Promise.resolve({
+        level: 'unknown',
+        expired: false,
+        totalCalls: 5,
+        totalTokens: 240_000,
+        tokensSeries: [1, 2, 3],
+        error: null,
+      })
+    window.dispatchEvent(new Event('window-focused'))
+    await flushPromises()
+    row = wrapper.find('[role="option"]')
+    cards = row.findAll('.usage-card')
+    expect(cards).toHaveLength(1)
+    expect(cards[0]!.classes()).toContain('usage-card-30d')
+    expect(cards[0]!.find('.usage-num').text()).toBe('240K')
+    expect(cards[0]!.find('.usage-unit').text()).toBe('tokens')
+    expect((row.find('.usage-cards').attributes('style') ?? '').match(/minmax/g)).toHaveLength(1)
+
+    // 空配额响应（无窗口也无用量）：零副标题，仅标题行
+    quota = () => Promise.resolve({ level: 'unknown', expired: false, error: null })
+    window.dispatchEvent(new Event('window-focused'))
+    await flushPromises()
+    row = wrapper.find('[role="option"]')
+    expect(row.find('.usage-card').exists()).toBe(false)
+    expect(row.find('.usage-placeholder').exists()).toBe(false)
+  })
+
+  it('首次拉取无缓存：加载态 → 数据到达原地替换', async () => {
+    let resolveQuota!: (value: unknown) => void
+    quota = () =>
+      new Promise((resolve) => {
+        resolveQuota = resolve
+      })
+    const { wrapper } = mountHost()
+    await flushPromises()
+    expect(wrapper.text()).toContain('获取中…')
+
+    resolveQuota(quotaPayload())
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('获取中…')
+    expect(wrapper.text()).toContain('MAX')
+    expect(wrapper.findAll('[role="progressbar"]')).toHaveLength(2)
+  })
+
+  it('DeepSeek：行内余额（BaseMeta 分段 + 符号弱化）；余额不足 danger 段，拆分进 tooltip', async () => {
+    config.providers.splice(0, config.providers.length, structuredClone(deepseekProvider))
+    mocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === 'ai_providers_deepseek_balance') {
+        return Promise.resolve({
+          isAvailable: false,
+          balanceInfos: [
+            {
+              currency: 'CNY',
+              totalBalance: '0.00',
+              grantedBalance: '0.00',
+              toppedUpBalance: '0.00',
+            },
+          ],
+        })
+      }
+      return Promise.resolve(null)
+    })
+    const { wrapper } = mountHost()
+    await flushPromises()
+
+    const row = wrapper.find('[role="option"]')
+    // 单值不做卡面板：BaseMeta 行内分段，分隔点由规范机制生成
+    expect(row.find('.usage-card').exists()).toBe(false)
+    const meta = row.find('.meta-line')
+    expect(meta.exists()).toBe(true)
+    expect(row.find('.usage-balance-main').text()).toBe('¥0.00')
+    expect(row.find('.usage-balance-symbol').text()).toBe('¥')
+    expect(row.find('.usage-balance-status').text()).toBe('余额不足')
+    // 充值 / 赠送拆分不在行内，悬停 tooltip 承载（状态段 + 拆分）
+    expect(meta.attributes('title')).toContain('余额不足')
+    expect(meta.attributes('title')).toContain('充值')
+    expect(row.find('[role="progressbar"]').exists()).toBe(false)
+    expect(row.find('svg').exists()).toBe(false)
+  })
+
+  it('无用量提供商：副标题 = 脱敏 Key 单独行，零网络请求零加载态', async () => {
+    config.providers.splice(0, config.providers.length, structuredClone(plainProvider))
+    const { wrapper } = mountHost()
+    await flushPromises()
+
+    const row = wrapper.find('[role="option"]')
+    expect(row.find('.usage-key').text()).toBe('sk-zhi…-key')
+    expect(row.find('.usage-card').exists()).toBe(false)
+    expect(row.find('.usage-placeholder').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('获取中')
+    // 无监控端点不派发用量命令
+    expect(mocks.invoke).not.toHaveBeenCalled()
   })
 
   it('窗口唤起获焦（视图保持激活）补刷拉最新；失活期获焦跳过', async () => {

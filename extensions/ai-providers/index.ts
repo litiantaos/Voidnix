@@ -30,6 +30,8 @@ export default defineExtension({
   },
 
   disableSearchInput: true,
+  // 卡片式配额面板（每 Key 一行 5h/7d/30d 卡）比纯文本行高，窗口默认 520 会截断最后一组
+  windowHeight: 600,
   mainView: AiProvidersView,
   searchBarAccessory: AiProvidersActions,
 

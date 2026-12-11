@@ -9,12 +9,11 @@
 
     <BaseList
       v-else
-      :items="keyRows"
+      :items="rows"
       v-model:selected-index="selectedIndex"
       group-field="group"
       :group-title="groupTitle"
       :keyboard-active="!panelOpen && !showProviderModal && !showKeyModal"
-      action-hint
       @execute="onExecute"
       @contextmenu="toggleOpen"
     >
@@ -33,20 +32,144 @@
       </template>
 
       <template #item="{ item }">
-        <BaseListItem :title="itemTitle(item)">
-          <template #subtitle>
-            <!-- 行内文本流（保留整行 truncate）：分隔符取规范 META_SEP，lead 段用空格紧贴成组 -->
-            <div flex-1 min-w-0 truncate text="xs">
-              <template v-for="(seg, i) in usageSegments(item)" :key="i">
-                <span v-if="i > 0" :class="{ 'text-muted': !seg.lead }">{{
-                  seg.lead ? ' ' : META_SEP
-                }}</span>
-                <span :style="{ color: TONE_COLOR[seg.tone] }">{{ seg.text }}</span>
-              </template>
+        <BaseListItem>
+          <template #title>
+            <div flex gap="2" items="center" min-w="0">
+              <span truncate>{{ item.slot.label || 'Key' }}</span>
+              <span v-if="planTag(item)" class="plan-tag">{{ planTag(item) }}</span>
+              <span v-if="item.usage.kind === 'zhipu' && item.usage.expired" class="status-tag">
+                {{ t('ai-providers.expired') }}
+              </span>
             </div>
           </template>
-          <template v-if="sparkSeries(item).length > 1" #trailing>
-            <SparkLine :data="sparkSeries(item)" :max="sparkMax" :width="64" :height="28" />
+
+          <template #subtitle>
+            <!-- Key 归副标题（与改版前一致）：标题行只留备注与档位/状态标签。
+                 卡面板形态（智谱及其加载/错误）：key 单独成行置顶，下方卡面板/占位；
+                 行内形态（DeepSeek / 无用量 / 其加载与错误）：BaseMeta 单行，key 以 muted 段领起 -->
+            <div
+              v-if="
+                item.usage.kind === 'zhipu' ||
+                ((item.usage.kind === 'loading' || item.usage.kind === 'error') && item.usage.cards)
+              "
+              class="usage-stack"
+            >
+              <span class="usage-key" truncate>{{ item.usage.masked }}</span>
+              <!-- 智谱：卡片式配额面板（参考 quota dashboard）——标签在左、大数值在右、
+                   下方进度条、右下角紧凑重置倒计时；30d 独立成卡带曲线。网格列数随实际卡数
+                   收缩，窗口缺失不留空洞；数据全空则仅 key 行 -->
+              <div
+                v-if="item.usage.kind === 'zhipu' && hasZhipuUsage(item.usage.view)"
+                class="usage-cards"
+                :style="usageGridStyle(item.usage.view)"
+              >
+                <div
+                  v-for="w in item.usage.view.windows"
+                  :key="w.label"
+                  class="usage-card"
+                  :title="windowHint(w)"
+                >
+                  <div class="usage-card-head">
+                    <span class="usage-card-label">{{ w.label }}</span>
+                    <span class="usage-card-value" :class="TONE_CLASS[w.tone]">
+                      <span class="usage-num">{{ w.percent }}</span>
+                      <span class="usage-unit">%</span>
+                    </span>
+                  </div>
+                  <div class="usage-card-bar">
+                    <BaseProgress size="md" :value="w.percent" :tone="w.tone" />
+                  </div>
+                  <span v-if="w.resetAt" class="usage-card-caption">
+                    <i class="i-ri-time-line" />
+                    {{ w.remain }}
+                  </span>
+                </div>
+
+                <div
+                  v-if="has30d(item.usage.view)"
+                  class="usage-card usage-card-30d"
+                  :title="totalHint(item.usage.view)"
+                >
+                  <div class="usage-card-head">
+                    <span class="usage-card-label">30d</span>
+                    <span class="usage-card-value">
+                      <span class="usage-num">{{ usage30dNum(item.usage.view) }}</span>
+                      <span v-if="usage30dUnit(item.usage.view)" class="usage-unit usage-unit-word">
+                        {{ usage30dUnit(item.usage.view) }}
+                      </span>
+                    </span>
+                  </div>
+                  <span
+                    v-if="item.usage.view.series.length > 1"
+                    class="usage-card-chart"
+                    :title="chartHint(item.usage.view)"
+                  >
+                    <SparkLine :data="item.usage.view.series" :height="26" />
+                  </span>
+                </div>
+              </div>
+
+              <div
+                v-else-if="item.usage.kind === 'loading'"
+                class="usage-placeholder usage-placeholder-tall"
+              >
+                <span class="usage-state">
+                  <i class="i-ri-loader-4-line animate-spin" />
+                  <span>{{ t('ai-providers.loadingUsage') }}</span>
+                </span>
+              </div>
+
+              <div
+                v-else-if="item.usage.kind === 'error'"
+                class="usage-placeholder usage-placeholder-tall usage-placeholder-error"
+              >
+                <span class="usage-state usage-error" :title="item.usage.error">
+                  <i class="i-ri-error-warning-line" />
+                  <span class="usage-error-text">{{ item.usage.error }}</span>
+                </span>
+              </div>
+            </div>
+
+            <!-- 行内形态：DeepSeek 余额（官方 API 仅 /user/balance 一个计费端点，单值不做卡面板）
+                 / 无用量 Key 行 / 行内加载与错误。余额金额 primary，余额不足 danger 段，
+                 充值/赠送拆分与多币种全量在 tooltip -->
+            <BaseMeta
+              v-else
+              class="w-full"
+              :title="item.usage.kind === 'deepseek' ? balanceTooltip(item.usage.view) : undefined"
+            >
+              <span class="usage-key" truncate>{{ item.usage.masked }}</span>
+              <template v-if="item.usage.kind === 'deepseek'">
+                <span v-if="!item.usage.view.isAvailable" class="usage-balance-status">
+                  {{ t('ai-providers.insufficientBalance') }}
+                </span>
+                <span
+                  v-for="b in item.usage.view.balances"
+                  :key="b.currency"
+                  class="usage-balance-main"
+                >
+                  <span class="usage-balance-symbol">{{ b.symbol }}</span>{{ b.amount }}
+                </span>
+                <span
+                  v-if="item.usage.view.balances.length === 0 && item.usage.view.isAvailable"
+                  class="usage-balance-ok"
+                >
+                  {{ t('ai-providers.available') }}
+                </span>
+              </template>
+              <span v-else-if="item.usage.kind === 'loading'" class="usage-state">
+                <i class="i-ri-loader-4-line animate-spin" />
+                <span>{{ t('ai-providers.loadingUsage') }}</span>
+              </span>
+              <span
+                v-else-if="item.usage.kind === 'error'"
+                class="usage-state usage-error"
+                :title="item.usage.error"
+              >
+                <i class="i-ri-error-warning-line" />
+                <span class="usage-error-text">{{ item.usage.error }}</span>
+              </span>
+            </BaseMeta>
           </template>
         </BaseListItem>
       </template>
@@ -244,7 +367,6 @@ import { useAppStore } from '@/stores/app'
 import { showToast } from '@/composables/useToast'
 import { useActionPanel } from '@/composables/useActionPanel'
 import { t } from '@/runtime/i18n'
-import { ACCENT_HEX } from '@/runtime/constants'
 import { CMD } from '@/commands'
 import {
   config,
@@ -260,16 +382,19 @@ import {
   getProviderById,
   providerDisplayName,
 } from '@/runtime/ai-providers'
-import { META_SEP, joinMeta, providerLabelFromUrl, toErrorMessage } from '@/utils/format'
+import { providerLabelFromUrl, toErrorMessage } from '@/utils/format'
 import {
   maskKey,
   normalizeZhipuMonitor,
   normalizeDeepseekBalance,
-  buildZhipuUsageSegments,
-  buildDeepseekUsageSegments,
+  buildZhipuUsage,
+  buildDeepseekUsage,
+  formatCompactCount,
+  type DeepseekUsage,
   type KeyMonitor,
-  type UsageTone,
-  type UsageSegment,
+  type UsageMeterTone,
+  type UsageWindow,
+  type ZhipuUsage,
 } from './logic'
 import { createProviderTick } from './bridge'
 import BaseList from '@/components/ui/BaseList.vue'
@@ -278,6 +403,8 @@ import BaseSetupState from '@/components/ui/BaseSetupState.vue'
 import BaseDialog from '@/components/ui/BaseDialog.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
+import BaseProgress from '@/components/ui/BaseProgress.vue'
+import BaseMeta from '@/components/ui/BaseMeta.vue'
 import BaseDropdownItems, { type PanelItem } from '@/components/ui/BaseDropdownItems.vue'
 import SparkLine from './SparkLine.vue'
 
@@ -289,6 +416,22 @@ interface KeyRow {
   group: string
   providerId: string
   slot: AiKeySlot
+}
+
+/**
+ * 行用量呈现状态：loading / error / plain 与两类监控数据。
+ * loading / error 的 `cards` 标记终态形态（智谱卡面板 / DeepSeek 行内）——占位高度随之，
+ * 加载 → 数据零跳行高。
+ */
+type RowUsage =
+  | { kind: 'plain'; masked: string }
+  | { kind: 'loading'; masked: string; cards: boolean }
+  | { kind: 'error'; masked: string; error: string; cards: boolean }
+  | { kind: 'zhipu'; masked: string; expired: boolean; view: ZhipuUsage }
+  | { kind: 'deepseek'; masked: string; view: DeepseekUsage }
+
+interface DisplayRow extends KeyRow {
+  usage: RowUsage
 }
 
 const selectedIndex = ref(0)
@@ -321,7 +464,7 @@ const keyRows = computed<KeyRow[]>(() => {
   return out
 })
 
-/** 删 Key / 提供商后清监控缓存，避免 stale series 抬高 sparkMax */
+/** 删 Key / 提供商后清监控缓存，避免 stale series / loading 状态残留 */
 watch(
   () => keyRows.value.map((r) => r.id).join('\0'),
   () => {
@@ -342,68 +485,129 @@ function groupTitle(providerId: string): string {
   return providerDisplayName(p)
 }
 
-function monitorOf(row: KeyRow): KeyMonitor | undefined {
-  return monitorByKeyId[row.id]
+/** 监控状态 → 行呈现数据（loading 仅在首次拉取、无缓存时出现）。 */
+function usageOf(row: KeyRow): RowUsage {
+  const masked = maskKey(row.slot.apiKey) || t('ai-providers.noKey')
+  const m = monitorByKeyId[row.id]
+  if (!m) {
+    if (!loadingByKey[row.id]) return { kind: 'plain', masked }
+    const p = getProviderById(row.providerId)
+    const cards = !!p && resolveUsageKind(p) === 'zhipu-coding-plan'
+    return { kind: 'loading', masked, cards }
+  }
+  if (m.error) return { kind: 'error', masked, error: m.error, cards: m.kind === 'zhipu' }
+  if (m.kind === 'zhipu') {
+    return { kind: 'zhipu', masked, expired: m.expired, view: buildZhipuUsage(m, nowMs.value) }
+  }
+  return { kind: 'deepseek', masked, view: buildDeepseekUsage(m) }
 }
 
-function itemTitle(row: KeyRow): string {
-  const label = row.slot.label || 'Key'
-  const m = monitorOf(row)
-  // 智谱档位进副标题（MAX · 5h…）；DeepSeek 余额不足仍挂标题
-  if (m?.kind === 'deepseek' && !m.error && !m.isAvailable) {
-    return joinMeta([label, t('ai-providers.insufficientBalance')])
-  }
-  return label
+/** 行列表（用量数据随 monitor / 倒计时重算）。 */
+const rows = computed<DisplayRow[]>(() =>
+  keyRows.value.map((row) => ({ ...row, usage: usageOf(row) })),
+)
+
+/** 标题右侧档位标签（智谱），无档位零渲染。 */
+function planTag(row: DisplayRow): string {
+  return row.usage.kind === 'zhipu' ? row.usage.view.plan : ''
 }
 
-/** 副标题片段（按 monitor.kind 分派）；无 monitor 走 muted 兜底。 */
-function usageSegments(row: KeyRow): UsageSegment[] {
-  const m = monitorOf(row)
-  if (loadingByKey[row.id] && !m) {
-    return [
-      { text: maskKey(row.slot.apiKey) || t('ai-providers.noKey'), tone: 'muted' },
-      { text: t('ai-providers.loadingUsage'), tone: 'muted' },
-    ]
-  }
-  if (m?.kind === 'deepseek') return buildDeepseekUsageSegments(row.slot.apiKey, m)
-  if (m?.kind === 'zhipu') return buildZhipuUsageSegments(row.slot.apiKey, m, nowMs.value)
-  return buildZhipuUsageSegments(row.slot.apiKey, undefined, nowMs.value)
+/** 仪表 tone → 卡值语义色类（scoped 类，避免被 .usage-card-value 的基础色覆盖）。 */
+const TONE_CLASS: Record<UsageMeterTone, string> = {
+  accent: 'is-accent',
+  warning: 'is-warning',
+  danger: 'is-danger',
+}
+
+/** 配额窗 tooltip：已用百分比 + 距重置时间。 */
+function windowHint(w: UsageWindow): string {
+  const used = t('ai-providers.windowUsed', { label: w.label, percent: w.percent })
+  if (!w.resetAt) return used
+  return `${used} · ${t('ai-providers.windowReset', { remain: w.remain })}`
+}
+
+/** 30d 卡主数值指标：tokens 优先，无 tokens 回退调用次数，全空横杠。 */
+function usage30dMetric(u: ZhipuUsage): 'tokens' | 'calls' | 'none' {
+  if (u.totalTokens > 0) return 'tokens'
+  if (u.totalCalls > 0) return 'calls'
+  return 'none'
+}
+
+/** 30d 卡渲染条件：tokens / 调用次数任一非零（只有曲线没有总量属坏数据，不渲染）。 */
+function has30d(u: ZhipuUsage): boolean {
+  return usage30dMetric(u) !== 'none'
+}
+
+/** 智谱用量卡整体渲染条件：无窗口也无 30d 数据（空配额响应）时零副标题，仅标题行。 */
+function hasZhipuUsage(u: ZhipuUsage): boolean {
+  return u.windows.length > 0 || has30d(u)
 }
 
 /**
- * 片段 tone → CSS color；走 theme.css 变量，accent 用字面值对齐 SparkLine
- * （SVG var 不可靠；单一 TS 源 constants.ts ACCENT_HEX）。
+ * 配额卡网格：窗口卡等宽 + 30d 卡加宽。列数随实际渲染的卡数收缩（5h/7d 是独立窗口，
+ * 任意缺失只渲染另一条）——不做显式 gridColumn 定位，避免缺窗时留下空洞列。
  */
-const TONE_COLOR: Record<UsageTone, string> = {
-  muted: 'var(--color-text-muted)',
-  secondary: 'var(--color-text-secondary)',
-  primary: 'var(--color-text-primary)',
-  accent: ACCENT_HEX,
-  warning: 'var(--color-warning)',
-  danger: 'var(--color-danger)',
-  success: 'var(--color-success)',
+function usageGridStyle(view: ZhipuUsage): Record<string, string> {
+  const cols = view.windows.map(() => 'minmax(0, 1fr)')
+  if (has30d(view)) cols.push('minmax(0, 1.35fr)')
+  return { gridTemplateColumns: cols.join(' ') }
 }
 
-function sparkSeries(row: KeyRow): number[] {
-  const m = monitorOf(row)
-  if (m?.kind !== 'zhipu') return []
-  const s = m.tokensSeries
-  if (!s || s.length === 0) return []
-  // 全 0 仍画一条底线可见；过滤 NaN
-  return s.map((v) => (Number.isFinite(v) ? v : 0))
+/** 30d 卡主数值（数字与单位分档排版：18px 数字 + 12px 单位）。 */
+function usage30dNum(u: ZhipuUsage): string {
+  const m = usage30dMetric(u)
+  if (m === 'tokens') return formatCompactCount(u.totalTokens)
+  if (m === 'calls') return formatCompactCount(u.totalCalls)
+  return '—'
 }
 
-/** 多 Key sparkline 共用 max，便于对比（仅智谱序列） */
-const sparkMax = computed(() => {
-  let max = 1
-  for (const m of Object.values(monitorByKeyId)) {
-    if (m.kind !== 'zhipu') continue
-    for (const v of m.tokensSeries ?? []) {
-      if (v > max) max = v
-    }
+/** 30d 卡数值单位（全空时留空，仅横杠）。 */
+function usage30dUnit(u: ZhipuUsage): string {
+  const m = usage30dMetric(u)
+  if (m === 'tokens') return t('ai-providers.tokensUnit')
+  if (m === 'calls') return t('ai-providers.callsUnit')
+  return ''
+}
+
+/** 30d tooltip：调用次数 · tokens（数据完整版）。 */
+function usage30dText(u: ZhipuUsage): string {
+  const parts: string[] = []
+  if (u.totalCalls > 0) {
+    parts.push(t('ai-providers.callsCount', { n: formatCompactCount(u.totalCalls) }))
   }
-  return max
-})
+  if (u.totalTokens > 0) {
+    parts.push(t('ai-providers.tokensCount', { n: formatCompactCount(u.totalTokens) }))
+  }
+  return parts.join(' · ') || '—'
+}
+
+/** 30d 总量 tooltip。 */
+function totalHint(u: ZhipuUsage): string {
+  return `${t('ai-providers.usage30d')} · ${usage30dText(u)}`
+}
+
+/** 30d 曲线 tooltip：区间 + 单日峰值。 */
+function chartHint(u: ZhipuUsage): string {
+  return `${t('ai-providers.usage30d')} · ${t('ai-providers.usage30dPeak', {
+    value: formatCompactCount(Math.max(...u.series)),
+  })}`
+}
+
+/** 余额行 tooltip：余额不足前置状态段 + 逐币种充值 / 赠送拆分（行内只留金额本体）。 */
+function balanceTooltip(view: DeepseekUsage): string {
+  const parts: string[] = []
+  if (!view.isAvailable) parts.push(t('ai-providers.insufficientBalance'))
+  for (const b of view.balances) {
+    parts.push(
+      t('ai-providers.balanceBreakdown', {
+        toppedUp: `${b.symbol}${b.toppedUp}`,
+        granted: `${b.symbol}${b.granted}`,
+      }),
+    )
+  }
+  if (parts.length === 0) return t('ai-providers.available')
+  return parts.join(' · ')
+}
 
 // ─── 粘贴 ───────────────────────────────────────────────────
 
@@ -877,3 +1081,216 @@ function stopCountdown() {
   }
 }
 </script>
+
+<style scoped>
+/* 卡片式用量面板（智谱）：标签在左、大数值在右、下方进度/曲线、右下角重置说明。
+   网格的列模板由 usageGridStyle 内联注入（列数随实际卡数收缩） */
+.usage-cards {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+
+.usage-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  /* 行高统一基准：有 caption 的窗口卡自然高度（padding 20 + head 21 + gap 8 + bar 6 +
+     gap 8 + caption 16）。min-height 让无 caption / 无曲线的卡与加载 / 失败占位
+     （usage-placeholder-tall）全部同高——跨行零跳变（加载→数据、缺重置时间不塌陷） */
+  min-height: 79px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-divider);
+  border-radius: var(--radius-panel);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.usage-card-label {
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.usage-card-value {
+  flex: none;
+  color: var(--color-text-primary);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.01em;
+}
+
+/* 数值分档排版：数字 18 承载数量级，单位 12 从属（% / tokens / 次），
+   与余额卡 ¥ 符号弱化同族——色随卡值 tone 继承。符号型单位（%）紧贴数字，
+   词型单位（tokens / 次）留一个词距 */
+.usage-unit {
+  margin-left: 2px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.usage-unit-word {
+  margin-left: 4px;
+}
+
+/* 阈值色：同 specificity 下用复合类覆盖基础 primary 色 */
+.usage-card-value.is-accent {
+  color: var(--color-accent);
+}
+
+.usage-card-value.is-warning {
+  color: var(--color-warning);
+}
+
+.usage-card-value.is-danger {
+  color: var(--color-danger);
+}
+
+.usage-card-bar {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.usage-card-caption {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+  margin-top: auto;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+/* 倒计时时钟图标（紧凑 remain 值的语义锚点） */
+.usage-card-caption i {
+  flex: none;
+  font-size: 11px;
+}
+
+.usage-card-chart {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  margin-top: 2px;
+}
+
+/* loading / 错误：占位高度随终态形态（tall = 智谱满高卡面板 / 行内 = DeepSeek 单行），数据到达零跳行高 */
+.usage-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.usage-placeholder-tall {
+  min-height: 79px;
+}
+
+/* 错误是可读内容（可能长文本），左对齐顺文本流；loading 是瞬态居中 */
+.usage-placeholder-error {
+  justify-content: flex-start;
+}
+
+.usage-key {
+  color: var(--color-text-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+/* 档位 / 过期标签：浅染底走 token（业务侧不自行 color-mix accent） */
+.plan-tag,
+.status-tag {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  letter-spacing: 0.02em;
+}
+
+.plan-tag {
+  background: var(--accent-line-soft);
+  color: var(--color-accent);
+}
+
+.status-tag {
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+
+.usage-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--color-text-muted);
+}
+
+.usage-state i {
+  font-size: 11px;
+}
+
+.usage-error {
+  color: var(--color-danger);
+}
+
+/* 后端错误串可能很长：行内截断 + title 全文，不撑破行（见 design.md 错误提示） */
+.usage-error-text {
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 卡面板形态行体：key 行置顶 + 下方卡面板/占位 */
+.usage-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+
+/* DeepSeek 行内余额（BaseMeta 分段）：金额本体 primary，货币符号弱化，
+   余额不足 danger 段；充值 / 赠送拆分在 tooltip。flex none 防 key 截断时被连带挤压 */
+.usage-balance-main {
+  flex: none;
+  color: var(--color-text-primary);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-balance-symbol {
+  color: var(--color-text-muted);
+  font-weight: 500;
+}
+
+.usage-balance-status {
+  flex: none;
+  color: var(--color-danger);
+  font-weight: 500;
+}
+
+.usage-balance-ok {
+  color: var(--color-success);
+}
+</style>

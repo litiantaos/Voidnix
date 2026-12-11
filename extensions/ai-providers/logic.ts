@@ -1,6 +1,3 @@
-import { t } from '@/runtime/i18n'
-import { META_SEP } from '@/utils/format'
-
 /** 副标题用：首尾保留、中间省略。 */
 export function maskKey(key: string): string {
   const k = key.trim()
@@ -9,9 +6,14 @@ export function maskKey(key: string): string {
   return `${k.slice(0, 6)}…${k.slice(-4)}`
 }
 
+/** `2.0` → `2`：整数值去 `.0` 尾零（紧凑数字展示共用）。 */
+function trimDotZero(s: string): string {
+  return s.endsWith('.0') ? s.slice(0, -2) : s
+}
+
 /**
- * 窗口剩余时间：按单位小数显示；无效时间戳用横杠。
- * 5h 窗 → `2.3h`；7d 窗 → `2.3d`。
+ * 窗口剩余时间：紧凑单位小数；无效时间戳用横杠。
+ * 5h 窗 → `2.3h` / `2h`；7d 窗 → `5.1d`。
  */
 export function formatWindowRemain(
   nextResetTimeMs: number | undefined,
@@ -30,147 +32,140 @@ export function formatWindowRemain(
   if (unit === 'h') {
     const h = ms / 3_600_000
     if (h < 0.1) return `${Math.max(1, Math.round(ms / 60_000))}m`
-    return h >= 10 ? `${Math.round(h)}h` : `${h.toFixed(1)}h`
+    return h >= 10 ? `${Math.round(h)}h` : `${trimDotZero(h.toFixed(1))}h`
   }
   const d = ms / 86_400_000
   if (d < 0.1) {
     const h = ms / 3_600_000
-    return h >= 10 ? `${Math.round(h)}h` : `${Math.max(0.1, h).toFixed(1)}h`
+    return h >= 10 ? `${Math.round(h)}h` : `${trimDotZero(Math.max(0.1, h).toFixed(1))}h`
   }
-  return d >= 10 ? `${Math.round(d)}d` : `${d.toFixed(1)}d`
+  return d >= 10 ? `${Math.round(d)}d` : `${trimDotZero(d.toFixed(1))}d`
 }
 
-/** 用量数字：1.2K / 45.3M / 1.2B */
+/** 用量数字：1.2K / 45.3M / 240K / 1.2B（整数值去 `.0` 尾零，单位后缀由消费方排布） */
 export function formatCompactCount(n: number): string {
   if (!Number.isFinite(n) || n < 0) return '0'
-  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
+  const fmt = (v: number, suffix: string): string => `${trimDotZero(v.toFixed(1))}${suffix}`
+  if (n >= 1_000_000_000) return fmt(n / 1_000_000_000, 'B')
+  if (n >= 1_000_000) return fmt(n / 1_000_000, 'M')
+  if (n >= 1_000) return fmt(n / 1_000, 'K')
   return String(Math.round(n))
 }
 
-/**
- * 列表副标题：
- * `sk-… · MAX · 5h 12% (2.3h) · 7d 34% (2.3d) · 30d 1.2B`
- * 重置时间缺失时用 `—`。仅为字符串拼装便利；视觉渲染走 {@link buildZhipuUsageSegments}。
- */
-export function formatKeyUsageSubtitle(
-  apiKey: string,
-  m: ZhipuMonitor | undefined,
-  now = Date.now(),
-): string {
-  return joinSegments(buildZhipuUsageSegments(apiKey, m, now))
+/** 配额窗口标签（5h 小时窗 / 7d 周窗）。 */
+export type UsageWindowLabel = '5h' | '7d'
+
+/** 仪表语义色：与 BaseProgress tone 同源。 */
+export type UsageMeterTone = 'accent' | 'warning' | 'danger'
+
+/** 单个配额窗口的呈现数据（百分比 + 阈值色 + 重置倒计时）。 */
+export interface UsageWindow {
+  label: UsageWindowLabel
+  /** 已用百分比，0-100 取整 */
+  percent: number
+  tone: UsageMeterTone
+  /** 距重置的紧凑剩余时间（直接作卡右下角 caption），如 `2.3h`；无重置时间 `—` */
+  remain: string
+  /** 重置时间戳（毫秒），无则 0；caption 显隐与 tooltip 用 */
+  resetAt: number
 }
 
-/** 列表副标题：脱敏 Key + DeepSeek 余额（CNY/USD）。 */
-export function formatDeepseekBalanceSubtitle(
-  apiKey: string,
-  m: DeepseekBalance | undefined,
-): string {
-  return joinSegments(buildDeepseekUsageSegments(apiKey, m))
+/** 百分比 → 仪表 tone：<70 accent / 70-89 warning / >=90 danger。 */
+export function meterTone(percent: number): UsageMeterTone {
+  if (percent >= 90) return 'danger'
+  if (percent >= 70) return 'warning'
+  return 'accent'
 }
 
-/** 副标题片段语义色阶（与 theme.css 变量同源；accent 走字面值对齐 SparkLine）。 */
-export type UsageTone =
-  'muted' | 'secondary' | 'primary' | 'accent' | 'warning' | 'danger' | 'success'
-
-export interface UsageSegment {
-  text: string
-  tone: UsageTone
-  /** 紧贴前一段（空格连接，不插 `·`）；用于余量等次级信息视觉成组。 */
-  lead?: boolean
-}
-
-/** 拼接片段为单字符串：lead 段用空格连接，其余用 ` · `。 */
-function joinSegments(segs: UsageSegment[]): string {
-  let s = ''
-  for (let i = 0; i < segs.length; i++) {
-    const seg = segs[i]!
-    if (i === 0) s += seg.text
-    else s += seg.lead ? ` ${seg.text}` : `${META_SEP}${seg.text}`
-  }
-  return s
-}
-
-/** 百分比 → tone：<70 primary / 70-89 warning / >=90 danger。 */
-function percentageTone(p: number): UsageTone {
-  if (p >= 90) return 'danger'
-  if (p >= 70) return 'warning'
-  return 'primary'
+/** 百分比收敛到 0-100 整数（后端偶发越界 / 浮点）。 */
+function clampPercent(n: number): number {
+  if (!Number.isFinite(n)) return 0
+  return Math.min(100, Math.max(0, Math.round(n)))
 }
 
 /**
- * 智谱 Key 副标题片段：
- * key=muted · 档位=accent · 5h/7d 百分比=阈值色 + 余量=muted lead · 30d 用量=primary · error=danger。
+ * 智谱配额窗 → 仪表数据。
+ * 5h / 7d 是两条独立窗口，任意一条缺失都只渲染另一条（不补 0）。
  */
-export function buildZhipuUsageSegments(
-  apiKey: string,
-  m: ZhipuMonitor | undefined,
-  now = Date.now(),
-): UsageSegment[] {
-  const out: UsageSegment[] = []
-  const masked = maskKey(apiKey)
-  out.push({ text: masked || t('ai-providers.noKey'), tone: 'muted' })
-  if (!m || m.error) {
-    if (m?.error) out.push({ text: m.error, tone: 'danger' })
-    return out
-  }
-  if (m.level && m.level !== 'unknown') {
-    out.push({ text: m.level.toUpperCase(), tone: 'accent' })
-  }
-  if (m.fiveHour) {
-    const rem = formatWindowRemain(m.fiveHour.nextResetTime, 'h', now)
+export function buildZhipuUsageWindows(m: ZhipuMonitor, now = Date.now()): UsageWindow[] {
+  const out: UsageWindow[] = []
+  const pick = (
+    label: UsageWindowLabel,
+    slice: { percentage: number; nextResetTime: number } | undefined,
+    unit: 'h' | 'd',
+  ) => {
+    if (!slice) return
+    const percent = clampPercent(slice.percentage)
     out.push({
-      text: `5h ${Math.round(m.fiveHour.percentage)}%`,
-      tone: percentageTone(m.fiveHour.percentage),
-    })
-    out.push({ text: `(${rem})`, tone: 'muted', lead: true })
-  }
-  if (m.weekly) {
-    const rem = formatWindowRemain(m.weekly.nextResetTime, 'd', now)
-    out.push({
-      text: `7d ${Math.round(m.weekly.percentage)}%`,
-      tone: percentageTone(m.weekly.percentage),
-    })
-    out.push({ text: `(${rem})`, tone: 'muted', lead: true })
-  }
-  if (
-    m.fiveHour ||
-    m.weekly ||
-    m.tokensSeries.length > 0 ||
-    m.totalCalls > 0 ||
-    m.totalTokens > 0
-  ) {
-    out.push({
-      text: `30d ${formatCompactCount(m.totalTokens)}`,
-      tone: 'primary',
+      label,
+      percent,
+      tone: meterTone(percent),
+      remain: formatWindowRemain(slice.nextResetTime, unit, now),
+      resetAt: slice.nextResetTime,
     })
   }
+  pick('5h', m.fiveHour, 'h')
+  pick('7d', m.weekly, 'd')
   return out
 }
 
-/** DeepSeek 副标题片段：key=muted · 余额不足=danger · 余额数字=primary · 可用=success。 */
-export function buildDeepseekUsageSegments(
-  apiKey: string,
-  m: DeepseekBalance | undefined,
-): UsageSegment[] {
-  const out: UsageSegment[] = []
-  const masked = maskKey(apiKey)
-  out.push({ text: masked || t('ai-providers.noKey'), tone: 'muted' })
-  if (!m || m.error) {
-    if (m?.error) out.push({ text: m.error, tone: 'danger' })
-    return out
+/** 智谱近 30 天用量（tokens 总数 + 调用次数 + 日曲线）。 */
+export interface ZhipuUsage {
+  /** 档位（MAX / LITE…）；未知为空 */
+  plan: string
+  windows: UsageWindow[]
+  totalCalls: number
+  totalTokens: number
+  series: number[]
+}
+
+export function buildZhipuUsage(m: ZhipuMonitor, now = Date.now()): ZhipuUsage {
+  const plan = m.level && m.level !== 'unknown' ? m.level.toUpperCase() : ''
+  const series = Array.isArray(m.tokensSeries)
+    ? m.tokensSeries.map((v) => (Number.isFinite(v) ? v : 0))
+    : []
+  return {
+    plan,
+    windows: buildZhipuUsageWindows(m, now),
+    totalCalls: m.totalCalls,
+    totalTokens: m.totalTokens,
+    series,
   }
-  if (!m.isAvailable) out.push({ text: t('ai-providers.insufficientBalance'), tone: 'danger' })
-  for (const b of m.balanceInfos) {
-    const cur =
-      b.currency === 'CNY' ? '¥' : b.currency === 'USD' ? '$' : b.currency ? `${b.currency} ` : ''
-    out.push({ text: `${cur}${b.totalBalance}`, tone: 'primary' })
+}
+
+/** 余额条目：货币符号与数值分开，便于符号弱化、数字放大。 */
+export interface BalanceView {
+  currency: string
+  symbol: string
+  amount: string
+  granted: string
+  toppedUp: string
+}
+
+/** 币种 → 符号；未知币种保留代码作前缀（如 `EUR 12.3`）。 */
+export function currencySymbol(currency: string): string {
+  if (currency === 'CNY') return '¥'
+  if (currency === 'USD') return '$'
+  return currency ? `${currency} ` : ''
+}
+
+/** DeepSeek 余额 → 展示数据。 */
+export interface DeepseekUsage {
+  isAvailable: boolean
+  balances: BalanceView[]
+}
+
+export function buildDeepseekUsage(m: DeepseekBalance): DeepseekUsage {
+  return {
+    isAvailable: m.isAvailable,
+    balances: m.balanceInfos.map((b) => ({
+      currency: b.currency,
+      symbol: currencySymbol(b.currency),
+      amount: b.totalBalance,
+      granted: b.grantedBalance,
+      toppedUp: b.toppedUpBalance,
+    })),
   }
-  if (m.balanceInfos.length === 0 && m.isAvailable) {
-    out.push({ text: t('ai-providers.available'), tone: 'success' })
-  }
-  return out
 }
 
 export interface ZhipuMonitor {

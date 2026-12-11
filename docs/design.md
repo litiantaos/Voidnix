@@ -125,9 +125,9 @@
 
 列表行副标题 / 行内多值元信息的唯一规范形式是「值 + 统一圆点」：点号由统一机制生成（`BaseMeta` / `joinMeta`），业务不手写、不用外边距凑间距。
 
-- **富内容**（分段语义色 / 图标 / 可点击 / `title`）：用 `BaseMeta`（`@/components/ui/BaseMeta.vue`）。**直系子元素 = 值片段**，分隔点由 `.meta-line`（theme.css）在片段之间生成：`·`、muted、两侧各一个空格宽（与应用字体栈下字符串 `' · '` 等宽）。条件值用 `v-if` 省略，不会残留前导 / 连续点。按钮、复制入口等非值交互件放行外；图标作为值时包一层值元素（分隔点不能直接挂在图标标签上）。
+- **富内容**（分段语义色 / 图标 / 可点击 / `title`）：用 `BaseMeta`（`@/components/ui/BaseMeta.vue`）。**直系子元素 = 值片段**，分隔点由 `.meta-line`（theme.css）在片段之间生成：`·`、muted、两侧各一个空格宽（与应用字体栈下字符串 `' · '` 等宽）。条件值用 `v-if` 省略，不会残留前导 / 连续点。按钮、复制入口等非值交互件放行外；图标 / 仪表等复合值作为值时包一层值元素（分隔点不能直接挂在图标标签或仪表条上）。
 - **纯字符串**：用 `joinMeta([...])`（`@/utils/format`，自动过滤空段）或常量 `META_SEP`；与 `BaseMeta` 视觉完全一致，两种写法可混用。
-- **禁止**：手写 `·`、`mx` / `ml` 间距、`opacity-50` 点号、用 `gap` 模拟点号间距。行内纯文本流需要整行 `truncate` 时，分隔符用 `META_SEP` 文本节点（如 ai-providers 用量行）。
+- **禁止**：手写 `·`、`mx` / `ml` 间距、`opacity-50` 点号、用 `gap` 模拟点号间距。行内纯文本流需要整行 `truncate` 时，分隔符用 `META_SEP` 文本节点（与 `BaseMeta` 视觉一致）。
 - 截断由消费方按语义指定（`truncate` / `min-w-0`，如 homebrew 描述、proxy 失败标记），组件不猜末段；非值元素不得放进 `BaseMeta`。
 - 说明句 / 图示标签（如 AI 网关链路节点）/ 原生菜单 / Canvas 气泡不属于列表元信息，不套用本规范。
 
@@ -192,7 +192,7 @@ video / image / archive 统一表现（同一套文案与控件，不按模式�
 | image 批量（无分母 / 不可取消）             | 图片文件行尾：`BaseProgress` 不定进度（已选清单在面板）                                                                                     | image                                             |
 | 控件拥有的长操作（依赖下载 / 包管理器命令） | 触发按钮内文案（百分比 / 已收大小 / 步骤）；homebrew 升级逐包进度例外归包行行尾 `BaseProgressGroup`（`layout="compact"`）、按钮只报完成计数 | video FFmpeg、proxy 核心、homebrew 服务与更新包行 |
 | 弹窗内全局操作（检查更新 / 下载安装）       | 弹窗内 `BaseProgressGroup`（`layout="stacked"`：条满宽，说明行在条下）                                                                      | UpdateDialog                                      |
-| 数据仪表（占用 / 配额，不是任务）           | `BaseProgress` 按阈值切 tone（系统占用）；文本 + SparkLine（模型配额）                                                                      | system-status、ai-providers                       |
+| 数据仪表（占用 / 配额，不是任务）           | `BaseProgress` 按阈值切 tone（系统占用）；阈值色仪表条 + 30d `SparkLine`（模型配额，透明描边卡）                                            | system-status、ai-providers                       |
 | 无分母加载（搜索 / OCR / 握手）             | `BaseButton` loading / `BaseEmptyState` spinner                                                                                             | 全局                                              |
 
 - **文件行**：处理任务可批量、多阶段、可取消，需要同时表达「在做什么 / 到哪 / 怎么停」，且处理期间
@@ -205,8 +205,10 @@ video / image / archive 统一表现（同一套文案与控件，不按模式�
   （homebrew services）。homebrew 一键升级是例外：每个包有真实列表行、下载可并行，逐包进度
   归包行行尾条（在途跑马、完成即撤条回正常位），按钮只显示完成数/总数计数、非升级步骤回落步骤名——
   包名依次滚动进按钮会把并行进度误报成串行。
-- **数据仪表**：不是任务进度——系统占用按阈值切语义色（阈值见 `usageTone`），配额是文本 + SparkLine，
-  不套取消 / 完成语义。
+- **数据仪表**：不是任务进度——系统占用按阈值切语义色（阈值见 `usageTone`）；模型配额是
+  透明描边卡内的阈值色 `BaseProgress` 仪表条（5h / 7d 窗口）+ 30d `SparkLine`，不套取消 / 完成语义。
+  仪表数值走分档排印：数值大、单位小（18px 数字 + 12px `%`/`tokens`，货币符号同族弱化；
+  `%` 符号紧贴数字，词型单位留词距），`tabular-nums` 防位跳。
 - **禁止手写轨道 / 填充**：`UpdateDialog` 与 system-status 已统一到 `BaseProgress`（各自的
   `.progress-track` 样式已删除）；新增进度场景只组合 `BaseProgress`，不复制条形样式。
 

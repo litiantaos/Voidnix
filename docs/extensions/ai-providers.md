@@ -18,10 +18,18 @@
 
 列表按**提供商分组**（分组名 = **名称**，空则 URL 推导域名如 `OPENAI`），**每把 Key 单独一行**：
 
-- **行**（标准列表项）：
-  - 标题 = 备注
-  - 副标题 = `sk-… · MAX · 5h 12% (2.3h) · 7d 34% (2.3d) · 30d 1.2B`（重置缺失为 `—`）
-  - 右侧 = **30d 曲线**（智谱）
+- **行**（标准列表项，用量为卡片式配额面板）：
+  - 标题 = 备注 + 档位标签（智谱 `MAX` / `LITE`…；`expired` 时追加 danger「已过期」）
+  - **脱敏 Key 归副标题（与改版前一致）**：卡面板形态（智谱及其加载/错误）key 单独成行置顶；行内形态（DeepSeek / 无用量 / 其加载与错误）key 以 muted 段领起同一 `BaseMeta` 行
+  - 副标题（智谱）= key 行 + 卡网格（窗口卡等宽 `1fr` + 30d 卡加宽 `1.35fr`；**列数随实际卡数收缩**——5h/7d 任意缺失只渲染另一条、窗口全缺只出 30d 满宽卡，不做 gridColumn 硬定位不留空洞列；窗口与 30d 数据全空则仅 key 行）：
+    - **5h / 7d 窗口卡**：12px 标签在左（窗口 id 直接作标签，无「配额」后缀）、阈值色百分比在右（`<70` accent / `70–89` warning / `≥90` danger；18px 数字 + 12px `%` 单位紧贴，与余额行 `¥` 符号弱化同族）、6px 仪表条、右下角紧凑倒计时（时钟图标 + `2.2h` / `5.1d`，整数去尾零；完整「后重置」语义在 tooltip）
+    - **30d 卡**：标签与窗口卡统一为窗口 id `30d`；18px `tokens` 总量 + 12px 词型单位（留词距，区别于 `%` 的紧贴；调用次数在 tooltip），下方 26px 高 accent 曲线（ResizeObserver 实测容器满宽、两端平齐 + 基线；每 Key 独立缩放，总量给量级）
+  - 副标题（DeepSeek）= **行内单值**（`BaseMeta` 分段，规范圆点）：key 段领起 + 金额 `¥110.42`（primary + 符号弱化，多币种并列）；余额不足时前置 danger 段；充值 / 赠送拆分与多币种全量在 tooltip。单值不做卡面板——官方 API 仅 `GET /user/balance` 一个计费端点，**无用量 / 账单接口**（platform.deepseek.com 的 usage 端点需网页登录会话 Cookie，API Key 不可用；多工具实测交叉确认），数据面撑不起卡面板。行高按数据丰度自然分层：无用量 / DeepSeek 行内 64px → 智谱卡面板 147px
+  - 卡片为**透明面**（不铺实底，行选中色块透出）+ `--color-divider` 1px 边 + `radius-panel`；字号统一三档：标题 14 / 元信息与单位 12 / 数值 18；卡满高 79 统一（无 caption / 无曲线 / 加载 / 失败占位同高，跨行与加载→数据零跳变）
+  - 行内不挂 Cmd+Enter 键帽（会盖住 30d 卡，破坏卡片完整性）；快捷键经帮助弹窗 / 右键发现
+  - 加载 / 失败：占位高度随终态形态（智谱满高卡 79px / DeepSeek 行内一行高，加载→数据零跳行高）+ spinner（居中）/ 错误原文（danger、左对齐、截断 + `title` 全文）
+  - 悬停 tooltip：窗口 = 已用百分比 + 距重置时间；30d = 区间 + 单日峰值；余额 = 充值 / 赠送拆分
+  - 卡片布局比纯文本行高：扩展窗口 600（列表内滚动）
 - **回车**：打开编辑 Key 弹窗
 - **Cmd+Enter / 右键**：统一「粘贴 Key / 粘贴 OpenAI Chat URL / 粘贴 OpenAI Responses URL / 粘贴 Anthropic Messages URL（Responses / Anthropic 声明了对应端点才出现；Chat URL 无端点时置灰）/ 粘贴 {模型}」、删除 Key（仅多 Key 时；经 `useActionPanel` 统一 `toggleOpen`，二次触发关闭）
 - **分组标题右侧**：编辑提供商 · 添加 Key
@@ -80,8 +88,8 @@
 
 **拉取时机**：用量是实时数据，每次进入扩展拉最新——KeepAlive 首挂载/重进均触发 activated；窗口唤起获焦（`window-focused`）补刷，回调自带 `activeExtId` 激活判断、失活期跳过；配置指纹变化（改 Key / 端点）同样重拉。拉取期间旧值原地保留静默替换，无缓存（首次进入）才显示加载态。
 
-- **智谱 Coding Plan**（`bigmodel.cn` / `zhipuai`，`usage/zhipu.rs`）：副标题与右侧 30d 曲线格式见「界面」（曲线对齐 [tokens-monitor](https://github.com/litiantaos/tokens-monitor)）。命令 `ai_providers_zhipu_quota`，配额 `GET https://open.bigmodel.cn/api/monitor/usage/quota/limit`（Authorization = 裸 Key，最小请求头），与 30d 用量请求（`bigmodel.cn/api/monitor/usage/model-usage`，叠加浏览器请求面 UA/Referer/Origin 防网关拒）并发。HTTP 401 与信封 `code` 401/1001 均判无效 Key（401 判定先于 shape 分支）。响应兼容两种 shape：`{data:{limits,level}}` 信封（V2 `TOKENS_LIMIT`）与 V3（2026-07-30 积分制）顶层数组（`CREDIT_LIMIT`），均映射 5h（unit 3）/7d（unit 6）窗，非配额类型（如 `TIME_LIMIT`）跳过。`nextResetTime` 为毫秒。
-- **DeepSeek**（`deepseek.com`，`usage/deepseek.rs`）：账户余额 `GET {origin}/user/balance`（Bearer Key）。列表副标题展示 `¥/ $` 总余额；无 5h/7d 窗口、无 30d 曲线。命令 `ai_providers_deepseek_balance`。
+- **智谱 Coding Plan**（`bigmodel.cn` / `zhipuai`，`usage/zhipu.rs`）：仪表行与右侧 30d 曲线格式见「界面」（曲线对齐 [tokens-monitor](https://github.com/litiantaos/tokens-monitor)）。命令 `ai_providers_zhipu_quota`，配额 `GET https://open.bigmodel.cn/api/monitor/usage/quota/limit`（Authorization = 裸 Key，最小请求头），与 30d 用量请求（`bigmodel.cn/api/monitor/usage/model-usage`，叠加浏览器请求面 UA/Referer/Origin 防网关拒）并发。HTTP 401 与信封 `code` 401/1001 均判无效 Key（401 判定先于 shape 分支）。响应兼容两种 shape：`{data:{limits,level}}` 信封（V2 `TOKENS_LIMIT`）与 V3（2026-07-30 积分制）顶层数组（`CREDIT_LIMIT`），均映射 5h（unit 3）/7d（unit 6）窗，非配额类型（如 `TIME_LIMIT`）跳过。`nextResetTime` 为毫秒。
+- **DeepSeek**（`deepseek.com`，`usage/deepseek.rs`）：账户余额 `GET {origin}/user/balance`（Bearer Key）。行内展示 `¥/ $` 总余额；无 5h/7d 窗口、无 30d 曲线——官方 API 仅此一个计费端点，无用量 / 账单接口（platform.deepseek.com 的 usage 端点需网页会话 Cookie，API Key 不可用，勿再调研）。命令 `ai_providers_deepseek_balance`。
 
 ## 外部工具接入
 
