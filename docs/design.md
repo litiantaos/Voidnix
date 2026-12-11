@@ -207,8 +207,8 @@ video / image / archive 统一表现（同一套文案与控件，不按模式�
   包名依次滚动进按钮会把并行进度误报成串行。
 - **数据仪表**：不是任务进度——系统占用按阈值切语义色（阈值见 `usageTone`）；模型配额是
   透明描边卡内的阈值色 `BaseProgress` 仪表条（5h / 7d 窗口）+ 30d `SparkLine`，不套取消 / 完成语义。
-  仪表数值走分档排印：数值大、单位小（18px 数字 + 12px `%`/`tokens`，货币符号同族弱化；
-  `%` 符号紧贴数字，词型单位留词距），`tabular-nums` 防位跳。
+  仪表数值与标签同档排印（统一 12px：数值 600 + 阈值色，`%` 紧贴数字、词型单位
+  自然词距，货币符号与数字同款；`tabular-nums` 防位跳）。
 - **禁止手写轨道 / 填充**：`UpdateDialog` 与 system-status 已统一到 `BaseProgress`（各自的
   `.progress-track` 样式已删除）；新增进度场景只组合 `BaseProgress`，不复制条形样式。
 

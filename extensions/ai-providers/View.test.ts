@@ -167,11 +167,9 @@ describe('ai-providers View 每次进入拉最新', () => {
     expect(cards[2]!.find('[role="progressbar"]').exists()).toBe(false)
     expect(cards[0]!.text()).toContain('5h')
     expect(cards[1]!.text()).toContain('7d')
-    // 数值分档：18px 数字 + 12px 单位
-    expect(cards[0]!.find('.usage-num').text()).toBe('61')
-    expect(cards[0]!.find('.usage-unit').text()).toBe('%')
-    expect(cards[2]!.find('.usage-num').text()).toBe('1.2M')
-    expect(cards[2]!.find('.usage-unit').text()).toBe('tokens')
+    // 数值与单位同档同行（全卡统一副标题 12px 档，% 紧贴、词型单位自然词距）
+    expect(cards[0]!.find('.usage-card-value').text()).toBe('61%')
+    expect(cards[2]!.find('.usage-card-value').text()).toBe('1.2M tokens')
     expect(cards[2]!.attributes('title')).toContain('10 次')
     // 紧凑倒计时 caption（时钟图标 + 短值，无「…后重置」长文案）
     expect(cards[0]!.find('.usage-card-caption').text()).toBe('2h')
@@ -180,6 +178,27 @@ describe('ai-providers View 每次进入拉最新', () => {
 
     // 卡片行不再挂 Cmd+Enter 键帽（会盖住 30d 卡）；快捷键经帮助弹窗 / 右键发现
     expect(wrapper.find('.action-menu-hint').exists()).toBe(false)
+  })
+
+  it('缺重置时间：倒计时 caption 落横杠空态（卡不塌陷、无时钟图标）', async () => {
+    quota = () =>
+      Promise.resolve({
+        level: 'MAX',
+        expired: false,
+        fiveHour: { percentage: 61, nextResetTime: 0 },
+        totalTokens: 1_200_000,
+        tokensSeries: [1, 2, 3],
+        error: null,
+      })
+    const { wrapper } = mountHost()
+    await flushPromises()
+
+    const card = wrapper.find('[role="option"]')!.find('.usage-card')
+    expect(card.exists()).toBe(true)
+    const caption = card.find('.usage-card-caption')
+    expect(caption.exists()).toBe(true)
+    expect(caption.text()).toBe('—')
+    expect(caption.find('i').exists()).toBe(false)
   })
 
   it('窗口部分缺失：网格列随实际卡数收缩不留空洞；仅 30d 数据也能出卡', async () => {
@@ -222,8 +241,7 @@ describe('ai-providers View 每次进入拉最新', () => {
     cards = row.findAll('.usage-card')
     expect(cards).toHaveLength(1)
     expect(cards[0]!.classes()).toContain('usage-card-30d')
-    expect(cards[0]!.find('.usage-num').text()).toBe('240K')
-    expect(cards[0]!.find('.usage-unit').text()).toBe('tokens')
+    expect(cards[0]!.find('.usage-card-value').text()).toBe('240K tokens')
     expect((row.find('.usage-cards').attributes('style') ?? '').match(/minmax/g)).toHaveLength(1)
 
     // 空配额响应（无窗口也无用量）：零副标题，仅标题行
@@ -252,7 +270,7 @@ describe('ai-providers View 每次进入拉最新', () => {
     expect(wrapper.findAll('[role="progressbar"]')).toHaveLength(2)
   })
 
-  it('DeepSeek：行内余额（BaseMeta 分段 + 符号弱化）；余额不足 danger 段，拆分进 tooltip', async () => {
+  it('DeepSeek：行内余额（BaseMeta 分段，货币符号与数字同款）；余额不足 danger 段，拆分进 tooltip', async () => {
     config.providers.splice(0, config.providers.length, structuredClone(deepseekProvider))
     mocks.invoke.mockImplementation((cmd: string) => {
       if (cmd === 'ai_providers_deepseek_balance') {
@@ -278,8 +296,9 @@ describe('ai-providers View 每次进入拉最新', () => {
     expect(row.find('.usage-card').exists()).toBe(false)
     const meta = row.find('.meta-line')
     expect(meta.exists()).toBe(true)
+    // 金额整体同款（符号不再弱化分段）
     expect(row.find('.usage-balance-main').text()).toBe('¥0.00')
-    expect(row.find('.usage-balance-symbol').text()).toBe('¥')
+    expect(row.find('.usage-balance-symbol').exists()).toBe(false)
     expect(row.find('.usage-balance-status').text()).toBe('余额不足')
     // 充值 / 赠送拆分不在行内，悬停 tooltip 承载（状态段 + 拆分）
     expect(meta.attributes('title')).toContain('余额不足')

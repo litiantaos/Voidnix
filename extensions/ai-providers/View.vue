@@ -55,9 +55,9 @@
               class="usage-stack"
             >
               <span class="usage-key" truncate>{{ item.usage.masked }}</span>
-              <!-- 智谱：卡片式配额面板（参考 quota dashboard）——标签在左、大数值在右、
-                   下方进度条、右下角紧凑重置倒计时；30d 独立成卡带曲线。网格列数随实际卡数
-                   收缩，窗口缺失不留空洞；数据全空则仅 key 行 -->
+              <!-- 智谱：卡片式配额面板（参考 quota dashboard）——标签在左、阈值色数值在右
+                   （全卡统一 12px 档）、下方进度条、右下角紧凑重置倒计时；30d 独立成卡带曲线。
+                   网格列数随实际卡数收缩，窗口缺失不留空洞；数据全空则仅 key 行 -->
               <div
                 v-if="item.usage.kind === 'zhipu' && hasZhipuUsage(item.usage.view)"
                 class="usage-cards"
@@ -71,16 +71,15 @@
                 >
                   <div class="usage-card-head">
                     <span class="usage-card-label">{{ w.label }}</span>
-                    <span class="usage-card-value" :class="TONE_CLASS[w.tone]">
-                      <span class="usage-num">{{ w.percent }}</span>
-                      <span class="usage-unit">%</span>
-                    </span>
+                    <span class="usage-card-value" :class="TONE_CLASS[w.tone]"
+                      >{{ w.percent }}%</span
+                    >
                   </div>
                   <div class="usage-card-bar">
                     <BaseProgress size="md" :value="w.percent" :tone="w.tone" />
                   </div>
-                  <span v-if="w.resetAt" class="usage-card-caption">
-                    <i class="i-ri-time-line" />
+                  <span class="usage-card-caption">
+                    <i v-if="w.resetAt" class="i-ri-time-line" />
                     {{ w.remain }}
                   </span>
                 </div>
@@ -92,12 +91,7 @@
                 >
                   <div class="usage-card-head">
                     <span class="usage-card-label">30d</span>
-                    <span class="usage-card-value">
-                      <span class="usage-num">{{ usage30dNum(item.usage.view) }}</span>
-                      <span v-if="usage30dUnit(item.usage.view)" class="usage-unit usage-unit-word">
-                        {{ usage30dUnit(item.usage.view) }}
-                      </span>
-                    </span>
+                    <span class="usage-card-value">{{ usage30dValue(item.usage.view) }}</span>
                   </div>
                   <span
                     v-if="item.usage.view.series.length > 1"
@@ -131,8 +125,8 @@
             </div>
 
             <!-- 行内形态：DeepSeek 余额（官方 API 仅 /user/balance 一个计费端点，单值不做卡面板）
-                 / 无用量 Key 行 / 行内加载与错误。余额金额 primary，余额不足 danger 段，
-                 充值/赠送拆分与多币种全量在 tooltip -->
+                 / 无用量 Key 行 / 行内加载与错误。余额金额（含货币符号）primary 同款，
+                 余额不足 danger 段，充值/赠送拆分与多币种全量在 tooltip -->
             <BaseMeta
               v-else
               class="w-full"
@@ -148,7 +142,7 @@
                   :key="b.currency"
                   class="usage-balance-main"
                 >
-                  <span class="usage-balance-symbol">{{ b.symbol }}</span>{{ b.amount }}
+                  {{ b.symbol }}{{ b.amount }}
                 </span>
                 <span
                   v-if="item.usage.view.balances.length === 0 && item.usage.view.isAvailable"
@@ -553,20 +547,12 @@ function usageGridStyle(view: ZhipuUsage): Record<string, string> {
   return { gridTemplateColumns: cols.join(' ') }
 }
 
-/** 30d 卡主数值（数字与单位分档排版：18px 数字 + 12px 单位）。 */
-function usage30dNum(u: ZhipuUsage): string {
+/** 30d 卡数值（数字与单位同档同行、自然词距：tokens 优先、回退调用次数，全空横杠）。 */
+function usage30dValue(u: ZhipuUsage): string {
   const m = usage30dMetric(u)
-  if (m === 'tokens') return formatCompactCount(u.totalTokens)
-  if (m === 'calls') return formatCompactCount(u.totalCalls)
+  if (m === 'tokens') return `${formatCompactCount(u.totalTokens)} ${t('ai-providers.tokensUnit')}`
+  if (m === 'calls') return `${formatCompactCount(u.totalCalls)} ${t('ai-providers.callsUnit')}`
   return '—'
-}
-
-/** 30d 卡数值单位（全空时留空，仅横杠）。 */
-function usage30dUnit(u: ZhipuUsage): string {
-  const m = usage30dMetric(u)
-  if (m === 'tokens') return t('ai-providers.tokensUnit')
-  if (m === 'calls') return t('ai-providers.callsUnit')
-  return ''
 }
 
 /** 30d tooltip：调用次数 · tokens（数据完整版）。 */
@@ -1097,10 +1083,10 @@ function stopCountdown() {
   flex-direction: column;
   gap: 8px;
   min-width: 0;
-  /* 行高统一基准：有 caption 的窗口卡自然高度（padding 20 + head 21 + gap 8 + bar 6 +
-     gap 8 + caption 16）。min-height 让无 caption / 无曲线的卡与加载 / 失败占位
-     （usage-placeholder-tall）全部同高——跨行零跳变（加载→数据、缺重置时间不塌陷） */
-  min-height: 79px;
+  /* 行高统一基准：有 caption 的窗口卡自然高度（padding 20 + head 16 + gap 8 + bar 6 +
+     gap 8 + caption 16）。min-height 让 30d 卡（无 caption 有曲线）与加载 / 失败占位
+     （usage-placeholder-tall）全部同高——跨行零跳变（加载→数据零跳变） */
+  min-height: 74px;
   padding: 10px 12px;
   border: 1px solid var(--color-divider);
   border-radius: var(--radius-panel);
@@ -1119,31 +1105,20 @@ function stopCountdown() {
   color: var(--color-text-secondary);
   font-size: 12px;
   font-weight: 500;
+  line-height: 16px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+/* 数值与标签/单位/倒计时全档 12px（与列表副标题同档）——层级由字重 600 + 阈值色承载，
+   尺寸不参与强调；% 紧贴数字、词型单位自然词距（纯文本插值，无单位 span 机制） */
 .usage-card-value {
   flex: none;
   color: var(--color-text-primary);
-  font-size: 18px;
-  font-weight: 600;
-  line-height: 1;
-  letter-spacing: -0.01em;
-}
-
-/* 数值分档排版：数字 18 承载数量级，单位 12 从属（% / tokens / 次），
-   与余额卡 ¥ 符号弱化同族——色随卡值 tone 继承。符号型单位（%）紧贴数字，
-   词型单位（tokens / 次）留一个词距 */
-.usage-unit {
-  margin-left: 2px;
   font-size: 12px;
-  font-weight: 500;
-}
-
-.usage-unit-word {
-  margin-left: 4px;
+  font-weight: 600;
+  line-height: 16px;
 }
 
 /* 阈值色：同 specificity 下用复合类覆盖基础 primary 色 */
@@ -1202,7 +1177,7 @@ function stopCountdown() {
 }
 
 .usage-placeholder-tall {
-  min-height: 79px;
+  min-height: 74px;
 }
 
 /* 错误是可读内容（可能长文本），左对齐顺文本流；loading 是瞬态居中 */
@@ -1270,18 +1245,14 @@ function stopCountdown() {
   min-width: 0;
 }
 
-/* DeepSeek 行内余额（BaseMeta 分段）：金额本体 primary，货币符号弱化，
-   余额不足 danger 段；充值 / 赠送拆分在 tooltip。flex none 防 key 截断时被连带挤压 */
+/* DeepSeek 行内余额（BaseMeta 分段）：金额（含货币符号）整体 primary 600——符号与
+   数字同款、与卡数值同层级；余额不足 danger 段；充值 / 赠送拆分在 tooltip。
+   flex none 防 key 截断时被连带挤压 */
 .usage-balance-main {
   flex: none;
   color: var(--color-text-primary);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-}
-
-.usage-balance-symbol {
-  color: var(--color-text-muted);
-  font-weight: 500;
 }
 
 .usage-balance-status {
