@@ -29,7 +29,7 @@
   - 行内不挂 Cmd+Enter 键帽（会盖住 30d 卡，破坏卡片完整性）；快捷键经帮助弹窗 / 右键发现
   - 加载 / 失败：占位高度随终态形态（智谱满高卡 79px / DeepSeek 行内一行高，加载→数据零跳行高）+ spinner（居中）/ 错误原文（danger、左对齐、截断 + `title` 全文）
   - 悬停 tooltip：窗口 = 已用百分比 + 距重置时间；30d = 区间 + 单日峰值；余额 = 充值 / 赠送拆分
-  - 卡片布局比纯文本行高：扩展窗口 600（列表内滚动）
+  - 卡片布局比纯文本行高：窗口高度 `auto` 自适应——少 Key 收缩回 520 下限、多 Key 随内容长到屏高 90% 天花板，超出列表内部滚动
 - **回车**：打开编辑 Key 弹窗
 - **Cmd+Enter / 右键**：统一「粘贴 Key / 粘贴 OpenAI Chat URL / 粘贴 OpenAI Responses URL / 粘贴 Anthropic Messages URL（Responses / Anthropic 声明了对应端点才出现；Chat URL 无端点时置灰）/ 粘贴 {模型}」、删除 Key（仅多 Key 时；经 `useActionPanel` 统一 `toggleOpen`，二次触发关闭）
 - **分组标题右侧**：编辑提供商 · 添加 Key

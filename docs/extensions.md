@@ -49,7 +49,7 @@ export default defineExtension({
   - **`number`**：固定高度，clamp `[MIN,MAX]`
   - **`'auto'`**：随内容自适应
   - **未声明**：默认高度
-  - 共 9 消费者：agent/proxy=840、archive/translate/system-status/video/finder-ext/image/ai-gateway='auto'（notes 固定默认高度，输入区内部滚动）
+  - 共 10 消费者：agent/proxy=840、archive/translate/system-status/video/finder-ext/image/ai-gateway/ai-providers='auto'（notes 固定默认高度，输入区内部滚动）
 
 **高度机制**：统一由 `useExtensionHeight`（MainView 全局唯一调用）处理，扩展只需声明，View 不用管——高度解析、系统级动画与顶边锚定位置模型见 [AGENTS.md](../AGENTS.md)「窗口高度」。
 
