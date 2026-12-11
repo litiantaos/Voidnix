@@ -30,7 +30,7 @@ export default defineExtension({
   },
 
   disableSearchInput: true,
-  // 自适应：卡面板行高（智谱 147/行）随 Key 数伸缩，固定 600 短时空洞、多 Key 仍要滚；
+  // 自适应：卡面板行高（智谱 144/行）随 Key 数伸缩，固定 600 短时空洞、多 Key 仍要滚；
   // auto 下限 520 兜空态、上限屏高 90% 天花板，超出走列表内部滚动
   windowHeight: 'auto',
   mainView: AiProvidersView,
