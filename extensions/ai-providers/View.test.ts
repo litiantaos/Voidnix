@@ -176,7 +176,7 @@ describe('ai-providers View 每次进入拉最新', () => {
     expect(cards[1]!.find('.usage-card-caption').text()).toBe('5.1d')
     expect(row.find('.usage-card-chart svg').exists()).toBe(true)
 
-    // Cmd+Enter 键帽恢复常挂（卡面板副标题块右侧预留键帽车道，30d 数值不被遮）
+    // Cmd+Enter 键帽恢复常挂（键帽为悬浮层，scrim 模糊行尾，内容不预留车道）
     expect(wrapper.find('.action-menu-hint').exists()).toBe(true)
   })
 
