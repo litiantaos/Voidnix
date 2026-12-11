@@ -14,6 +14,7 @@
       group-field="group"
       :group-title="groupTitle"
       :keyboard-active="!panelOpen && !showProviderModal && !showKeyModal"
+      action-hint
       @execute="onExecute"
       @contextmenu="toggleOpen"
     >
@@ -1236,13 +1237,17 @@ function stopCountdown() {
   white-space: nowrap;
 }
 
-/* 卡面板形态行体：key 行置顶 + 下方卡面板/占位 */
+/* 卡面板形态行体：key 行置顶 + 下方卡面板/占位。padding-right 预留 Cmd+Enter 键帽
+   车道（键帽 ~40px + right 12 inset + scrim 渐变 32px ≈ 64px）：键帽随选中滑层盖行尾，
+   车道让 30d 卡右缘的数值与边框不落入遮罩带；行内形态（BaseMeta）不预留——行尾内容
+   由 scrim 渐变模糊优雅让位，与剪贴板行同语义 */
 .usage-stack {
   display: flex;
   flex-direction: column;
   gap: 4px;
   width: 100%;
   min-width: 0;
+  padding-right: 64px;
 }
 
 /* DeepSeek 行内余额（BaseMeta 分段）：金额（含货币符号）整体 primary 600——符号与

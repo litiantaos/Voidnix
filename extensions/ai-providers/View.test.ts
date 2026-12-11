@@ -176,8 +176,8 @@ describe('ai-providers View 每次进入拉最新', () => {
     expect(cards[1]!.find('.usage-card-caption').text()).toBe('5.1d')
     expect(row.find('.usage-card-chart svg').exists()).toBe(true)
 
-    // 卡片行不再挂 Cmd+Enter 键帽（会盖住 30d 卡）；快捷键经帮助弹窗 / 右键发现
-    expect(wrapper.find('.action-menu-hint').exists()).toBe(false)
+    // Cmd+Enter 键帽恢复常挂（卡面板副标题块右侧预留键帽车道，30d 数值不被遮）
+    expect(wrapper.find('.action-menu-hint').exists()).toBe(true)
   })
 
   it('缺重置时间：倒计时 caption 落横杠空态（卡不塌陷、无时钟图标）', async () => {
