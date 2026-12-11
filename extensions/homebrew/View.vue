@@ -104,22 +104,16 @@
                 }}</span>
               </BaseMeta>
             </template>
-            <!-- 逐包进度（并行下载下多行可同时在途）：在途项行尾进度条——percent 已知时
-                 确定进度 + 百分比数字，未知（未报总量/校验中）跑马；🍺 完成即撤条并
-                 脱离置顶组回正常位（见 packageItem）；行尾槽不改行高，进度出现不推挤列表 -->
+            <!-- 逐包进度（并行下载下多行可同时在途）：紧凑变体——百分比槽位恒占（左）、
+                 条宽固定（无宽度跳变），percent 未知跑马；🍺 完成即撤条并脱离置顶组回正常位
+                 （见 packageItem）；行尾槽不改行高，进度出现不推挤列表 -->
             <template v-if="item.upgradeState" #trailing>
-              <div class="flex shrink-0 gap-1.5 w-20 items-center">
-                <span
-                  v-if="item.progress?.percent != null"
-                  text="xs muted"
-                  font="mono"
-                  class="text-right shrink-0 w-8"
-                  >{{ Math.round(item.progress.percent) }}%</span
-                >
-                <div flex="1" min-w="0">
-                  <BaseProgress :value="item.progress?.percent ?? null" />
-                </div>
-              </div>
+              <BaseProgressGroup
+                :value="item.progress?.percent ?? null"
+                :percent="item.progress?.percent ?? null"
+                layout="compact"
+                text-class="text-xs text-muted font-mono"
+              />
             </template>
           </BaseListItem>
         </template>
@@ -147,7 +141,7 @@ import BaseListItem from '@/components/ui/BaseListItem.vue'
 import BaseMeta from '@/components/ui/BaseMeta.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseEmptyState from '@/components/ui/BaseEmptyState.vue'
-import BaseProgress from '@/components/ui/BaseProgress.vue'
+import BaseProgressGroup from '@/components/ui/BaseProgressGroup.vue'
 
 interface InstalledPackage {
   name: string

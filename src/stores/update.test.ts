@@ -27,6 +27,8 @@ describe('update store', () => {
     expect(store.error).toBeNull()
     expect(store.info).toBeNull()
     expect(store.progress).toBe(0)
+    expect(store.downloadedBytes).toBe(0)
+    expect(store.totalBytes).toBe(0)
     expect(store.dialogVisible).toBe(false)
     expect(store.currentVersion).toBe('')
   })
@@ -44,6 +46,8 @@ describe('update store', () => {
     store.info = { currentVersion: '1.0', newVersion: '2.0', body: null }
     store.dialogVisible = true
     store.progress = 0.5
+    store.downloadedBytes = 1024
+    store.totalBytes = 2048
     store.error = 'some error'
     store.currentVersion = '1.0'
 
@@ -55,6 +59,8 @@ describe('update store', () => {
     expect(store.error).toBeNull()
     expect(store.info).toBeNull()
     expect(store.progress).toBe(0)
+    expect(store.downloadedBytes).toBe(0)
+    expect(store.totalBytes).toBe(0)
     expect(store.dialogVisible).toBe(false)
     expect(store.currentVersion).toBe('')
     // 菜单栏「检查更新」项文案还原
@@ -87,6 +93,34 @@ describe('update store', () => {
     checkUpdate.mockRejectedValue(new Error('network down'))
     expect(await store.check()).toBe(false)
     expect(store.error).toContain('network down')
+  })
+
+  it('download：记录总大小与已下载字节（Started / Progress / Finished）', async () => {
+    const total = 2_621_440 // 2.5 MB
+    const download = vi.fn(async (onEvent: (e: unknown) => void) => {
+      onEvent({ event: 'Started', data: { contentLength: total } })
+      onEvent({ event: 'Progress', data: { chunkLength: 1_048_576 } })
+      onEvent({ event: 'Progress', data: { chunkLength: 524_288 } })
+      onEvent({ event: 'Finished', data: {} })
+    })
+    checkUpdate.mockResolvedValue({
+      available: true,
+      version: '2.0.0',
+      body: null,
+      download,
+      install: vi.fn(),
+    })
+    const store = useUpdateStore()
+    await store.check()
+
+    await store.download()
+
+    expect(store.downloading).toBe(false)
+    expect(store.downloaded).toBe(true)
+    expect(store.progress).toBe(1)
+    expect(store.totalBytes).toBe(total)
+    // Finished 对齐总量（不依赖最后一块是否恰好补齐）
+    expect(store.downloadedBytes).toBe(total)
   })
 })
 

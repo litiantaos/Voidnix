@@ -83,8 +83,12 @@ jobs:
           cargo test --manifest-path extensions/zsh-autosuggestions/native/Cargo.toml
 
       # ── E2E（Playwright，纯 web 场景对 Vite dev server）──
-      - name: 安装 Playwright 浏览器
-        run: bunx playwright install --with-deps chromium
+      - name: 安装 Playwright 浏览器（Chromium 全量 + WebKit 视觉回归）
+        run: bunx playwright install --with-deps chromium webkit
 
-      - name: E2E 测试（Playwright）
+      - name: E2E 测试（Playwright / Chromium）
         run: bun run test:e2e
+
+      # 生产运行时是 WKWebView：视觉契约（检查更新弹窗、进度组几何）在 WebKit 复跑
+      - name: E2E 视觉回归（Playwright / WebKit）
+        run: bunx playwright test e2e/specs/update.spec.ts e2e/specs/progress-group.spec.ts --browser=webkit

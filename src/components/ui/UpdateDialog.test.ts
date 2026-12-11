@@ -137,6 +137,89 @@ describe('UpdateDialog 全流程形态', () => {
     expect(button!.disabled).toBe(true)
   })
 
+  it('下载中（未拿到分母）：跑马条，不渲染说明行（不留空行）', () => {
+    const store = useUpdateStore()
+    store.info = { currentVersion: '1.0.0', newVersion: '2.0.0', body: null }
+    store.downloading = true
+
+    mountDialog()
+
+    const bar = document.querySelector('[role="progressbar"]')!
+    const group = bar.parentElement!.parentElement!
+    expect(bar.querySelector('.progress-indeterminate')).toBeTruthy()
+    expect(bar.getAttribute('aria-valuenow')).toBeNull()
+    // 大小与百分比都未到：说明行不渲染
+    expect(group.querySelector('.progress-caption')).toBeNull()
+    expect(bodyText()).not.toContain('%')
+  })
+
+  it('下载中（总量未知、已有字节）：说明行只显示已下载量（不伪造百分比）', () => {
+    const store = useUpdateStore()
+    store.info = { currentVersion: '1.0.0', newVersion: '2.0.0', body: null }
+    store.downloading = true
+    store.downloadedBytes = 1_048_576 // 1 MB，服务端未给 content-length
+
+    mountDialog()
+
+    expect(document.querySelector('[role="progressbar"] .progress-indeterminate')).toBeTruthy()
+    const caption = document.querySelector('.progress-caption')!
+    const spans = caption.querySelectorAll('span')
+    expect(spans[0].textContent).toBe('1 MB')
+    expect(spans[1].textContent).toBe('')
+  })
+
+  it('下载中（已知总量、尚无百分比）：说明行只显示大小', () => {
+    const store = useUpdateStore()
+    store.info = { currentVersion: '1.0.0', newVersion: '2.0.0', body: null }
+    store.downloading = true
+    store.totalBytes = 2_621_440 // 2.5 MB，Started 已到、首个 Progress 未到
+
+    mountDialog()
+
+    const caption = document.querySelector('.progress-caption')!
+    const spans = caption.querySelectorAll('span')
+    expect(spans[0].textContent).toBe('0/2.5 MB')
+    expect(spans[1].textContent).toBe('')
+  })
+
+  it('下载中（拿到百分比）：条下方说明行 = 左大小 / 右百分比', () => {
+    const store = useUpdateStore()
+    store.info = { currentVersion: '1.0.0', newVersion: '2.0.0', body: null }
+    store.downloading = true
+    store.progress = 0.42
+    store.totalBytes = 2_621_440 // 2.5 MB
+    store.downloadedBytes = 1_048_576 // 1 MB
+
+    mountDialog()
+
+    const bar = document.querySelector('[role="progressbar"]')!
+    expect(bar.getAttribute('aria-valuenow')).toBe('42')
+    expect(bar.querySelector('.progress-indeterminate')).toBeNull()
+    const caption = document.querySelector('.progress-caption')!
+    // 说明行在条之后（视觉在条下方）
+    expect(bar.parentElement!.parentElement!.lastElementChild).toBe(caption)
+    const spans = caption.querySelectorAll('span')
+    expect(spans[0].textContent).toBe('1/2.5 MB')
+    expect(spans[1].textContent).toBe('42%')
+  })
+
+  it('已下载：百分比恒 100%（不依赖进度事件），主按钮「立即安装并重启」', () => {
+    const store = useUpdateStore()
+    store.info = { currentVersion: '1.0.0', newVersion: '2.0.0', body: null }
+    store.downloaded = true // progress 仍为 0：模拟进度事件缺失
+    store.totalBytes = 2_621_440
+    store.downloadedBytes = 2_621_440
+
+    mountDialog()
+
+    const bar = document.querySelector('[role="progressbar"]')!
+    expect(bar.getAttribute('aria-valuenow')).toBe('100')
+    const spans = document.querySelectorAll('.progress-caption span')
+    expect(spans[0].textContent).toBe('2.5/2.5 MB')
+    expect(spans[1].textContent).toBe('100%')
+    expect(buttonByText('立即安装并重启')).toBeTruthy()
+  })
+
   it('安装中：主按钮 loading + 禁用，重复点击不二次 install', async () => {
     const store = useUpdateStore()
     store.info = { currentVersion: '1.0.0', newVersion: '2.0.0', body: null }

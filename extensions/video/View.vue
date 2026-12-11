@@ -173,7 +173,7 @@ import BaseSettingsList from '@/components/ui/BaseSettingsList.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseProgressGroup from '@/components/ui/BaseProgressGroup.vue'
 import { t } from '@/runtime/i18n'
-import { formatDisplayPath, joinMeta } from '@/utils/format'
+import { formatBytes, formatDisplayPath, joinMeta } from '@/utils/format'
 import { hideWindowAsync } from '@/utils/tauri'
 import type { SettingItem } from '@/types/settings'
 import { config } from './config'
@@ -236,14 +236,14 @@ let unlistenProgress: (() => void) | undefined
 let unlistenReady: (() => void) | undefined
 let unlistenJob: (() => void) | undefined
 
-/** 下载按钮文本（与 proxy 同口径）：百分比 → 收齐后「解压中」；chunked 回退已收 MB。 */
+/** 下载按钮文本（与 proxy 同口径）：百分比 → 收齐后「解压中」；chunked 回退已收大小（formatBytes）。 */
 const downloadText = computed(() => {
   const { received, total } = downloadProgress.value
   if (total != null && total > 0) {
     if (received >= total) return t('video.extracting')
     return `${Math.floor((received * 100) / total)}%`
   }
-  if (progressStarted.value) return `${(received / 1048576).toFixed(1)}MB`
+  if (progressStarted.value) return formatBytes(received)
   return t('video.downloading')
 })
 

@@ -5,6 +5,7 @@ import {
   formatPathParts,
   formatDisplayPath,
   formatBytes,
+  formatBytesPair,
   formatRate,
   toErrorMessage,
   providerLabelFromUrl,
@@ -96,6 +97,20 @@ describe('formatPathParts', () => {
     expect(formatPathParts('')).toEqual({ head: '', tail: '' })
     expect(formatPathParts(null)).toEqual({ head: '', tail: '' })
     expect(formatPathParts(undefined)).toEqual({ head: '', tail: '' })
+  })
+})
+
+describe('formatBytesPair', () => {
+  it('两侧共用总量单位（不重复单位）', () => {
+    expect(formatBytesPair(1.2 * 1024 * 1024, 2.4 * 1024 * 1024)).toBe('1.2/2.4 MB')
+    expect(formatBytesPair(512 * 1024, 2 * 1024 * 1024)).toBe('0.5/2 MB')
+    expect(formatBytesPair(500, 900)).toBe('500/900 B')
+  })
+
+  it('起始 / 越界 / 未知总量退化', () => {
+    expect(formatBytesPair(0, 2.4 * 1024 * 1024)).toBe('0/2.4 MB')
+    expect(formatBytesPair(3 * 1024 * 1024, 2.4 * 1024 * 1024)).toBe('2.4/2.4 MB')
+    expect(formatBytesPair(1024, 0)).toBe('1 KB')
   })
 })
 

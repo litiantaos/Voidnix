@@ -46,6 +46,22 @@ export function formatBytes(bytes: number | null | undefined, opts?: FormatBytes
 }
 
 /**
+ * 「已完成/总量」大小（下载进度用）：两侧共用总大小的单位，如 `1.2/2.4 MB`，
+ * 避免 `1.2 MB / 2.4 MB` 的重复单位。总量未知（≤0 / 非有限值）时退化为 `formatBytes(done)`。
+ */
+export function formatBytesPair(done: number, total: number): string {
+  if (!Number.isFinite(total) || total <= 0) return formatBytes(done)
+  const k = 1024
+  const i = Math.min(Math.floor(Math.log(total) / Math.log(k)), BYTE_UNITS.length - 1)
+  const unit = BYTE_UNITS[i]
+  const scale = k ** i
+  const clamp = Math.min(Math.max(done, 0), total)
+  const value = (n: number) =>
+    i === 0 ? String(Math.round(n)) : String(parseFloat((n / scale).toFixed(1)))
+  return `${value(clamp)}/${value(total)} ${unit}`
+}
+
+/**
  * 速率格式化（字节/秒）。标准空值 `0 KB/s`；compact 空值 `0B/s`。
  * 调用方无需再拼 `/s`。
  */

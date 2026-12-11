@@ -75,7 +75,7 @@ e2e（`bun run test:e2e`，需起 Vite dev server + 浏览器）不在本地门�
 4. Rust `cargo clippy --lib -- -D warnings`
 5. 漂移校验：`check:extensions` / `check:commands` / `check:agent-bounds` / `check:wm-bounds` / `check:extension-orders` / `check:extension-subviews` / `check:open-commands`
 6. 单测：`bun run test`（Vitest）+ `cargo test --lib` + `cargo test`（zsh crate）
-7. E2E：`bun run test:e2e`（Playwright，含浏览器安装）
+7. E2E：`bun run test:e2e`（Playwright / Chromium 全量；生产运行时是 WKWebView，另以 `--browser=webkit` 复跑视觉契约 spec：update / progress-group）
 
 ## 测试体系
 

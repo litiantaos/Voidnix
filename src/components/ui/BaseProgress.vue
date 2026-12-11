@@ -5,14 +5,28 @@
     class="progress-track fill-active"
     :class="size === 'sm' ? 'h-0.5' : 'h-1.5'"
     w="full"
+    :style="{ '--progress-fade': `${FADE_MS}ms` }"
     role="progressbar"
     aria-valuemin="0"
     aria-valuemax="100"
     :aria-valuenow="indeterminate ? undefined : percent"
   >
-    <!-- 不定进度：窄条循环跑动（GPU 合成，不动 width 免重排） -->
-    <div v-if="indeterminate" class="progress-fill progress-indeterminate" :class="TONE_BG[tone]" />
-    <div v-else class="progress-fill" :class="TONE_BG[tone]" :style="{ width: `${percent}%` }" />
+    <!-- 不定 ↔ 确定：两种填充交叉淡入（位置/形态不瞬变）；不定进度窄条循环跑动（GPU 合成） -->
+    <Transition name="progress-mode" :duration="FADE_MS">
+      <div
+        v-if="indeterminate"
+        key="indeterminate"
+        class="progress-fill progress-indeterminate"
+        :class="TONE_BG[tone]"
+      />
+      <div
+        v-else
+        key="determinate"
+        class="progress-fill"
+        :class="TONE_BG[tone]"
+        :style="{ width: `${percent}%` }"
+      />
+    </Transition>
   </div>
 </template>
 
@@ -35,6 +49,13 @@ const props = withDefaults(
   { tone: 'accent', size: 'md' },
 )
 
+/**
+ * 模式切换交叉淡入时长（ms）：CSS 过渡与 Vue 显式时长共用。
+ * 必须显式给 Vue 时长——跑条是无限动画，自动结束检测会取它的 1.4s 周期，
+ * 把离场填充留到 1.4s 后才移除（重入/批量切换会堆积不可见节点）。
+ */
+const FADE_MS = 150
+
 const indeterminate = computed(() => props.value == null)
 
 const percent = computed(() => {
@@ -52,14 +73,28 @@ const TONE_BG = {
 
 <style scoped>
 .progress-track {
+  position: relative;
   border-radius: 9999px;
   overflow: hidden;
 }
 .progress-fill {
-  height: 100%;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
   border-radius: 9999px;
   /* 进度型过渡（慢一拍）：--duration-slow 语义即数据条填充，见 theme.css 基元 */
   transition: width var(--duration-slow) var(--ease-out);
+}
+/* 模式切换交叉淡入：不定进度与确定进度是两套形态，硬切会让填充位置瞬跳。
+   时长由根节点 --progress-fade 注入（= FADE_MS，Vue 显式时长同源） */
+.progress-mode-enter-active,
+.progress-mode-leave-active {
+  transition: opacity var(--progress-fade) var(--ease-out);
+}
+.progress-mode-enter-from,
+.progress-mode-leave-to {
+  opacity: 0;
 }
 /* 不定进度：fill 固定宽，transform 循环跑动（同 UpdateDialog 检查中跑条）。
    循环指示动画非一次性过渡，不适用 duration token（同 mica-fog 裸时长先例） */

@@ -24,7 +24,7 @@ import {
   latestDelay,
   nodeSubtitle,
 } from './logic'
-import { formatRate, joinMeta, toErrorMessage } from '@/utils/format'
+import { formatBytes, formatRate, joinMeta, toErrorMessage } from '@/utils/format'
 import type BaseSelect from '@/components/ui/BaseSelect.vue'
 
 export interface NodeItem {
@@ -356,14 +356,14 @@ export function useProxyPanel() {
   /// - 未收首字节（建连中 / 退出重进未收到事件）：下载中
   /// - 有 Content-Length 且未收齐：N%（百分比分支仅在 received<total 进入，total>0 无除零）
   /// - received>=total（含 chunked 完成信号 total=Some(received)）：解压中
-  /// - chunked（total=null 已收字节）：无法算百分比，诚实回退显示已收字节（避免假造百分比）
+  /// - chunked（total=null 已收字节）：无法算百分比，诚实回退显示已收大小（formatBytes，避免假造百分比）
   const downloadText = computed(() => {
     const { received, total } = coreProgress.value
     if (total != null) {
       if (received >= total) return t('proxy.extracting')
       return `${Math.floor((received * 100) / total)}%`
     }
-    if (progressStarted.value) return `${(received / 1048576).toFixed(1)}MB`
+    if (progressStarted.value) return formatBytes(received)
     return t('proxy.downloading')
   })
 

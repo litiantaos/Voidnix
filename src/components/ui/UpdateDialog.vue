@@ -33,12 +33,14 @@
             {{ updateStore.info.body }}
           </p>
 
-          <!-- 下载进度：统一进度组（固定百分比槽位，百分比出现/位数变化不推挤条），无分母时走不定进度 -->
+          <!-- 下载进度：两端对齐形态——条吃满整行，说明行在条下方（左：已下载/总量大小，
+               右：百分比）；数据未到时该行不渲染（不留空行），弹窗高度由内容动画吸收 -->
           <BaseProgressGroup
             v-if="updateStore.downloading || updateStore.downloaded"
-            :value="pct > 0 ? pct : null"
-            :percent="pct > 0 ? pct : null"
-            bar-class="flex-1 min-w-0"
+            :value="pct"
+            :percent="pct"
+            :label="sizeLabel"
+            layout="stacked"
             text-class="text-xs text-muted font-mono"
           />
         </template>
@@ -67,6 +69,7 @@ import BaseProgress from './BaseProgress.vue'
 import BaseProgressGroup from './BaseProgressGroup.vue'
 import { t } from '@/runtime/i18n'
 import { useUpdateStore } from '@/stores/update'
+import { formatBytes, formatBytesPair } from '@/utils/format'
 import { classifyUpdateError } from '@/utils/update-error'
 
 const emit = defineEmits<{ close: [] }>()
@@ -74,7 +77,21 @@ const emit = defineEmits<{ close: [] }>()
 const updateStore = useUpdateStore()
 const installing = ref(false)
 
-const pct = computed(() => Math.round((updateStore.progress ?? 0) * 100))
+/** 下载百分比；已完成恒 100%（不依赖 Finished 事件与 promise 的先后）；
+ *  0 = 尚未回报分母（下载刚起步），传 null 让进度条走不定进度、不伪造 0% */
+const pct = computed<number | null>(() => {
+  if (updateStore.downloaded) return 100
+  const v = Math.round((updateStore.progress ?? 0) * 100)
+  return v > 0 ? v : null
+})
+
+/** 说明行左侧：已下载 / 总量；总量未知（服务端无 content-length）时只显示已下载量
+ *  （与视频 / 代理核心下载的按钮回退同口径） */
+const sizeLabel = computed(() => {
+  const { downloadedBytes, totalBytes } = updateStore
+  if (totalBytes > 0) return formatBytesPair(downloadedBytes, totalBytes)
+  return downloadedBytes > 0 ? formatBytes(downloadedBytes) : ''
+})
 
 const hasUpdate = computed(() => !!updateStore.info)
 const failed = computed(() => !updateStore.info && !!updateStore.error)

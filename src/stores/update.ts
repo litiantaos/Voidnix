@@ -20,6 +20,8 @@ export const useUpdateStore = defineStore('update', () => {
   const info = ref<UpdateInfo | null>(null)
   const dialogVisible = ref(false)
   const progress = ref(0) // 0..1 下载进度（contentLength 未知时保持 0）
+  const downloadedBytes = ref(0) // 已下载字节（Started 后才可信，仅用于展示）
+  const totalBytes = ref(0) // 更新包总字节（Started 事件给出，未知为 0）
   // 当前应用版本：check() 时填充（无论有无更新），弹窗「已是最新版本」展示用
   const currentVersion = ref('')
 
@@ -63,6 +65,8 @@ export const useUpdateStore = defineStore('update', () => {
     downloading.value = true
     error.value = null
     progress.value = 0
+    downloadedBytes.value = 0
+    totalBytes.value = 0
     try {
       let total = 0
       let received = 0
@@ -70,11 +74,14 @@ export const useUpdateStore = defineStore('update', () => {
       await _updater.download((e: DownloadEvent) => {
         if (e.event === 'Started' && e.data.contentLength) {
           total = e.data.contentLength
+          totalBytes.value = total
         } else if (e.event === 'Progress') {
           received += e.data.chunkLength
+          downloadedBytes.value = received
           if (total > 0) progress.value = Math.min(1, received / total)
         } else if (e.event === 'Finished') {
           progress.value = 1
+          if (total > 0) downloadedBytes.value = total
         }
       })
       downloaded.value = true
@@ -118,6 +125,8 @@ export const useUpdateStore = defineStore('update', () => {
     error.value = null
     info.value = null
     progress.value = 0
+    downloadedBytes.value = 0
+    totalBytes.value = 0
     currentVersion.value = ''
     _updater = null
     dialogVisible.value = false
@@ -131,6 +140,8 @@ export const useUpdateStore = defineStore('update', () => {
     error,
     info,
     progress,
+    downloadedBytes,
+    totalBytes,
     dialogVisible,
     currentVersion,
     check,
