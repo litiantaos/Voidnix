@@ -104,11 +104,21 @@
                 }}</span>
               </BaseMeta>
             </template>
-            <!-- 逐包进度（并行下载下多行可同时在途）：仅在途项行尾跑马条，🍺 完成即撤条并
+            <!-- 逐包进度（并行下载下多行可同时在途）：在途项行尾进度条——percent 已知时
+                 确定进度 + 百分比数字，未知（未报总量/校验中）跑马；🍺 完成即撤条并
                  脱离置顶组回正常位（见 packageItem）；行尾槽不改行高，进度出现不推挤列表 -->
             <template v-if="item.upgradeState" #trailing>
-              <div class="shrink-0 w-20">
-                <BaseProgress :value="null" />
+              <div class="flex shrink-0 gap-1.5 w-20 items-center">
+                <span
+                  v-if="item.progress?.percent != null"
+                  text="xs muted"
+                  font="mono"
+                  class="text-right shrink-0 w-8"
+                  >{{ Math.round(item.progress.percent) }}%</span
+                >
+                <div flex="1" min-w="0">
+                  <BaseProgress :value="item.progress?.percent ?? null" />
+                </div>
               </div>
             </template>
           </BaseListItem>
@@ -153,9 +163,19 @@ interface BrewStatus {
   /** 元数据陈旧，后台 brew update 进行中（完成经 brew-run-done 驱动重拉） */
   refreshing: boolean
 }
+interface DownloadProgress {
+  name: string
+  /** 0-100；null = 未知总量（在途未报尺寸 / Verifying）→ 不定进度 */
+  percent: number | null
+  fetched: number | null
+  total: number | null
+  phase: string
+}
 interface BrewEvent {
   kind: string
   text: string
+  /** kind=progress 的结构化载荷（brew TTY 下载行解析），其余 kind 无 */
+  progress?: DownloadProgress
 }
 interface BrewService {
   name: string
@@ -177,8 +197,10 @@ type ListItem =
       version: string
       new_version: string
       outdated: boolean
-      /** 升级逐包进度：仅在途（已启动未完成）有值，行尾跑马条；完成项撤条回正常位，不再有状态 */
+      /** 升级逐包进度：仅在途（已启动未完成）有值，行尾条；完成项撤条回正常位，不再有状态 */
       upgradeState?: 'active'
+      /** 在途下载进度（percent null = 不定进度跑马）；无条目时 undefined 同 null */
+      progress?: DownloadProgress | null
     }
 
 const appStore = useAppStore()
@@ -194,6 +216,12 @@ const runningOperation = ref('')
  *  upgrading = 已见启动行未见 🍺，upgraded = 已见 🍺 完成行（均存归一化短名，与列表行匹配） */
 const upgradingPackages = ref<Set<string>>(new Set())
 const upgradedPackages = ref<Set<string>>(new Set())
+/** 升级/更新步骤的逐对象下载进度（PTY 路径 progress 事件）：归一化短名 → 载荷。
+ *  percent null = 不定进度；✔︎ 下载完成行撤条目（pour 阶段回跑马，字节并入
+ *  `completedBytes` 保聚合单调）；run 结束整体清零 */
+const packageProgress = ref<Map<string, DownloadProgress>>(new Map())
+/** 本步骤内已完成下载的累计字节（聚合单调性，见 `downloadPercent`） */
+const completedBytes = ref({ fetched: 0, total: 0 })
 const refreshing = ref(false)
 const selectedIndex = ref(0)
 
@@ -208,11 +236,14 @@ const stepLabels = computed<Record<string, string>>(() => ({
   'services restart': t('homebrew.step.servicesRestart'),
 }))
 
-/** 更新按钮文案：空闲「更新」；运行中升级步骤只显示完成数/总数计数（逐包进度归行尾条，
- *  按钮不滚动包名；计数未知——重挂载恢复态无逐包集——回落步骤名），其余步骤与服务操作
- *  显示步骤名 / 处理中（后台元数据刷新经 step=update 同样落「刷新列表」） */
+/** 更新按钮文案：空闲「更新」；运行中优先报下载字节聚合百分比（update 拉元数据 /
+ *  upgrade 拉瓶，已知总量的在途条目聚合）；无下载在途时升级步骤报「完成数/总数」计数
+ *  （逐包进度归行尾条，按钮不滚动包名；计数未知——重挂载恢复态无逐包集——回落步骤名），
+ *  其余步骤与服务操作显示步骤名 / 处理中（后台元数据刷新经 step=update 同样落「刷新列表」） */
 const updateButtonLabel = computed(() => {
   if (!running.value) return t('homebrew.update')
+  const pct = downloadPercent.value
+  if (pct != null) return `${pct}%`
   if (
     runningOperation.value === 'update_upgrade' &&
     runningStep.value === 'upgrade' &&
@@ -222,6 +253,22 @@ const updateButtonLabel = computed(() => {
     return `${upgradeDone.value}/${outdatedCount.value}`
   }
   return stepLabels.value[runningStep.value] || t('homebrew.processing')
+})
+
+/** 下载字节聚合：已完成条目的累计字节 + 已知总量的在途条目之和。**单调不回跳**
+ *  （大包 ✔︎ 完成撤条目后其字节并入累计，聚合不从 90% 跳回 50%）；无可量化在途条目
+ *  （映射空或全部未知总量）时为 null → 回落完成计数 / 步骤名 */
+const downloadPercent = computed(() => {
+  if (packageProgress.value.size === 0) return null
+  let fetched = completedBytes.value.fetched
+  let total = completedBytes.value.total
+  for (const p of packageProgress.value.values()) {
+    if (p.fetched != null && p.total != null && p.total > 0) {
+      fetched += p.fetched
+      total += p.total
+    }
+  }
+  return total > 0 ? Math.floor((fetched / total) * 100) : null
 })
 
 const hasQuery = computed(() => appStore.searchQuery.trim().length > 0)
@@ -254,6 +301,33 @@ const upgradeDone = computed(() => {
 function resetUpgradeProgress() {
   upgradingPackages.value = new Set()
   upgradedPackages.value = new Set()
+  packageProgress.value = new Map()
+  completedBytes.value = { fetched: 0, total: 0 }
+}
+
+/** progress 事件落库（Rust 侧已按整数百分比/阶段变化节流，此处直接应用） */
+function applyProgress(p?: DownloadProgress) {
+  if (!p) return
+  const name = shortPackageName(p.name)
+  const next = new Map(packageProgress.value)
+  next.set(name, p)
+  packageProgress.value = next
+}
+
+/** 撤条目：✔︎ 下载完成行后进入 pour 阶段，该包回不定进度跑马；已知总量的字节
+ *  并入累计（downloadPercent 聚合不随撤条目回跳） */
+function clearPackageProgress(name: string) {
+  const entry = packageProgress.value.get(name)
+  if (!entry) return
+  const next = new Map(packageProgress.value)
+  next.delete(name)
+  packageProgress.value = next
+  if (entry.fetched != null && entry.total != null && entry.total > 0) {
+    completedBytes.value = {
+      fetched: completedBytes.value.fetched + entry.fetched,
+      total: completedBytes.value.total + entry.total,
+    }
+  }
 }
 
 function markUpgrading(name: string) {
@@ -293,8 +367,10 @@ const currentItems = computed<ListItem[]>(() =>
 
 function packageItem(p: InstalledPackage): ListItem {
   // 🍺 已完成：以目标版本即时回正常项（版本号转 muted、撤行尾条）；在途：保留橙色
-  // 版本与置顶位，行尾跑马条；未启动与未更新包不带任何升级状态
+  // 版本与置顶位，行尾进度条（下载 percent 已知时确定进度 + 百分比数字，未知跑马）；
+  // 未启动与未更新包不带任何升级状态
   const done = upgradedPackages.value.has(p.name)
+  const active = !done && upgradingPackages.value.has(p.name)
   return {
     type: 'package',
     id: `${p.kind}:${p.name}`,
@@ -304,7 +380,8 @@ function packageItem(p: InstalledPackage): ListItem {
     version: done && p.new_version ? p.new_version : p.version,
     new_version: done ? '' : p.new_version,
     outdated: !!p.new_version && !done,
-    upgradeState: !done && upgradingPackages.value.has(p.name) ? 'active' : undefined,
+    upgradeState: active ? 'active' : undefined,
+    progress: active ? (packageProgress.value.get(p.name) ?? null) : undefined,
   }
 }
 
@@ -434,14 +511,25 @@ async function run(operation: string) {
   channel.onmessage = (e: BrewEvent) => {
     if (e.kind === 'step') {
       runningStep.value = e.text
+      // 步骤切换：清上一步下载残留（如 update 步的 JSON API 元数据条目——其名不匹配
+      // ✔︎ 行解析、不会被逐个撤除）与累计字节，聚合语义归属当前步骤
+      packageProgress.value = new Map()
+      completedBytes.value = { fetched: 0, total: 0 }
+    } else if (e.kind === 'progress') {
+      // 下载进度（update 拉元数据 / upgrade 拉瓶，对象名非包者只汇入按钮聚合）
+      applyProgress(e.progress)
     } else if (e.kind === 'line' && runningStep.value === 'upgrade') {
       // 🍺 行 = 该包升级完成（撤条脱离置顶组回正常位）；其余启动行入在途集
-      // （并行下载下可多包同时在途，各归各行行尾条，互不覆盖）
+      // （并行下载下可多包同时在途，各归各行行尾条，互不覆盖）；✔︎ 下载完成行
+      // 同时撤该包百分比条目（下载环节结束，pour 阶段回跑马）
       const doneName = upgradedPackageFrom(e.text)
       if (doneName) {
         markUpgraded(doneName)
       } else {
-        for (const name of upgradingPackagesFrom(e.text)) markUpgrading(name)
+        for (const name of upgradingPackagesFrom(e.text)) {
+          markUpgrading(name)
+          clearPackageProgress(name)
+        }
       }
     }
   }

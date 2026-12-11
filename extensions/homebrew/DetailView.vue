@@ -77,6 +77,8 @@ interface DetailTarget {
 interface BrewEvent {
   kind: string
   text: string
+  /** kind=progress 的结构化载荷（卸载/服务操作无下载，仅类型对齐主视图） */
+  progress?: unknown
 }
 
 interface BrewRunState {

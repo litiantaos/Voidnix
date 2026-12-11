@@ -309,6 +309,137 @@ describe('homebrew View 运行态恢复', () => {
     wrapper.unmount()
   })
 
+  it('一键更新：下载进度百分比——行尾确定进度条 + 数字、按钮字节聚合，✔︎ 撤百分比回跑马', async () => {
+    let resolveRun: () => void = () => {}
+    const runPromise = new Promise<void>((r) => (resolveRun = r))
+    const payload: BrewStatusPayload = {
+      version: '7.0.20',
+      packages: [
+        { name: 'git', kind: 'formula', desc: '', version: '2.40.0', new_version: '2.43.0' },
+        { name: 'node', kind: 'formula', desc: '', version: '21.6.2', new_version: '22.11.0' },
+      ],
+      has_update: true,
+      refreshing: false,
+    }
+    mocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === 'brew_run_state') return Promise.resolve(null)
+      if (cmd === 'brew_status') return Promise.resolve(payload)
+      if (cmd === 'brew_services') return Promise.resolve([])
+      if (cmd === 'brew_run') return runPromise
+      return Promise.resolve(null)
+    })
+    const { wrapper } = mountHost()
+    await flush()
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text() === '更新')!
+      .trigger('click')
+    await flush()
+
+    const runCall = mocks.invoke.mock.calls.find((c) => c[0] === 'brew_run')
+    const onEvent = (runCall?.[1] as { onEvent: { onmessage: unknown } })?.onEvent
+    const fire = onEvent?.onmessage as (e: {
+      kind: string
+      text: string
+      progress?: {
+        name: string
+        percent: number | null
+        fetched: number | null
+        total: number | null
+        phase: string
+      }
+    }) => void
+    const progressBars = () => wrapper.findAll('[role="progressbar"]')
+
+    fire({ kind: 'step', text: 'upgrade' })
+    // 下载队列表头点亮全部在途；progress 事件无尺寸首见（percent null）→ 跑马
+    fire({ kind: 'line', text: '==> Fetching downloads for: git and node' })
+    fire({
+      kind: 'progress',
+      text: '⠋ Bottle git (2.43.0)',
+      progress: { name: 'git', percent: null, fetched: null, total: null, phase: '' },
+    })
+    await flush()
+    expect(progressBars()).toHaveLength(2)
+    expect(progressBars().every((b) => b.attributes('aria-valuenow') === undefined)).toBe(true)
+
+    // 下载进度事件（Rust 解析 brew TTY 下载行）：行尾确定进度条 + 百分比数字
+    fire({
+      kind: 'progress',
+      text: '⠚ Bottle git (2.43.0)  ##  Downloading  40.0MB/100.0MB',
+      progress: {
+        name: 'git',
+        percent: 40,
+        fetched: 40_000_000,
+        total: 100_000_000,
+        phase: 'Downloading',
+      },
+    })
+    fire({
+      kind: 'progress',
+      text: '⠚ Bottle node (22.11.0)  Downloading  10.0MB/ 20.0MB',
+      progress: {
+        name: 'node',
+        percent: 50,
+        fetched: 10_000_000,
+        total: 20_000_000,
+        phase: 'Downloading',
+      },
+    })
+    await flush()
+    // 按钮字节聚合：(40+10)MB/(100+20)MB = 41%
+    expect(
+      wrapper
+        .findAll('button')
+        .find((b) => b.text() === '41%')
+        ?.exists(),
+    ).toBe(true)
+    // 行序即列表序（置顶组 git、node）：git 40%、node 50%
+    const bars = progressBars()
+    expect(bars[0]?.attributes('aria-valuenow')).toBe('40')
+    expect(bars[1]?.attributes('aria-valuenow')).toBe('50')
+    expect(wrapper.text()).toContain('40%')
+    expect(wrapper.text()).toContain('50%')
+
+    // ✔︎ 下载完成行：撤该包百分比条目回跑马（pour 阶段），其字节并入累计——按钮聚合
+    // 单调不回跳，(40+10)/(100+20) 仍为 41%；git 行跑马、node 保持确定进度
+    fire({ kind: 'line', text: '✔︎ Bottle git (2.43.0)' })
+    await flush()
+    const afterBars = progressBars()
+    expect(afterBars[0]?.attributes('aria-valuenow')).toBeUndefined()
+    expect(afterBars[1]?.attributes('aria-valuenow')).toBe('50')
+    expect(
+      wrapper
+        .findAll('button')
+        .find((b) => b.text() === '41%')
+        ?.exists(),
+    ).toBe(true)
+
+    // 🍺 git 完成（脱离置顶组）+ node 下载完成撤百分比：在途条目清空 → 聚合回落
+    // null → 按钮回落完成计数；全跑马
+    fire({ kind: 'line', text: '🍺  /opt/homebrew/Cellar/git/2.43.0: 100 files' })
+    fire({ kind: 'line', text: '✔︎ Bottle node (22.11.0)' })
+    await flush()
+    expect(progressBars()).toHaveLength(1)
+    expect(progressBars()[0]?.attributes('aria-valuenow')).toBeUndefined()
+    expect(
+      wrapper
+        .findAll('button')
+        .find((b) => b.text() === '1/2')
+        ?.exists(),
+    ).toBe(true)
+
+    // 步骤切换（cleanup）：下载残留与累计字节一并清零，聚合不跨步骤
+    fire({ kind: 'step', text: 'cleanup' })
+    await flush()
+    expect(wrapper.findAll('button').find((b) => b.text() === '41%')).toBeUndefined()
+
+    resolveRun()
+    await flush()
+    expect(progressBars()).toHaveLength(0)
+    wrapper.unmount()
+  })
+
   it('后台操作完成：brew-run-done 清运行态并重拉最新状态', async () => {
     runState = { operation: 'update_upgrade', step: 'upgrade' }
     const { wrapper } = mountHost()
