@@ -5,8 +5,11 @@
 //! 从根上消除并发覆盖导致的孤儿进程；select! 等进程退出或取消信号，无手摇轮询。
 //!
 //! 语音选择：`say -v '?'` 输出因 macOS 版本 / 已下载语音包而异（如 macOS 26 无
-//! Ting-Ting/Amelie，中文为 Tingting）。故运行时查询一次已安装语音，按「经典语音 →
-//! 主方言 → 任意同语种」优先级选取，跨机器自适应；全无则省略 -v 走系统默认。
+//! Ting-Ting/Amelie，中文为 Tingting，且本地化语音名带 ` (语言（地区）)` 括号后缀，
+//! 如 `Tingting (中文（中国大陆）)`）。经典语音按剥后缀的规范名匹配，`say -v` 仍传
+//! 完整展示名（裸 `Eddy` 无法消歧 Eddy 家族的多语言变体）。故运行时查询一次已安装
+//! 语音，按「经典语音 → 主方言 → 任意同语种」优先级选取，跨机器自适应；全无则省略
+//! -v 走系统默认。
 
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -27,17 +30,21 @@ fn cancel_current() {
     }
 }
 
-/// 已安装语音：name 集合 + 主方言 → 首个语音名。
+/// 已安装语音索引：规范名 → 完整展示名 + (lang, 展示名) 有序列表。
 struct VoiceIndex {
-    names: std::collections::HashSet<String>,
-    by_dialect: HashMap<String, String>,
+    /// 规范名（剥本地化括号后缀）→ 完整展示名（say -v 参数用展示名：括号后缀
+    /// 消歧 Eddy / Flo 等多语言同名语音的语言变体）。
+    by_name: HashMap<String, String>,
+    /// (lang, 展示名)，保持 `say -v ?` 列表顺序——任意同语种兜底遍历确定性。
+    dialects: Vec<(String, String)>,
 }
 
 static VOICES: OnceCell<VoiceIndex> = OnceCell::const_new();
 
 /// 经典语音优先序（质量稳定，随系统预装或可下载）。macOS 26 上中文为 Tingting（无连字符）。
+/// zh 链不含 Sinji：粤语（zh_HK）读简体文本是粤音，宁走主方言回退（zh_CN 神经语音）。
 const PREFERRED: &[(&str, &[&str])] = &[
-    ("zh", &["Tingting", "Sinji", "Meijia"]),
+    ("zh", &["Tingting", "Meijia"]),
     ("en", &["Samantha", "Alex"]),
     ("ja", &["Kyoko"]),
     ("ko", &["Yuna"]),
@@ -124,20 +131,15 @@ fn find_lang_code(line: &str) -> Option<usize> {
 }
 
 fn load_voices() -> VoiceIndex {
-    let mut names = std::collections::HashSet::new();
-    let mut by_dialect: HashMap<String, String> = HashMap::new();
     // std::process::Command（同步）：仅经 spawn_blocking 在阻塞线程池调用，不占 async worker
-    if let Ok(out) = std::process::Command::new("say")
+    let parsed = std::process::Command::new("say")
         .arg("-v")
         .arg("?")
         .output()
-    {
-        for (name, lang) in parse_voices(&String::from_utf8_lossy(&out.stdout)) {
-            names.insert(name.clone());
-            by_dialect.entry(lang).or_insert(name);
-        }
-    }
-    VoiceIndex { names, by_dialect }
+        .ok()
+        .map(|out| parse_voices(&String::from_utf8_lossy(&out.stdout)))
+        .unwrap_or_default();
+    index_voices(parsed)
 }
 
 /// 首次调用经 spawn_blocking 查询 say -v ?（避免 async 路径同步阻塞）；后续纯内存。
@@ -151,14 +153,42 @@ async fn voices() -> &'static VoiceIndex {
         .await
 }
 
-/// 按 lang（zh/en/ja/...）选 say -v 语音名：经典 → 主方言 → 任意同语种；全无则 None。
-async fn pick_voice(lang: &str) -> Option<String> {
-    let idx = voices().await;
-    let preferred = PREFERRED.iter().find(|(l, _)| *l == lang).map(|(_, v)| *v);
-    if let Some(prefs) = preferred {
+/// 剥离展示名尾部的本地化括号后缀（"Tingting (中文（中国大陆）)" → "Tingting"），
+/// 供经典语音按规范名匹配；非尾部括号组 / 空前缀不剥离。
+fn canonical_name(display: &str) -> &str {
+    let Some(open) = display.rfind('(') else {
+        return display;
+    };
+    let Some(close) = display[open..].find(')') else {
+        return display;
+    };
+    let close = open + close;
+    if close + 1 == display.len() && !display[..open].trim().is_empty() {
+        display[..open].trim()
+    } else {
+        display
+    }
+}
+
+/// 由 (展示名, lang) 列表构建索引。纯函数，可测。
+fn index_voices(parsed: Vec<(String, String)>) -> VoiceIndex {
+    let mut by_name: HashMap<String, String> = HashMap::new();
+    let mut dialects = Vec::new();
+    for (display, lang) in parsed {
+        by_name
+            .entry(canonical_name(&display).to_string())
+            .or_insert(display.clone());
+        dialects.push((lang, display));
+    }
+    VoiceIndex { by_name, dialects }
+}
+
+/// 选音查找（纯函数，可测）：经典 → 主方言 → 任意同语种（列表序）；全无则 None。
+fn pick_voice_from(idx: &VoiceIndex, lang: &str) -> Option<String> {
+    if let Some((_, prefs)) = PREFERRED.iter().find(|(l, _)| *l == lang).copied() {
         for name in prefs {
-            if idx.names.contains(*name) {
-                return Some((*name).to_string());
+            if let Some(display) = idx.by_name.get(*name) {
+                return Some(display.clone());
             }
         }
     }
@@ -167,15 +197,20 @@ async fn pick_voice(lang: &str) -> Option<String> {
         .find(|(l, _)| *l == lang)
         .map(|(_, d)| *d)
     {
-        if let Some(name) = idx.by_dialect.get(dialect) {
-            return Some(name.clone());
+        if let Some((_, display)) = idx.dialects.iter().find(|(l, _)| l == dialect) {
+            return Some(display.clone());
         }
     }
-    // 任意同语种前缀（zh_* / en_* …）
-    idx.by_dialect
+    // 任意同语种前缀（zh_* / en_* …），按列表序首个——确定性
+    idx.dialects
         .iter()
         .find(|(l, _)| l.starts_with(lang))
-        .map(|(_, n)| n.clone())
+        .map(|(_, display)| display.clone())
+}
+
+/// 按 lang（zh/en/ja/...）选 say -v 语音名：经典 → 主方言 → 任意同语种；全无则 None。
+async fn pick_voice(lang: &str) -> Option<String> {
+    pick_voice_from(voices().await, lang)
 }
 
 /// 朗读文本。异步：读完 / 被新朗读取代 / stop_speech 时 resolve。
@@ -199,7 +234,9 @@ pub async fn speak_text(text: String, lang: String) -> Result<(), String> {
         if let Some(v) = voice {
             cmd.arg("-v").arg(v);
         }
-        cmd.arg(&text)
+        // `--` 分隔选项与正文：译文以 '-' 起始（负数 / 连字符词）时防被 say 当作选项
+        cmd.arg("--")
+            .arg(&text)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -228,7 +265,7 @@ pub fn stop_speech() {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_voices;
+    use super::{canonical_name, index_voices, parse_voices, pick_voice_from};
 
     #[test]
     fn parse_classic_and_localized_names() {
@@ -248,5 +285,102 @@ mod tests {
         let v = parse_voices(s);
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].0, "Samantha");
+    }
+
+    #[test]
+    fn parse_macos26_localized_names() {
+        // macOS 26：本地化语音名带 (语言（地区）) 括号后缀，解析须保留完整展示名
+        let s = "Tingting (中文（中国大陆）) zh_CN    # 你好！我叫婷婷。\n\
+                 Kyoko (日语（日本）)      ja_JP    # こんにちは! 私の名前はKyokoです。\n\
+                 Samantha (英语（美国）)   en_US    # Hello! My name is Samantha.\n";
+        let v = parse_voices(s);
+        assert_eq!(v.len(), 3);
+        assert_eq!(v[0], ("Tingting (中文（中国大陆）)".into(), "zh_CN".into()));
+        assert_eq!(v[1], ("Kyoko (日语（日本）)".into(), "ja_JP".into()));
+        assert_eq!(v[2], ("Samantha (英语（美国）)".into(), "en_US".into()));
+    }
+
+    #[test]
+    fn canonical_name_strips_trailing_locale_parenthetical() {
+        assert_eq!(canonical_name("Tingting (中文（中国大陆）)"), "Tingting");
+        assert_eq!(canonical_name("Eddy (中文（台湾）)"), "Eddy");
+        assert_eq!(canonical_name("Samantha (英语（美国）)"), "Samantha");
+        assert_eq!(canonical_name("Meijia"), "Meijia");
+        assert_eq!(canonical_name("Bad News"), "Bad News");
+        // 非尾部括号组 / 空前缀不剥离
+        assert_eq!(canonical_name("Foo (bar) Baz"), "Foo (bar) Baz");
+        assert_eq!(canonical_name("()"), "()");
+    }
+
+    #[test]
+    fn pick_resolves_classic_voices_on_macos26_localized_listing() {
+        // 回归：macOS 26 列表本地化名带括号后缀，经典名精确匹配曾全部落空，
+        // 落入主方言回退选中字典序最前者——en 是机械音 Albert、zh/ja/ko 是 Eddy 家族
+        let idx = index_voices(vec![
+            ("Albert".into(), "en_US".into()),
+            ("Eddy (中文（中国大陆）)".into(), "zh_CN".into()),
+            ("Eddy (日语（日本）)".into(), "ja_JP".into()),
+            ("Eddy (韩语（韩国）)".into(), "ko_KR".into()),
+            ("Kyoko (日语（日本）)".into(), "ja_JP".into()),
+            ("Meijia (中文（台湾）)".into(), "zh_TW".into()),
+            ("Samantha (英语（美国）)".into(), "en_US".into()),
+            ("Tingting (中文（中国大陆）)".into(), "zh_CN".into()),
+            ("Yuna (韩语（韩国）)".into(), "ko_KR".into()),
+        ]);
+        assert_eq!(
+            pick_voice_from(&idx, "zh").as_deref(),
+            Some("Tingting (中文（中国大陆）)")
+        );
+        assert_eq!(
+            pick_voice_from(&idx, "en").as_deref(),
+            Some("Samantha (英语（美国）)")
+        );
+        assert_eq!(
+            pick_voice_from(&idx, "ja").as_deref(),
+            Some("Kyoko (日语（日本）)")
+        );
+        assert_eq!(
+            pick_voice_from(&idx, "ko").as_deref(),
+            Some("Yuna (韩语（韩国）)")
+        );
+    }
+
+    #[test]
+    fn pick_mandarin_fallback_prefers_zh_cn_over_cantonese() {
+        // 无经典中文语音时走主方言 zh_CN；Sinji（粤语 zh_HK）曾列 zh 经典链是粤音误读
+        let idx = index_voices(vec![
+            ("Eddy (中文（中国大陆）)".into(), "zh_CN".into()),
+            ("Sinji (中文（香港）)".into(), "zh_HK".into()),
+        ]);
+        assert_eq!(
+            pick_voice_from(&idx, "zh").as_deref(),
+            Some("Eddy (中文（中国大陆）)")
+        );
+    }
+
+    #[test]
+    fn pick_any_prefix_fallback_follows_listing_order() {
+        // 无经典、无主方言（en_US 缺席）：列表序首个 en_*（曾按 HashMap 迭代序随机取）
+        let idx = index_voices(vec![
+            ("Anna".into(), "de_DE".into()),
+            ("Eddy (英语（英国）)".into(), "en_GB".into()),
+            ("Eddy (英语（澳大利亚）)".into(), "en_AU".into()),
+        ]);
+        assert_eq!(
+            pick_voice_from(&idx, "en").as_deref(),
+            Some("Eddy (英语（英国）)")
+        );
+    }
+
+    #[test]
+    fn pick_bare_classic_names_still_match() {
+        // 老版 macOS 裸名列表（无括号后缀）照常命中经典链
+        let idx = index_voices(vec![
+            ("Albert".into(), "en_US".into()),
+            ("Samantha".into(), "en_US".into()),
+            ("Tingting".into(), "zh_CN".into()),
+        ]);
+        assert_eq!(pick_voice_from(&idx, "zh").as_deref(), Some("Tingting"));
+        assert_eq!(pick_voice_from(&idx, "en").as_deref(), Some("Samantha"));
     }
 }
