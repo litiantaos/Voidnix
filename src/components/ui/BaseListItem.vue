@@ -1,7 +1,10 @@
 <template>
-  <div flex p="3" gap="3" text="primary" :class="hasSlot('title') ? 'items-start' : 'items-center'">
+  <div flex p="3" gap="3" text="primary" class="items-start">
     <!-- 图标井经 list-icon-well 令牌定 42 方（行高基准：单行标题与两行栈均以此定高，
-         图标列跨行一致；尺寸独立于文字尺度，改字号不联动） -->
+         图标列跨行一致；尺寸独立于文字尺度，改字号不联动）。
+         根恒顶对齐：行高超过井的多行标题行，图标保持与首行文字平齐（居中会让图标
+         悬浮在文字中段）；单行行井即行高，顶/居中无差异——文字栈的垂直居中由
+         标题列 self-stretch + justify-center 单一承担，不再按 slot/prop 推断根对齐 -->
     <div
       v-if="icon || $slots.icon"
       class="radius-ctrl flex-center list-icon-well"
@@ -23,9 +26,12 @@
       </slot>
     </div>
     <!-- 标题列占满剩余宽度，行尾控件按自身尺寸靠右收放。
-         title slot 优先于 title prop：走 slot 时根改顶对齐且包装层不截断（换行/截断由内容自管）；
-         走 prop 时单行截断、整行居中对齐 -->
-    <div class="flex flex-1 flex-col" min-w="0" justify="center" gap="1">
+         self-stretch 撑满行高 + justify-center 居中文字栈：列矮于行（无副标题行行高
+         由 42px 井决定）时内容垂直居中——列不拉伸则 justify-center 永不生效，无副标题
+         行的标题钉在井行顶部（靠上错位的根因）；多行标题列即行高，stretch 空转、
+         图标随根顶对齐保持顶部。
+         title slot 优先于 title prop（截断语义）：slot 内容自管换行/截断，prop 单行截断 -->
+    <div class="flex flex-1 flex-col self-stretch" min-w="0" justify="center" gap="1">
       <div text="sm" font="medium" :class="[titleClass, { truncate: !hasSlot('title') }]">
         <slot name="title">{{ title }}</slot>
       </div>

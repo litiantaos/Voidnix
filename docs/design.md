@@ -89,7 +89,7 @@
 - 原子组件 `@/components/ui/`；BaseButton default = `ui-ctrl` + `soft-chip`（danger 与 default 同面），其余 variant 走 `.ui-btn-*` 面类（见分层）
 - `ui-field`：大输入；`BaseInput panel`：soft-surface 白边（非 field）
 - 图标井 `fill-mist`；仪表盘卡 `soft-card`（`fill-ctrl` 仅作 kbd / 预览 / 计数等实底底材）
-- `BaseListItem` 行：两行标题间距 `gap-1`（4px）；图标井经 `list-icon-well` 令牌定为 42×42（行高基准：单行标题与两行栈均以此定高、图标列跨行一致，尺寸独立于文字尺度，勿由文字栈反推）；行尾默认按内容收放并靠右对齐，可编辑字段（archive 归档名称输入框）由消费方自定固定宽度（480）；标题走 prop 时单行截断并整行居中，走 slot 时根改顶对齐、包装层不截断（换行/截断由内容自管，见 `BaseListItem` 模板注释），副标题槽为 flex 行契约（分段值/行内操作在此排布）
+- `BaseListItem` 行：两行标题间距 `gap-1`（4px）；图标井经 `list-icon-well` 令牌定为 42×42（行高基准：单行标题与两行栈均以此定高、图标列跨行一致，尺寸独立于文字尺度，勿由文字栈反推）；行尾默认按内容收放并靠右对齐，可编辑字段（archive 归档名称输入框）由消费方自定固定宽度（480）；根恒顶对齐（多行行图标与首行文字平齐），文字栈垂直居中由标题列 `self-stretch` + `justify-center` 单一承担（列矮于行时撑满居中、列即行高时空转——列不拉伸则居中永不生效，无副标题行标题靠上的根因）；标题走 prop 时单行截断，走 slot 时包装层不截断（换行/截断由内容自管，见 `BaseListItem` 模板注释），副标题槽为 flex 行契约（分段值/行内操作在此排布）
 - 搜索栏拆层 `search-bar` / `search-bar-surface` / `search-bar-content`
 - 动作面板：`dropdown-panel` + `fixed bottom-3 right-3`（toast 已迁原生 NSPanel 浮窗，不再走 web 层——详见 AGENTS.md「toast 提示」节）
 - `ActionMenuHint`：快捷键键帽，渲染于 BaseList 选中滑层（`.selection-hint`）内随焦点行平滑移动——运动由滑层 transform 承载，切换项零显隐（absolute、`right` 12px、flex 垂直居中，canvas 实底 + divider 细边，底部透明模糊遮罩 backdrop blur + mask 渐变、上下撑满行高、`pointer-events: none`）；显隐只表达「焦点行有无动作」的数据语义（actionHint 谓词），翻转时淡入淡出（无位移无缩放），opacity 落在 scrim/key 子元素自身（祖先 opacity 隔断 backdrop 采样致遮罩突现），退场完成后容器延迟交还 visibility，稳态未显示时整树跳过绘制；经 BaseList `actionHint` prop 供给（boolean / item 谓词），未传零渲染

@@ -20,11 +20,26 @@ describe('BaseListItem 动态 slot 翻转', () => {
     wrapper.unmount()
   })
 
-  it('标题 prop 路径：整行居中对齐，标题包装层截断', () => {
+  it('标题 prop 路径：包装层截断，垂直居中由标题列 self-stretch 承担', () => {
     const wrapper = mount(BaseListItem, { props: { title: '归档名称' } })
-    expect(wrapper.element.className).toContain('items-center')
+    expect(wrapper.element.className).toContain('items-start')
     const content = wrapper.element.children[0] as HTMLElement
+    expect(content.className).toContain('self-stretch')
     expect(content.children[0].className).toContain('truncate')
+    wrapper.unmount()
+  })
+
+  it('无副标题的标题行：标题列 self-stretch 撑满行高，单行标题在图标井行内垂直居中', () => {
+    // 回归：列不拉伸时 justify-center 无从生效，无副标题行（行高由 42px 井决定）的
+    // 标题钉在行顶部（视觉靠上）。修复 = 列 self-stretch + justify-center 居中文字栈
+    const wrapper = mount(BaseListItem, {
+      props: { icon: 'i-ri-folder-line' },
+      slots: { title: () => h('span', { class: 'tt' }, '单行标题') },
+    })
+    expect(wrapper.element.className).toContain('items-start')
+    const column = wrapper.element.children[1] as HTMLElement
+    expect(column.className).toContain('self-stretch')
+    expect(column.querySelector('.tt')).toBeTruthy()
     wrapper.unmount()
   })
 
@@ -58,6 +73,7 @@ describe('BaseListItem 动态 slot 翻转', () => {
     })
     expect(wrapper.element.className).toContain('items-start')
     const [content, trailing] = Array.from(wrapper.element.children) as HTMLElement[]
+    expect(content.className).toContain('self-stretch')
     expect(content.children[0].className).not.toContain('truncate')
     expect(trailing.className).toContain('self-center')
     wrapper.unmount()
