@@ -14,7 +14,7 @@
 
 - `--cool` / `--cool-deep`：冷相填充与 chip 描边
 - `--shadow-ink`：elevation 中性墨
-- `--ease-out` / `--ease-in` / `--ease-inout`（内容平移类，如列表视口跟随滚动） / `--ease-spring` · `--duration-fastest`（100，退场/微交互）/ `--duration-fast`（150）/ `--duration-normal`（200）/ `--duration-slow`（300，进度型）/ `--selection-follow-lag`（60，BaseList 视口跟随的滑块滞后起步，CSS/JS 同源）
+- `--ease-out` / `--ease-in` / `--ease-inout`（内容平移类，如列表视口跟随滚动） / `--ease-spring` · `--duration-fastest`（100，退场/微交互）/ `--duration-fast`（150）/ `--duration-normal`（200）/ `--duration-slow`（300，进度型）
 - `--space`（12 = 全局 p-3）· `--space-soft`（6px 10px，step/notice）
 
 ## 分层

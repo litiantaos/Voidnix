@@ -182,6 +182,9 @@ const listBodyRef = ref<HTMLElement | null>(null)
 const indicatorRef = ref<HTMLElement | null>(null)
 const hintLayerRef = ref<HTMLElement | null>(null)
 let bodyObserver: ResizeObserver | null = null
+let indicatorY = 0
+let indicatorH = 0
+let indicatorVisible = false
 
 /// 徽标显隐（actionHint 谓词按焦点行求值）：运动已由滑层承载（随色块平滑移动），
 /// 显隐只表达「焦点行有无 Cmd+Enter 动作」的数据语义；未传 actionHint 时徽标层零渲染
@@ -191,36 +194,16 @@ const focusHasHint = computed(() => {
   return typeof props.actionHint === 'function' ? props.actionHint(item) : true
 })
 
-/// 滑层落位（色块 + 徽标两层同参数）。animated=false 瞬时（挂载 / items 替换 /
-/// 尺寸变化——不从过期位置滑来）；true 走 CSS transform/height 过渡（高度与位移同
-/// 曲线渐变，滑层脱流无 reflow 传播），follow=true 时滚动先行、滑层以同曲线
-/// （--duration-normal + --ease-inout）滞后跟随（滞后量 --selection-follow-lag，
-/// theme.css 单一定义）——位移与高度进度恒 ≤ 滚动揭示量，构造上不会滑入未揭示的裁剪区
-function placeIndicator(animated: boolean, follow = false) {
-  const layers = [indicatorRef.value, hintLayerRef.value].filter((l): l is HTMLElement => l != null)
-  const el = itemRefs.value[localIndex.value]
-  for (const layer of layers) layer.classList.toggle('follow', follow)
-  if (!el) {
-    for (const layer of layers) {
-      layer.style.display = 'none'
-      layer.style.transition = ''
-    }
-    return
-  }
-  const height = `${el.offsetHeight}px`
-  const transform = `translateY(${el.offsetTop}px)`
-  if (!animated) {
-    for (const layer of layers) {
-      layer.style.transition = 'none'
-      layer.style.display = ''
-      layer.style.height = height
-      layer.style.transform = transform
-    }
-    // 强制同步 layout 锁定两层落位帧后恢复过渡，后续移动从新位置起滑
-    for (const layer of layers) void layer.offsetHeight
-    for (const layer of layers) layer.style.transition = ''
-    return
-  }
+function indicatorLayers(): HTMLElement[] {
+  return [indicatorRef.value, hintLayerRef.value].filter((l): l is HTMLElement => l != null)
+}
+
+function applyIndicatorGeometry(layers: HTMLElement[], y: number, h: number) {
+  indicatorY = y
+  indicatorH = h
+  indicatorVisible = true
+  const height = `${h}px`
+  const transform = `translateY(${y}px)`
   for (const layer of layers) {
     layer.style.display = ''
     layer.style.height = height
@@ -228,17 +211,49 @@ function placeIndicator(animated: boolean, follow = false) {
   }
 }
 
+/// 滑层落位（色块 + 徽标两层同参数）。animated=false 瞬时（挂载 / items 替换 /
+/// 尺寸变化——不从过期位置滑来）；true 走 CSS transform/height 过渡（高度与位移同
+/// 曲线渐变，滑层脱流无 reflow 传播）。触发视口滚动时改由 animateScroll 同 rAF
+/// 同步驱动，避免 CSS 与 JS 双轨异步或滞后割裂
+function placeIndicator(animated: boolean) {
+  const layers = indicatorLayers()
+  const el = itemRefs.value[localIndex.value]
+  if (!el) {
+    indicatorVisible = false
+    for (const layer of layers) {
+      layer.style.display = 'none'
+      layer.style.transition = ''
+    }
+    return
+  }
+  if (!animated) {
+    for (const layer of layers) layer.style.transition = 'none'
+    applyIndicatorGeometry(layers, el.offsetTop, el.offsetHeight)
+    // 强制同步 layout 锁定两层落位帧后恢复过渡，后续移动从新位置起滑
+    for (const layer of layers) void layer.offsetHeight
+    for (const layer of layers) layer.style.transition = ''
+    return
+  }
+  applyIndicatorGeometry(layers, el.offsetTop, el.offsetHeight)
+}
+
 onMounted(() => {
   placeIndicator(false)
   // 行高随内容 / 容器宽度变化（副标题出现、换行）重落位；happy-dom 无 RO 跳过
   if (typeof ResizeObserver !== 'undefined' && listBodyRef.value) {
-    bodyObserver = new ResizeObserver(() => placeIndicator(false))
+    bodyObserver = new ResizeObserver(() => {
+      scrollAnim?.()
+      placeIndicator(false)
+    })
     bodyObserver.observe(listBodyRef.value)
   }
 })
 
 // KeepAlive 重挂 DOM 后按当前几何重落位（停用期间后台刷新可能改写列表布局）
-onActivated(() => placeIndicator(false))
+onActivated(() => {
+  scrollAnim?.()
+  placeIndicator(false)
+})
 
 onBeforeUnmount(() => {
   bodyObserver?.disconnect()
@@ -474,8 +489,8 @@ function cubicBezier(x1: number, y1: number, x2: number, y2: number): (x: number
 
 const EASE_INOUT = cubicBezier(0.45, 0, 0.2, 1)
 
-/// 读 :root 自定义属性（时长/缓动单一真相在 theme.css token，与 .selection-indicator.follow
-/// 同源；测试环境未加载 theme.css 时得空串，经解析回退同值常量）
+/// 读 :root 自定义属性（时长/缓动单一真相在 theme.css token；测试环境未加载
+/// theme.css 时得空串，经解析回退同值常量）
 function rootToken(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name)
 }
@@ -486,8 +501,7 @@ function parseDuration(value: string, fallback: number): number {
   return m ? parseFloat(m[1]!) * (m[2] === 's' ? 1000 : 1) : fallback
 }
 
-/// 滚动动画参数（时长/缓动）：滑块跟随曲线与滚动曲线恒一致，进度约束（滑块 ≤ 滚动）
-/// 不因 token 调参失配
+/// 滚动动画参数（时长/缓动）：由 theme.css --duration-normal 与 --ease-inout 驱动
 function scrollMotion(): { duration: number; ease: (x: number) => number } {
   const bm = /cubic-bezier\(([^)]+)\)/.exec(rootToken('--ease-inout'))
   const params = bm?.[1]?.split(',').map(Number)
@@ -501,41 +515,149 @@ function scrollMotion(): { duration: number; ease: (x: number) => number } {
 /// 在飞滚动动画取消句柄（单列表单容器，实例级即可）
 let scrollAnim: (() => void) | null = null
 
+interface ScrollFollow {
+  step: (k: number) => void
+  finish: (snapToTarget: boolean) => void
+  onInterrupt: () => void
+}
+
+/// 边界滚动期间的滑层同步句柄：真实浏览器中临时切 position: fixed 锚定视口坐标，
+/// 彻底脱离 WKWebView 异步滚动合成层（AsyncOverflowScrolling），消除 scrollTop 与
+/// transform 跨层 1 帧相位差；无布局环境（happy-dom）回退为同 rAF 坐标同步
+function beginIndicatorFollow(
+  targetEl: HTMLElement,
+  targetY: number,
+  targetH: number,
+  delta: number,
+): ScrollFollow | null {
+  if (!indicatorVisible) return null
+  const layers = indicatorLayers()
+  if (layers.length === 0) return null
+  const startY = indicatorY
+  const startH = indicatorH
+  const listbox = listBodyRef.value?.parentElement ?? null
+  const startRect = layers[0]!.getBoundingClientRect()
+  const pinFixed = startRect.width > 0 && startRect.height > 0
+  const endTop = pinFixed ? targetEl.getBoundingClientRect().top - delta : 0
+  const needsFixedMove =
+    pinFixed && (Math.abs(endTop - startRect.top) > 0.5 || Math.abs(targetH - startH) > 0.5)
+
+  if (pinFixed) {
+    if (listbox) listbox.style.contain = 'style'
+    for (const layer of layers) {
+      layer.style.transition = 'none'
+      layer.style.position = 'fixed'
+      layer.style.top = `${startRect.top}px`
+      layer.style.left = `${startRect.left}px`
+      layer.style.width = `${startRect.width}px`
+      layer.style.right = 'auto'
+      layer.style.height = `${startH}px`
+      layer.style.transform = 'translateY(0px)'
+    }
+  } else {
+    for (const layer of layers) layer.style.transition = 'none'
+  }
+
+  let lastK = 0
+  return {
+    step(k: number) {
+      lastK = k
+      if (pinFixed) {
+        if (!needsFixedMove) return
+        const dy = (endTop - startRect.top) * k
+        const h = startH + (targetH - startH) * k
+        for (const layer of layers) {
+          layer.style.transform = `translateY(${dy}px)`
+          layer.style.height = `${h}px`
+        }
+      } else {
+        applyIndicatorGeometry(
+          layers,
+          startY + (targetY - startY) * k,
+          startH + (targetH - startH) * k,
+        )
+      }
+    },
+    finish(snapToTarget: boolean) {
+      if (pinFixed) {
+        if (listbox) listbox.style.contain = ''
+        for (const layer of layers) {
+          layer.style.position = ''
+          layer.style.top = ''
+          layer.style.left = ''
+          layer.style.width = ''
+          layer.style.right = ''
+        }
+        const k = snapToTarget ? 1 : lastK
+        applyIndicatorGeometry(
+          layers,
+          startY + (targetY - startY) * k,
+          startH + (targetH - startH) * k,
+        )
+        for (const layer of layers) void layer.offsetHeight
+      }
+      for (const layer of layers) layer.style.transition = ''
+    },
+    onInterrupt() {
+      placeIndicator(true)
+    },
+  }
+}
+
 /// 容器滚动到 target：animated 时按滚动曲线（--duration-normal + --ease-inout，软起步）
-/// rAF 逐帧推进。每帧回读 scrollTop，非本动画写入（用户滚轮/拖拽/滚动锚定）即中断让权
-function animateScroll(container: HTMLElement, target: number, animated: boolean) {
+/// rAF 逐帧推进；传入 createFollow 时按实际生效的 scrollTop 进度同步驱动滑层。每帧回读
+/// scrollTop，非本动画写入（用户滚轮/拖拽/滚动锚定）即中断让权
+function animateScroll(
+  container: HTMLElement,
+  target: number,
+  animated: boolean,
+  createFollow?: (delta: number) => ScrollFollow | null,
+) {
   scrollAnim?.()
+  // clamp 到真实可滚动范围：避免最后一项因 bottomInset 大于底部留白导致 target 超出
+  // maxScrollTop，造成滚动提前撞底、与滑块速度失配（测试环境无布局时 maxScroll=0 跳过）
+  const maxScroll = container.scrollHeight - container.clientHeight
+  if (maxScroll > 0) target = Math.min(Math.max(0, target), maxScroll)
   const start = container.scrollTop
   const delta = target - start
   if (!animated || Math.abs(delta) < 1) {
     container.scrollTop = target
+    if (createFollow) placeIndicator(animated)
     return
   }
   const { duration, ease } = scrollMotion()
   if (duration <= 0) {
     container.scrollTop = target
+    if (createFollow) placeIndicator(false)
     return
   }
+  const follow = createFollow?.(delta) ?? null
   let raf = 0
   let last = start
   let t0 = -1
-  const cancel = () => {
+  const cancel = (finished = false) => {
     if (raf) cancelAnimationFrame(raf)
     raf = 0
     scrollAnim = null
+    follow?.finish(finished)
   }
-  scrollAnim = cancel
+  scrollAnim = () => cancel(false)
   const step = (now: number) => {
     if (container.scrollTop !== last) {
-      cancel()
+      cancel(false)
+      follow?.onInterrupt()
       return
     }
     if (t0 < 0) t0 = now
     const p = Math.min((now - t0) / duration, 1)
     container.scrollTop = start + delta * ease(p)
     last = container.scrollTop
+    if (follow) {
+      const scrollK = p >= 1 ? 1 : Math.min(Math.max((last - start) / delta, 0), 1)
+      follow.step(scrollK)
+    }
     if (p < 1) raf = requestAnimationFrame(step)
-    else cancel()
+    else cancel(true)
   }
   raf = requestAnimationFrame(step)
 }
@@ -579,13 +701,12 @@ function prefersReducedMotion(): boolean {
 }
 
 /// 连击步进窗口 = 本步动画包络 × 0.8（同源读 token 推导，调参随动）：视口内滑动 =
-/// --duration-fast；跨界跟随 = --selection-follow-lag + --duration-normal。重定目标
-/// 发生在动画完成 80% 之后时，滑块残余滞后不超过一步的 20%（读感为连续滑行而非
-/// 追帧漂浮），保留动画；快于此的输入（按住 repeat / 极速连点）瞬时步进
-function rapidSnapWindow(follow: boolean): number {
-  const envelope = follow
-    ? parseDuration(rootToken('--selection-follow-lag'), 60) +
-      parseDuration(rootToken('--duration-normal'), 200)
+/// --duration-fast；跨界滚动 = --duration-normal。重定目标发生在动画完成 80% 之后时，
+/// 滑块残余滞后不超过一步的 20%（读感为连续滑行而非追帧漂浮），保留动画；快于此的
+/// 输入（按住 repeat / 极速连点）瞬时步进
+function rapidSnapWindow(scrolling: boolean): number {
+  const envelope = scrolling
+    ? parseDuration(rootToken('--duration-normal'), 200)
     : parseDuration(rootToken('--duration-fast'), 150)
   return envelope * 0.8
 }
@@ -594,11 +715,11 @@ let lastNavAt = -Infinity
 /// 路径，与 reset 的瞬时语义冲突），归位由 reset 续段显式执行
 let resetting = false
 
-// 选中移动主编排（滑块 + 视口跟随，双源单 watcher）：滚动先行、滑块滞后同曲线跟随
-// （follow 模式）；行在视野内时滑块直接常规滑动（--duration-fast ease-out）。items
-// 引用替换（含同 flush「替换 + 归零」）与 wrap 首↔末项两者一致瞬时跳变；仅 items
-// 变化只重落滑块不滚动。滚动将启动是 follow 的唯一判定，保证滑块进度恒 ≤ 滚动
-// 揭示量（不入裁剪区）。prefers-reduced-motion 下退化为瞬时（滑块直落位、直写 scrollTop）
+// 选中移动主编排（滑块 + 视口跟随，双源单 watcher）：跨界滚动时滑块与滚动在同一
+// rAF 内按同曲线（--duration-normal + --ease-inout）同步推进，消除相位差与滞后感；
+// 行在视野内时滑块直接走 CSS 过渡（--duration-fast ease-out）。items 引用替换
+// （含同 flush「替换 + 归零」）与 wrap 首↔末项两者一致瞬时跳变；仅 items 变化只
+// 重落滑块不滚动。prefers-reduced-motion 下退化为瞬时（滑块直落位、直写 scrollTop）
 watch([() => props.items, localIndex], async ([items, index], [prevItems, prevIndex]) => {
   const now = performance.now()
   const moved = index !== prevIndex
@@ -631,7 +752,18 @@ watch([() => props.items, localIndex], async ([items, index], [prevItems, prevIn
     const el = itemRefs.value[index]
     plan = el != null && !suppressScroll ? viewportFollowTarget(el) : null
   }
-  placeIndicator(animated, animated && plan != null)
+  if (animated && plan) {
+    const el = itemRefs.value[index]
+    if (el && indicatorVisible) {
+      animateScroll(plan.container, plan.target, true, (delta) =>
+        beginIndicatorFollow(el, el.offsetTop, el.offsetHeight, delta),
+      )
+      return
+    }
+  }
+  // 非同步滚动路径先停掉在飞滚动动画并恢复滑层 CSS 过渡
+  scrollAnim?.()
+  placeIndicator(animated)
   if (plan) animateScroll(plan.container, plan.target, animated)
 })
 
@@ -641,6 +773,7 @@ watch([() => props.items, localIndex], async ([items, index], [prevItems, prevIn
 /// 移向 0 落入动画路径），同步归零 + 下一帧瞬时落位滚顶；与 items 是否替换无关
 /// （fetch 缓存命中引用不变仍瞬时）。滚动方向恒为滚顶（列表头部 = 最新记录起点）
 async function reset() {
+  scrollAnim?.()
   resetting = true
   suppressScroll = true
   setSelectedIndex(0)
@@ -719,17 +852,6 @@ function getGroupValue(item: T): string {
 .selection-indicator {
   border-radius: var(--radius-panel);
   background: var(--ui-active-fill);
-}
-
-/* 视口跟随时滑层滞后起步：滚动先行（JS 侧同曲线 --duration-normal + --ease-inout），
- * 同曲线 + 延迟保证滑层进度（位移与高度）恒 ≤ 滚动揭示量，不滑入未揭示的裁剪区。
- * 滞后量 --selection-follow-lag（theme.css）：CSS 过渡延迟与 JS 连击窗口同源消费，
- * 单一定义 */
-.selection-indicator.follow,
-.selection-hint.follow {
-  transition:
-    transform var(--duration-normal) var(--ease-inout) var(--selection-follow-lag),
-    height var(--duration-normal) var(--ease-inout) var(--selection-follow-lag);
 }
 
 /* 聚焦行背景交由滑块承载：特异性（0,4,0）压过 theme .ui-active 色块的 !important；

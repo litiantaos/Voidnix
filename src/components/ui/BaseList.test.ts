@@ -354,7 +354,6 @@ describe('BaseList', () => {
     // wrap 首↔末一律瞬时跳变（锚点回归仍以「滚动确实发生」体现：直写 scrollTop = 0）
     expect(frames.length).toBe(0)
     expect(scroller.scrollTop).toBe(0)
-    expect(wrapper.get('.selection-indicator').classes()).not.toContain('follow')
 
     // 反向 wrap（0 → 末项）：同样瞬时跳变
     frames.length = 0
@@ -364,7 +363,6 @@ describe('BaseList', () => {
     )
     await flushPromises()
     expect(frames.length).toBe(0)
-    expect(wrapper.get('.selection-indicator').classes()).not.toContain('follow')
 
     wrapper.unmount()
   })
@@ -395,9 +393,11 @@ describe('BaseList', () => {
       })
     }
     rect(scroller, 0, 200)
-    wrapper
-      .findAll('[role="option"]')
-      .forEach((row, i) => rect(row.element, 220 + i * 40, 252 + i * 40))
+    wrapper.findAll('[role="option"]').forEach((row, i) => {
+      rect(row.element, 220 + i * 40, 252 + i * 40)
+      Object.defineProperty(row.element, 'offsetTop', { value: i * 40, configurable: true })
+      Object.defineProperty(row.element, 'offsetHeight', { value: 32, configurable: true })
+    })
     const indicator = wrapper.get('.selection-indicator')
 
     const arrowDown = () =>
@@ -409,23 +409,31 @@ describe('BaseList', () => {
     let simNow = 0
     vi.spyOn(performance, 'now').mockImplementation(() => simNow)
 
-    // 导航至行 1（bottom 292 > 可视底 188）：目标 scrollTop = 104；滚动先行，滑块转
-    // follow 模式（滞后同曲线跟随），滚动 rAF 逐帧推进（--duration-normal + ease-inout）
+    // 导航至行 1（bottom 292 > 可视底 188）：目标 scrollTop = 104；滚动与滑块在同 rAF
+    // 按同曲线（--duration-normal + ease-inout）同步推进，动画期关闭 CSS 过渡
     arrowDown()
     await flushPromises()
     expect(frames.length).toBe(1)
-    expect(indicator.classes()).toContain('follow')
+    expect((indicator.element as HTMLElement).style.transition).toBe('none')
     frames.shift()!(0) // t0=0、p=0 → 仍在起点
     expect(scroller.scrollTop).toBe(0)
+    expect(indicator.attributes('style')).toContain('translateY(0px)')
     frames.shift()!(100) // p=0.5，ease-inout 中程 =0.5
     expect(scroller.scrollTop).toBeGreaterThan(30)
     expect(scroller.scrollTop).toBeLessThan(80)
-    frames.shift()!(200) // p=1 → 到达目标，动画结束
+    const midY = parseFloat(
+      /translateY\(([\d.]+)px\)/.exec(indicator.attributes('style') ?? '')?.[1] ?? '0',
+    )
+    expect(midY).toBeGreaterThan(10)
+    expect(midY).toBeLessThan(35)
+    frames.shift()!(200) // p=1 → 到达目标，动画结束并恢复 CSS 过渡
     expect(scroller.scrollTop).toBe(104)
+    expect(indicator.attributes('style')).toContain('translateY(40px)')
+    expect((indicator.element as HTMLElement).style.transition).toBe('')
     expect(frames.length).toBe(0)
 
-    // 用户手动滚动（滚轮/拖拽）：下一帧检测到外源写入即中断让权
-    simNow = 400 // 距上次导航 > follow 档 208ms（(60+200)×0.8），保持动画路径
+    // 用户手动滚动（滚轮/拖拽）：下一帧检测到外源写入即中断让权，滑层恢复过渡落位目标行
+    simNow = 400 // 距上次导航 > 跨界窗口 160ms（200×0.8），保持动画路径
     arrowDown()
     await flushPromises()
     expect(frames.length).toBe(1)
@@ -433,10 +441,12 @@ describe('BaseList', () => {
     scroller.scrollTop = 37
     frames.shift()!(460)
     expect(scroller.scrollTop).toBe(37)
+    expect((indicator.element as HTMLElement).style.transition).toBe('')
+    expect(indicator.attributes('style')).toContain('translateY(80px)')
     expect(frames.length).toBe(0)
 
     // items 替换 + 归零（同 flush，模拟「结果替换 + 重置选中」）：与滑块一致瞬时跳变
-    // （follow 摘除、直写 scrollTop），不排 rAF 帧
+    // （直写 scrollTop 与滑块），不排 rAF 帧
     simNow = 700
     const applied = wrapper.setProps({ items: items(3) })
     ;(
@@ -447,12 +457,11 @@ describe('BaseList', () => {
     // 行 0（bottom 252 > 188）目标 = 37 + 64 = 101
     expect(scroller.scrollTop).toBe(101)
     expect(frames.length).toBe(0)
-    expect(indicator.classes()).not.toContain('follow')
 
     wrapper.unmount()
   })
 
-  it('连击瞬时步进（快于动画包络 80%）：不排 rAF 帧、不挂 follow', async () => {
+  it('连击瞬时步进（快于动画包络 80%）：不排 rAF 帧、直写 scrollTop', async () => {
     const frames: FrameRequestCallback[] = []
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
       frames.push(cb)
@@ -478,7 +487,6 @@ describe('BaseList', () => {
     wrapper
       .findAll('[role="option"]')
       .forEach((row, i) => rect(row.element, 220 + i * 40, 252 + i * 40))
-    const indicator = wrapper.get('.selection-indicator')
     const arrowDown = () =>
       document.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
@@ -496,21 +504,19 @@ describe('BaseList', () => {
     frames.shift()!(200)
     expect(scroller.scrollTop).toBe(104)
 
-    // 100ms 后连击（跨界 < follow 档 208ms）：瞬时步进，零帧零 follow，scrollTop 直写
+    // 100ms 后连击（跨界 < 160ms）：瞬时步进，零帧，scrollTop 直写
     // 目标（行 2 底边 332 − 可视底 188 = 144 → 104 + 144 = 248）
     simNow = 100
     arrowDown()
     await flushPromises()
     expect(frames.length).toBe(0)
     expect(scroller.scrollTop).toBe(248)
-    expect(indicator.classes()).not.toContain('follow')
 
     // 停顿超过窗口后恢复动画
     simNow = 500
     arrowDown()
     await flushPromises()
     expect(frames.length).toBe(1)
-    expect(indicator.classes()).toContain('follow')
     frames.length = 0
 
     wrapper.unmount()
@@ -554,11 +560,10 @@ describe('BaseList', () => {
       new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
     )
     await flushPromises()
-    // 跨界导航同连击 snap：不排帧、不挂 follow，scrollTop 直写目标（行 1 底边
+    // 跨界导航同连击 snap：不排帧，scrollTop 直写目标（行 1 底边
     // 292 − 可视底 188 = 104）；滑块直落位行 1
     expect(frames.length).toBe(0)
     expect(scroller.scrollTop).toBe(104)
-    expect(indicator.classes()).not.toContain('follow')
     expect(indicator.attributes('style')).toContain('translateY(40px)')
 
     wrapper.unmount()

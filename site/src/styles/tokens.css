@@ -22,7 +22,6 @@
   --duration-fast: 150ms;
   --duration-normal: 200ms;
   --duration-slow: 300ms; /* 数据条填充等慢一拍的进度型过渡 */
-  --selection-follow-lag: 60ms; /* BaseList 视口跟随：滚动先行的滑块滞后起步量（CSS 过渡延迟与 JS 连击窗口同源） */
   --space: 12px; /* 全局 p-3 */
   --space-soft: 6px 10px; /* step / notice 内垫 */
   /* ── 色 ── */
