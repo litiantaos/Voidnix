@@ -23,6 +23,10 @@ interface UseActionPanelOptions {
   canOpen: () => boolean
   /** 打开前异步预处理（如拉元数据、设置目标项）；菜单项在此后求值 */
   beforeOpen?: () => Promise<void> | void
+  /** 关闭后回焦目标（默认主搜索框）。自带输入控件的扩展视图（如翻译的 textarea）传
+   *  自己的控件——disableSearchInput 扩展的主搜索框 readonly 仍可聚焦，默认回焦会
+   *  从扩展控件抢焦、打字落空。缺省或返回 undefined 走默认 */
+  refocus?: () => { focus(): void } | undefined
 }
 
 /**
@@ -83,10 +87,10 @@ export function useActionPanel(opts: UseActionPanelOptions) {
 
   function close() {
     open.value = false
-    // 模态弹窗打开期间不回焦搜索框：外点关闭落在弹窗上（或面板动作自身弹确认框）时
+    // 模态弹窗打开期间不回焦：外点关闭落在弹窗上（或面板动作自身弹确认框）时
     // 抢焦会使弹窗键盘失效——BaseDialog 的 @keydown 绑在弹窗根元素，焦点出走即收不到
     if (isModalDialogOpen()) return
-    nextTick(() => document.getElementById('main-search-input')?.focus())
+    nextTick(() => (opts.refocus?.() ?? document.getElementById('main-search-input'))?.focus())
   }
 
   function moveMenu(dir: 1 | -1) {

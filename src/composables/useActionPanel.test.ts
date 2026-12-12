@@ -249,4 +249,48 @@ describe('useActionPanel', () => {
     searchInput.remove()
     wrapper.unmount()
   })
+
+  it('refocus 指定回焦目标：关闭面板聚焦扩展自有控件而非主搜索框', async () => {
+    // disableSearchInput 扩展（翻译等）主搜索框 readonly 仍可聚焦，默认回焦会
+    // 从扩展自带 textarea 抢焦、打字落空
+    const searchInput = document.createElement('input')
+    searchInput.id = 'main-search-input'
+    document.body.appendChild(searchInput)
+    const customInput = document.createElement('input')
+    document.body.appendChild(customInput)
+
+    const panelEl = document.createElement('div')
+    const openMirror = ref(false)
+    const PanelHost = defineComponent({
+      name: 'PanelHost',
+      setup() {
+        const panel = useActionPanel({
+          panelRef: ref<HTMLElement | undefined>(panelEl),
+          getItems: () => [{ type: 'item' as const, key: 'act', label: 'action' }],
+          onSelect: () => {},
+          canOpen: () => true,
+          refocus: () => customInput,
+        })
+        watch(panel.open, (v) => (openMirror.value = v), { immediate: true })
+        return () => h('div')
+      },
+    })
+    const wrapper = mount(PanelHost)
+
+    pressCmdEnter()
+    await nextTick()
+    expect(openMirror.value).toBe(true)
+
+    // Esc 关闭：回焦 refocus 目标，不落主搜索框
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await nextTick()
+    await flushPromises()
+    await nextTick()
+    expect(openMirror.value).toBe(false)
+    expect(document.activeElement).toBe(customInput)
+
+    searchInput.remove()
+    customInput.remove()
+    wrapper.unmount()
+  })
 })

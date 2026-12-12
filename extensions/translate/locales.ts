@@ -9,6 +9,10 @@ registerMessages({
   'translate.inputPlaceholder': { 'zh-CN': '输入文本', en: 'Enter text' },
   'translate.speak': { 'zh-CN': '朗读', en: 'Speak' },
   'translate.speakFailed': { 'zh-CN': '朗读失败', en: 'Speech failed' },
+  'translate.speakTranslation': { 'zh-CN': '朗读译文', en: 'Speak Translation' },
+  'translate.stopSpeak': { 'zh-CN': '停止朗读', en: 'Stop Speaking' },
+  'translate.copyTranslation': { 'zh-CN': '复制译文', en: 'Copy Translation' },
+  'translate.copyFailed': { 'zh-CN': '复制失败', en: 'Copy failed' },
 
   // ─── Settings ──────────────────────────────
   'translate.youdao': { 'zh-CN': '有道翻译', en: 'Youdao Translate' },

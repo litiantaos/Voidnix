@@ -53,7 +53,8 @@ View 空态（有道与 AI 均无可用凭证时）用统一 `BaseSetupState`（
 ## 结果交互
 
 - **回车 / 双击**：复制译文并隐藏窗口（`copyAndHide`）
-- **朗读按钮**：每条译文右侧喇叭图标，点击用系统 TTS 朗读（框架 `speak_text` / `stop_speech` 命令，底层 `runtime/speech.rs` 的 say CLI 封装），再次点击停止。朗读中图标转 fill + 主色高亮，读完或切换结果自动复位；切走扩展 / 新一轮翻译自动停止。语种按译文字符脚本推断（`detectSpeechLang`：假名→ja、谚文→ko、汉字→zh、西里尔→ru、阿拉伯→ar、泰文→th、天城文→hi、越南文拉丁扩展→vi、其余→en），映射 `say -v` 系统预装语音
+- **动作菜单（右键 / Cmd+Enter）**：译文行右键或 Cmd+Enter 弹右下角动作面板（`useActionPanel` 通用机制，clipboard 同款；BaseList `action-hint` 行内 ⌘⏎ 徽标提示），键盘 ↑↓ 导航 / Enter 执行 / Esc 关闭。动作：**朗读译文**（目标行朗读中则显示「停止朗读」，与喇叭按钮同一 `toggleSpeak` 通道）、**复制译文**（toast 确认、不隐藏窗口——与回车的复制并隐藏互补）。加载中 / 无译文的行不可开。关闭回焦翻译输入框：`useActionPanel` 的 `refocus` 选项注入 textarea——disableSearchInput 扩展的主搜索框 readonly 仍可聚焦，默认回焦会从扩展控件抢焦、打字落空
+- **朗读按钮**：副标题行 BaseMeta 末段值——引擎标签「 · 」分隔后纯 `<i>` 喇叭图标（与 AI 引擎标签 `joinMeta`「提供商 · 模型」同一分隔语言；图标包值元素承载分隔点，BaseMeta 契约），继承行内 xs/muted 文色、与文本表现一致（不走 BaseButton：ui-ctrl 壳的 28px 方框与 ui-active 底框在文字行里错位）。**包装层必须是 flex 容器**（`flex items-center`，剪贴板收藏星同范式）：UnoCSS 图标规则不声明 display，裸 `<i>` 在块流父级里计算为 inline、零尺寸不可见。点击启停，悬停变 primary 色（无手型指针，全库箭头语义）、朗读中 fill + 主色，读完或切换结果自动复位；切走扩展 / 新一轮翻译自动停止。点击用系统 TTS 朗读（框架 `speak_text` / `stop_speech` 命令，底层 `runtime/speech.rs` 的 say CLI 封装）。语种按译文字符脚本推断（`detectSpeechLang`：假名→ja、谚文→ko、汉字→zh、西里尔→ru、阿拉伯→ar、泰文→th、天城文→hi、越南文拉丁扩展→vi、其余→en），映射 `say -v` 系统预装语音
 
 ## Rust 端
 
