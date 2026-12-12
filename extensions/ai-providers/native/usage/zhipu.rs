@@ -23,7 +23,6 @@ pub struct ZhipuQuotaSlice {
 #[serde(rename_all = "camelCase")]
 pub struct ZhipuQuotaResult {
     pub level: String,
-    pub expired: bool,
     pub five_hour: Option<ZhipuQuotaSlice>,
     /// 周配额（Coding Plan 周期，UI 标 7d）
     pub weekly: Option<ZhipuQuotaSlice>,
@@ -36,10 +35,9 @@ pub struct ZhipuQuotaResult {
     pub error: Option<String>,
 }
 
-fn empty_quota(level: &str, expired: bool, error: Option<String>) -> ZhipuQuotaResult {
+fn empty_quota(level: &str, error: Option<String>) -> ZhipuQuotaResult {
     ZhipuQuotaResult {
         level: level.into(),
-        expired,
         five_hour: None,
         weekly: None,
         total_calls: 0,
@@ -221,7 +219,9 @@ fn zhipu_level_and_limits(
     if let Some(arr) = body.as_array() {
         return Ok(("unknown".into(), arr.iter().collect()));
     }
-    let data = body.get("data").ok_or_else(|| "无 data".to_string())?;
+    let data = body
+        .get("data")
+        .ok_or_else(|| "解析响应失败: 无 data".to_string())?;
     let level = data
         .get("level")
         .and_then(|l| l.as_str())
@@ -290,7 +290,7 @@ pub async fn ai_providers_zhipu_quota(api_key: String) -> Result<ZhipuQuotaResul
 
     // HTTP 401 与响应 shape 无关，须先于 V3 裸数组分支（数组 body 无信封 code 字段可判）
     if status.as_u16() == 401 {
-        return Ok(empty_quota("unknown", true, Some("API Key 无效".into())));
+        return Ok(empty_quota("unknown", Some("API Key 无效".into())));
     }
 
     // V3 裸数组：无信封字段，直接就是 limits
@@ -299,7 +299,6 @@ pub async fn ai_providers_zhipu_quota(api_key: String) -> Result<ZhipuQuotaResul
         let (five_hour, weekly) = parse_zhipu_limit_entries(&limits);
         return Ok(ZhipuQuotaResult {
             level,
-            expired: false,
             five_hour,
             weekly,
             total_calls,
@@ -321,14 +320,14 @@ pub async fn ai_providers_zhipu_quota(api_key: String) -> Result<ZhipuQuotaResul
         .to_string();
 
     if code == 401 || code == 1001 {
-        return Ok(empty_quota("unknown", true, Some("API Key 无效".into())));
+        return Ok(empty_quota("unknown", Some("API Key 无效".into())));
     }
     if !success {
+        // 空 msg 兜底不能以「请求失败」起头（会被前端归为网络错误）——HTTP 与解析均已成功
         return Ok(empty_quota(
             "unknown",
-            false,
             Some(if msg.is_empty() {
-                "请求失败".into()
+                "服务端错误".into()
             } else {
                 msg
             }),
@@ -340,7 +339,6 @@ pub async fn ai_providers_zhipu_quota(api_key: String) -> Result<ZhipuQuotaResul
 
     Ok(ZhipuQuotaResult {
         level,
-        expired: false,
         five_hour,
         weekly,
         total_calls,

@@ -45,7 +45,6 @@ function quotaPayload() {
   const reset = Date.now() + 2 * 3_600_000
   return {
     level: 'MAX',
-    expired: false,
     fiveHour: { percentage: 61, nextResetTime: reset },
     weekly: { percentage: 24, nextResetTime: reset + 5 * 86_400_000 },
     totalCalls: 10,
@@ -151,6 +150,29 @@ describe('ai-providers View 每次进入拉最新', () => {
     expect(wrapper.text()).toContain('61%')
   })
 
+  it('智谱失败态与 DeepSeek 同款行内：传输类长错误收敛短语 + 原文 tooltip，无卡面板占位', async () => {
+    const raw =
+      '请求失败: error sending request for url (https://open.bigmodel.cn/api/monitor/usage/quota/limit)'
+    quota = () => Promise.reject(raw)
+    const { wrapper } = mountHost()
+    await flushPromises()
+
+    const row = wrapper.find('[role="option"]')
+    // 统一行内形态：无卡、无档位标签，key 段 + danger 错误段同一 BaseMeta 行
+    expect(row.find('.usage-card').exists()).toBe(false)
+    expect(row.find('.plan-tag').exists()).toBe(false)
+    expect(row.find('.usage-error').exists()).toBe(true)
+    expect(row.find('.usage-error').text()).toBe('网络请求失败')
+    expect(row.find('.usage-error').attributes('title')).toBe(raw)
+  })
+
+  it('短错误原文直显（不做前缀收敛）', async () => {
+    quota = () => Promise.resolve({ level: 'unknown', error: 'API Key 无效' })
+    const { wrapper } = mountHost()
+    await flushPromises()
+    expect(wrapper.find('.usage-error').text()).toBe('API Key 无效')
+  })
+
   it('用量卡片：5h/7d 阈值卡 + 30d 计数曲线卡，无动作键帽遮罩', async () => {
     const { wrapper } = mountHost()
     await flushPromises()
@@ -184,7 +206,6 @@ describe('ai-providers View 每次进入拉最新', () => {
     quota = () =>
       Promise.resolve({
         level: 'MAX',
-        expired: false,
         fiveHour: { percentage: 61, nextResetTime: 0 },
         totalTokens: 1_200_000,
         tokensSeries: [1, 2, 3],
@@ -206,7 +227,6 @@ describe('ai-providers View 每次进入拉最新', () => {
     quota = () =>
       Promise.resolve({
         level: 'MAX',
-        expired: false,
         fiveHour: { percentage: 61, nextResetTime: Date.now() + 3_600_000 },
         totalCalls: 10,
         totalTokens: 1_200_000,
@@ -229,7 +249,6 @@ describe('ai-providers View 每次进入拉最新', () => {
     quota = () =>
       Promise.resolve({
         level: 'unknown',
-        expired: false,
         totalCalls: 5,
         totalTokens: 240_000,
         tokensSeries: [1, 2, 3],
@@ -244,13 +263,13 @@ describe('ai-providers View 每次进入拉最新', () => {
     expect(cards[0]!.find('.usage-card-value').text()).toBe('240K tokens')
     expect((row.find('.usage-cards').attributes('style') ?? '').match(/minmax/g)).toHaveLength(1)
 
-    // 空配额响应（无窗口也无用量）：零副标题，仅标题行
-    quota = () => Promise.resolve({ level: 'unknown', expired: false, error: null })
+    // 空配额响应（无窗口也无用量）：行内只剩 key 段（无卡无状态段）
+    quota = () => Promise.resolve({ level: 'unknown', error: null })
     window.dispatchEvent(new Event('window-focused'))
     await flushPromises()
     row = wrapper.find('[role="option"]')
     expect(row.find('.usage-card').exists()).toBe(false)
-    expect(row.find('.usage-placeholder').exists()).toBe(false)
+    expect(row.find('.usage-state').exists()).toBe(false)
   })
 
   it('首次拉取无缓存：加载态 → 数据到达原地替换', async () => {
@@ -315,7 +334,7 @@ describe('ai-providers View 每次进入拉最新', () => {
     const row = wrapper.find('[role="option"]')
     expect(row.find('.usage-key').text()).toBe('sk-zhi…-key')
     expect(row.find('.usage-card').exists()).toBe(false)
-    expect(row.find('.usage-placeholder').exists()).toBe(false)
+    expect(row.find('.usage-state').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('获取中')
     // 无监控端点不派发用量命令
     expect(mocks.invoke).not.toHaveBeenCalled()

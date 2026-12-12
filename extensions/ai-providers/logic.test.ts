@@ -9,6 +9,7 @@ import {
   buildDeepseekUsage,
   normalizeZhipuMonitor,
   normalizeDeepseekBalance,
+  usageErrorKind,
 } from './logic'
 
 describe('helpers', () => {
@@ -39,6 +40,17 @@ describe('helpers', () => {
     expect(meterTone(120)).toBe('danger')
   })
 
+  it('usageErrorKind：传输 / 解析类前缀收敛，其余原文', () => {
+    expect(usageErrorKind('请求失败: error sending request for url (https://x)')).toBe('network')
+    expect(usageErrorKind('读取响应失败: decode error')).toBe('network')
+    expect(usageErrorKind('解析响应失败: 无 data')).toBe('parse')
+    expect(usageErrorKind('解析响应失败: expected value at line 1')).toBe('parse')
+    expect(usageErrorKind('API Key 无效')).toBe('raw')
+    expect(usageErrorKind('402: Insufficient Balance')).toBe('raw')
+    // 业务拒绝兜底（HTTP 与解析已成功）：不得落网络前缀
+    expect(usageErrorKind('服务端错误')).toBe('raw')
+  })
+
   it('currencySymbol：常见币种用符号，未知币种保留代码', () => {
     expect(currencySymbol('CNY')).toBe('¥')
     expect(currencySymbol('USD')).toBe('$')
@@ -51,7 +63,6 @@ describe('智谱用量 → 仪表数据', () => {
   const now = Date.now()
   const raw = {
     level: 'max',
-    expired: false,
     fiveHour: { percentage: 12, nextResetTime: now + 2.3 * 3_600_000 },
     weekly: { percentage: 34, nextResetTime: now + 2.3 * 86_400_000 },
     totalCalls: 10,

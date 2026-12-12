@@ -13,7 +13,8 @@ registerMessages({
   'ai-providers.labelPlaceholder': { 'zh-CN': '主号 / 备用', en: 'Primary / Backup' },
   'ai-providers.unnamedProvider': { 'zh-CN': '未命名提供商', en: 'Unnamed Provider' },
   'ai-providers.insufficientBalance': { 'zh-CN': '余额不足', en: 'Insufficient balance' },
-  'ai-providers.expired': { 'zh-CN': '已过期', en: 'Expired' },
+  'ai-providers.networkError': { 'zh-CN': '网络请求失败', en: 'Network request failed' },
+  'ai-providers.parseError': { 'zh-CN': '响应解析失败', en: 'Failed to parse response' },
   'ai-providers.windowUsed': {
     'zh-CN': '{label} 窗口已用 {percent}%',
     en: '{label} window: {percent}% used',

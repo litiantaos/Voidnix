@@ -171,7 +171,6 @@ export function buildDeepseekUsage(m: DeepseekBalance): DeepseekUsage {
 export interface ZhipuMonitor {
   kind: 'zhipu'
   level: string
-  expired: boolean
   fiveHour?: { percentage: number; nextResetTime: number }
   weekly?: { percentage: number; nextResetTime: number }
   totalCalls: number
@@ -195,6 +194,16 @@ export interface DeepseekBalance {
 }
 
 export type KeyMonitor = ZhipuMonitor | DeepseekBalance
+
+/** 用量失败分类：传输 / 解析类原始错误（含长 URL）收敛为短语类别，原文恒进 tooltip。 */
+export type UsageErrorKind = 'network' | 'parse' | 'raw'
+
+/** Rust 侧错误前缀 → 类别：`请求失败` / `读取响应失败` 为传输类，`解析响应失败` 为解析类。 */
+export function usageErrorKind(error: string): UsageErrorKind {
+  if (error.startsWith('请求失败') || error.startsWith('读取响应失败')) return 'network'
+  if (error.startsWith('解析响应失败')) return 'parse'
+  return 'raw'
+}
 
 /** 归一化 invoke 返回（camelCase；兼容 snake_case 兜底）。 */
 export function normalizeZhipuMonitor(raw: Record<string, unknown>): ZhipuMonitor {
@@ -225,7 +234,6 @@ export function normalizeZhipuMonitor(raw: Record<string, unknown>): ZhipuMonito
   return {
     kind: 'zhipu',
     level: String(raw.level ?? 'unknown'),
-    expired: !!raw.expired,
     fiveHour: slice(raw.fiveHour ?? raw.five_hour),
     weekly: slice(raw.weekly),
     totalCalls: Number(raw.totalCalls ?? raw.total_calls ?? 0) || 0,
