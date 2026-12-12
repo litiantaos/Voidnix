@@ -9,12 +9,16 @@ import BaseListItem from './BaseListItem.vue'
 // 响应式读取失效后重算为 false，缺席分支依赖集为空，false 永久锁死，slot 再度传入
 // 也不恢复（brew 更新按钮「刷新列表」完成后消失且不回来的根因）。
 describe('BaseListItem 动态 slot 翻转', () => {
+  /** 行体 = 壳（行高过渡 root）内 measure 层：布局类全部在此层（壳零样式） */
+  const row = (wrapper: ReturnType<typeof mount>) =>
+    wrapper.element.firstElementChild as HTMLElement
+
   it('默认：标题列占满，行尾槽按内容收放', () => {
     const wrapper = mount(BaseListItem, {
       props: { title: '归档名称' },
       slots: { trailing: () => h('div', { class: 'ti' }) },
     })
-    const [content, trailing] = Array.from(wrapper.element.children) as HTMLElement[]
+    const [content, trailing] = Array.from(row(wrapper).children) as HTMLElement[]
     expect(content.className).toContain('flex-1')
     expect(trailing.className).toContain('flex-none')
     wrapper.unmount()
@@ -22,8 +26,8 @@ describe('BaseListItem 动态 slot 翻转', () => {
 
   it('标题 prop 路径：包装层截断，垂直居中由标题列 self-stretch 承担', () => {
     const wrapper = mount(BaseListItem, { props: { title: '归档名称' } })
-    expect(wrapper.element.className).toContain('items-start')
-    const content = wrapper.element.children[0] as HTMLElement
+    expect(row(wrapper).className).toContain('items-start')
+    const content = row(wrapper).children[0] as HTMLElement
     expect(content.className).toContain('self-stretch')
     expect(content.children[0].className).toContain('truncate')
     wrapper.unmount()
@@ -36,8 +40,8 @@ describe('BaseListItem 动态 slot 翻转', () => {
       props: { icon: 'i-ri-folder-line' },
       slots: { title: () => h('span', { class: 'tt' }, '单行标题') },
     })
-    expect(wrapper.element.className).toContain('items-start')
-    const column = wrapper.element.children[1] as HTMLElement
+    expect(row(wrapper).className).toContain('items-start')
+    const column = row(wrapper).children[1] as HTMLElement
     expect(column.className).toContain('self-stretch')
     expect(column.querySelector('.tt')).toBeTruthy()
     wrapper.unmount()
@@ -71,11 +75,21 @@ describe('BaseListItem 动态 slot 翻转', () => {
         trailing: () => h('div', { class: 'ti' }),
       },
     })
-    expect(wrapper.element.className).toContain('items-start')
-    const [content, trailing] = Array.from(wrapper.element.children) as HTMLElement[]
+    expect(row(wrapper).className).toContain('items-start')
+    const [content, trailing] = Array.from(row(wrapper).children) as HTMLElement[]
     expect(content.className).toContain('self-stretch')
     expect(content.children[0].className).not.toContain('truncate')
     expect(trailing.className).toContain('self-center')
+    wrapper.unmount()
+  })
+
+  it('attr 透传落壳层根（单根组件，非 fragment）：外部 id 定位不受行高过渡壳影响', () => {
+    const wrapper = mount(BaseListItem, {
+      props: { title: 't' },
+      attrs: { id: 'si-x', 'data-test': 'row' },
+    })
+    expect(wrapper.element.id).toBe('si-x')
+    expect(wrapper.element.dataset.test).toBe('row')
     wrapper.unmount()
   })
 

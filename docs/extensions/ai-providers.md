@@ -27,7 +27,7 @@
   - 副标题（DeepSeek）= **行内单值**（`BaseMeta` 分段，规范圆点）：key 段领起 + 金额 `¥110.42`（primary，货币符号与数字同款；多币种并列）；余额不足时前置 danger 段；充值 / 赠送拆分与多币种全量在 tooltip。单值不做卡面板——官方 API 仅 `GET /user/balance` 一个计费端点，**无用量 / 账单接口**（platform.deepseek.com 的 usage 端点需网页登录会话 Cookie，API Key 不可用；多工具实测交叉确认），数据面撑不起卡面板。行高按数据丰度自然分层：无用量 / DeepSeek 行内 64px → 智谱卡面板 144px
   - 卡片为**透明面**（不铺实底，行选中色块透出）+ `--color-divider` 1px 边 + `radius-panel`；字号两档：标题 14 / 卡内全部 12（标签、数值、单位、倒计时与列表副标题同档，层级靠字重与色不靠尺寸）；卡满高 74 统一（30d 卡与窗口卡同高）
   - Cmd+Enter 键帽常挂全部行（曾因盖 30d 卡整体摘除后恢复）：键帽为悬浮层——pointer-events 穿透、scrim 渐变模糊行尾内容，卡面板与行内形态均不预留车道
-  - **加载 / 失败：统一行内段（与 DeepSeek 行内同形态，跨端点同款）**——spinner「获取中…」/ danger 图标 + 错误短语；传输 / 解析类长错误（含整条 URL 的 reqwest 串）收敛为「网络请求失败」/「响应解析失败」（`usageErrorKind` 按 Rust 错误前缀分类），短错误（`API Key 无效`、`402: …`、业务 msg）原文直显；**原文恒进 tooltip**，行内截断 + `title` 全文
+  - **加载 / 失败：统一行内段（与 DeepSeek 行内同形态，跨端点同款）**——spinner「获取中…」/ danger 图标 + 错误短语；传输 / 解析类长错误（含整条 URL 的 reqwest 串）收敛为「网络请求失败」/「响应解析失败」（`usageErrorKind` 按 Rust 错误前缀分类），短错误（`API Key 无效`、`402: …`、业务 msg）原文直显；**原文恒进 tooltip**，行内截断 + `title` 全文。行高变化（行内 ↔ 卡面板形态切换）由 BaseListItem 行高过渡统一平滑承载（见 [design.md](../design.md) 组件节）
   - 悬停 tooltip：窗口 = 已用百分比 + 距重置时间；30d = 区间 + 单日峰值；余额 = 充值 / 赠送拆分
   - 卡片布局比纯文本行高：窗口高度 `auto` 自适应——少 Key 收缩回 520 下限、多 Key 随内容长到屏高 90% 天花板，超出列表内部滚动
 - **回车**：打开编辑 Key 弹窗

@@ -546,6 +546,18 @@ img {
 }
 
 /*
+ * 列表项行高过渡（useHeightTransition 驱动，BaseListItem 壳层动画期挂载）：
+ * 内容自然高度变化（副标题形态切换 / 用量数据到达等）时壳以 height 过渡平滑到新
+ * 高度，下方行随流位移不再瞬时跳位。动画期才挂类（常态零成本零过渡）；overflow
+ * hidden 裁切壳内溢出——内容保持自然布局、被壳渐进揭示；挂载首帧不动画（新行
+ * 出现不生长）。收尾后摘类归 auto（显式高度不滞留）。
+ */
+.height-animating {
+  transition: height var(--duration-normal) var(--ease-inout);
+  overflow: hidden;
+}
+
+/*
  * ui-field：大输入。soft-surface 底材 + --color-border；聚焦 --focus-ring-color。
  * BaseInput panel 仍 soft-surface 白边（非本类）。
  */
