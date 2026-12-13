@@ -205,6 +205,7 @@ async fn download_static(app: &AppHandle) -> Result<(), String> {
                 expected_sha256: ffmpeg_sha,
                 progress_event: "video-core-progress",
                 progress_base: 0,
+                cancel: None,
             },
         )
         .await?;
@@ -221,6 +222,7 @@ async fn download_static(app: &AppHandle) -> Result<(), String> {
                 expected_sha256: ffprobe_sha,
                 progress_event: "video-core-progress",
                 progress_base: ffmpeg_bytes,
+                cancel: None,
             },
         )
         .await?;

@@ -110,6 +110,13 @@ pub async fn proxy_ensure_core(app: AppHandle) -> Result<bool, String> {
     Ok(true)
 }
 
+/// 取消当前正在进行的核心下载（释放旧连接以便挂代理后重试）。
+#[tauri::command]
+pub async fn proxy_cancel_core_download() -> Result<(), String> {
+    core::cancel_download();
+    Ok(())
+}
+
 /// 检查更新：拉 GitHub API latest 版本 → 比对本地版本。API 不可达时静默 has_update=false。
 #[tauri::command]
 pub async fn proxy_check_update(app: AppHandle) -> Result<core::UpdateInfo, String> {

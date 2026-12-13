@@ -53,6 +53,12 @@ pub fn stream_client() -> &'static Client {
     &STREAM_CLIENT
 }
 
+/// 每次新建独立的流式 client（无整体超时、不复用全局连接池与旧的系统代理快照）。
+/// 用于大文件按需下载等低频场景，确保中途开启/切换系统代理后重试能立即生效。
+pub fn fresh_stream_client() -> Client {
+    build_client(None)
+}
+
 // ── URL 安全校验原语（agent/translate/http_get 共享，单一真相源）────────
 /// 手动解析 URL 提取 scheme + host，不依赖 url crate。
 /// 返回 (scheme, host)；host 已剥离端口与 userinfo；IPv6 literal 的方括号已剥离。

@@ -5,6 +5,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::LazyLock;
 use tauri::{AppHandle, Emitter};
+use tokio_util::sync::CancellationToken;
 
 /// mihomo（Clash.Meta）核心版本与 darwin asset sha256（.gz，来自 release digest）。
 /// 运行时按需下载，不编译期嵌入（避免二进制膨胀 + 可热更新）。
@@ -27,6 +28,19 @@ static DOWNLOADING: AtomicBool = AtomicBool::new(false);
 /// 下载串行化锁（配合 ensure_bin double-check，防并发下载损坏 .gz）。
 static DOWNLOAD_LOCK: LazyLock<tokio::sync::Mutex<()>> =
     LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+/// 当前核心下载的取消令牌（下载进行中有效，cancel_download 触发中断）。
+static DOWNLOAD_CANCEL: LazyLock<std::sync::Mutex<Option<CancellationToken>>> =
+    LazyLock::new(|| std::sync::Mutex::new(None));
+
+/// 取消当前正在进行的核心下载（幂等，无下载进行中时为空操作）。
+pub fn cancel_download() {
+    if let Ok(guard) = DOWNLOAD_CANCEL.lock() {
+        if let Some(token) = guard.as_ref() {
+            token.cancel();
+        }
+    }
+}
 
 /// mihomo -v 版本号提取正则（LazyLock 避免每次 core_version 回退重编译）。
 static VERSION_RE: LazyLock<regex::Regex> =
@@ -253,7 +267,7 @@ fn mihomo_arch_slug() -> &'static str {
 /// 失败由调用方决定是否回退常量。gh-proxy 不转发 API，此处直连 api.github.com。
 pub(crate) async fn fetch_latest_asset() -> Result<CoreAsset, String> {
     let arch = mihomo_arch_slug();
-    let resp = crate::http::client()
+    let resp = crate::http::fresh_stream_client()
         .get(LATEST_API)
         .header("User-Agent", "Voidnix")
         .timeout(std::time::Duration::from_secs(15))
@@ -341,47 +355,63 @@ pub async fn check_update(app: &AppHandle) -> UpdateInfo {
 /// 原子 rename 覆盖目标 binary，成功后写 version 缓存 + emit ready。
 /// 失败仅清理临时文件，不破坏现有 binary；进度事件 payload = FetchProgress。
 async fn download_core_async(app: &AppHandle, prefer_direct: bool) -> Result<(), String> {
-    let asset = fetch_latest_asset().await.unwrap_or_else(|e| {
-        eprintln!("[proxy] 拉取最新版本失败，回退常量版本: {e}");
-        fallback_asset()
-    });
-    let dir = ext_data_dir(app, "proxy")?;
-    let gz = dir.join("mihomo.new.gz");
-    let staging = dir.join("mihomo.new");
-    let bin = dir.join("mihomo");
-    let urls = if prefer_direct {
-        vec![asset.direct_url, asset.mirror_url]
-    } else {
-        vec![asset.mirror_url, asset.direct_url]
-    };
-
-    DOWNLOADING.store(true, Ordering::Relaxed);
-    let result = crate::runtime::binary_fetch::fetch(
-        app,
-        crate::runtime::binary_fetch::BinaryFetch {
-            urls,
-            gz_path: &gz,
-            bin_path: &staging,
-            expected_sha256: &asset.sha256,
-            progress_event: "proxy-core-progress",
-            progress_base: 0,
-        },
-    )
-    .await;
-    DOWNLOADING.store(false, Ordering::Relaxed);
-    result?;
-
-    // 原子覆盖目标 binary（POSIX 允许覆盖正在运行的二进制，旧进程继续映射旧 inode）
-    if let Err(e) = std::fs::rename(&staging, &bin) {
-        let _ = std::fs::remove_file(&staging);
-        return Err(format!("替换核心文件失败: {e}"));
+    let cancel = CancellationToken::new();
+    if let Ok(mut guard) = DOWNLOAD_CANCEL.lock() {
+        *guard = Some(cancel.clone());
     }
+    DOWNLOADING.store(true, Ordering::Relaxed);
 
-    // version 缓存 + ready 信号（binary_fetch 只管下载/校验/解压/chmod）
-    std::fs::write(bin.parent().unwrap().join("mihomo.version"), &asset.version)
-        .map_err(|e| e.to_string())?;
-    let _ = app.emit("proxy-core-ready", ());
-    Ok(())
+    let result = async {
+        let asset = tokio::select! {
+            _ = cancel.cancelled() => return Err(crate::runtime::binary_fetch::CANCELLED_ERR.into()),
+            r = fetch_latest_asset() => r.unwrap_or_else(|e| {
+                eprintln!("[proxy] 拉取最新版本失败，回退常量版本: {e}");
+                fallback_asset()
+            }),
+        };
+        let dir = ext_data_dir(app, "proxy")?;
+        let gz = dir.join("mihomo.new.gz");
+        let staging = dir.join("mihomo.new");
+        let bin = dir.join("mihomo");
+        let urls = if prefer_direct {
+            vec![asset.direct_url, asset.mirror_url]
+        } else {
+            vec![asset.mirror_url, asset.direct_url]
+        };
+
+        crate::runtime::binary_fetch::fetch(
+            app,
+            crate::runtime::binary_fetch::BinaryFetch {
+                urls,
+                gz_path: &gz,
+                bin_path: &staging,
+                expected_sha256: &asset.sha256,
+                progress_event: "proxy-core-progress",
+                progress_base: 0,
+                cancel: Some(&cancel),
+            },
+        )
+        .await?;
+
+        // 原子覆盖目标 binary（POSIX 允许覆盖正在运行的二进制，旧进程继续映射旧 inode）
+        if let Err(e) = std::fs::rename(&staging, &bin) {
+            let _ = std::fs::remove_file(&staging);
+            return Err(format!("替换核心文件失败: {e}"));
+        }
+
+        // version 缓存 + ready 信号（binary_fetch 只管下载/校验/解压/chmod）
+        std::fs::write(bin.parent().unwrap().join("mihomo.version"), &asset.version)
+            .map_err(|e| e.to_string())?;
+        let _ = app.emit("proxy-core-ready", ());
+        Ok(())
+    }
+    .await;
+
+    if let Ok(mut guard) = DOWNLOAD_CANCEL.lock() {
+        *guard = None;
+    }
+    DOWNLOADING.store(false, Ordering::Relaxed);
+    result
 }
 
 /// 完全卸载清理：删除全部核心运行文件（binary/版本/geo/日志/启动配置/临时 plist/cache）。

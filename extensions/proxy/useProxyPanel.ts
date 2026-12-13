@@ -135,6 +135,7 @@ export function useProxyPanel() {
   let trafficChannel: Channel<TrafficFrame> | null = null
   /// 下载中状态真相源跟随 Rust DOWNLOADING 原子（重新进入界面也能正确反映）。
   const isDownloading = computed(() => coreStatus.value.downloading)
+  let downloadCancelled = false
   let unlistenProgress: (() => void) | null = null
   // Rust gunzip 完成（bin 可用）后 emit，事件驱动刷新状态，不依赖 invoke resolve 时序
   let unlistenReady: (() => void) | null = null
@@ -295,6 +296,7 @@ export function useProxyPanel() {
 
   async function downloadCore() {
     if (isDownloading.value) return // 防重入（双击）
+    downloadCancelled = false
     // 乐观标记 + reset 进度，立即反映「下载中」（Rust DOWNLOADING 置位有往返延迟）
     coreStatus.value = { ...coreStatus.value, downloading: true }
     coreProgress.value = { received: 0, total: null }
@@ -305,16 +307,19 @@ export function useProxyPanel() {
       await loadCoreStatus()
     } catch (e) {
       await loadCoreStatus() // 拉权威状态（失败时 downloading 复位为 false）
-      appStore.showStatus(toErrorMessage(e, t('proxy.coreDownloadFailed')), {
-        duration: 4000,
-        kind: 'error',
-      })
+      if (!downloadCancelled) {
+        appStore.showStatus(toErrorMessage(e, t('proxy.coreDownloadFailed')), {
+          duration: 4000,
+          kind: 'error',
+        })
+      }
     }
   }
 
   /// 更新核心到最新版：不断代理先下载校验并原子替换 → 已装 daemon 时重启恢复。复用 progress 事件展示进度。
   async function updateCore() {
     if (isDownloading.value) return // 防重入
+    downloadCancelled = false
     coreStatus.value = { ...coreStatus.value, downloading: true }
     coreProgress.value = { received: 0, total: null }
     progressStarted.value = false
@@ -328,10 +333,23 @@ export function useProxyPanel() {
     } catch (e) {
       await loadCoreStatus()
       await checkUpdate()
-      appStore.showStatus(toErrorMessage(e, t('proxy.coreUpdateFailed')), {
-        duration: 4000,
-        kind: 'error',
-      })
+      if (!downloadCancelled) {
+        appStore.showStatus(toErrorMessage(e, t('proxy.coreUpdateFailed')), {
+          duration: 4000,
+          kind: 'error',
+        })
+      }
+    }
+  }
+
+  /// 取消正在进行的核心下载（便于中途挂代理后重新发起新连接）。
+  async function cancelDownload() {
+    if (!isDownloading.value) return
+    downloadCancelled = true
+    try {
+      await invoke(CMD.proxyCancelCoreDownload)
+    } catch {
+      // 忽略（下载可能刚好已结束）
     }
   }
 
@@ -784,6 +802,7 @@ export function useProxyPanel() {
     reconnect,
     updateCore,
     downloadCore,
+    cancelDownload,
     downloadText,
     toggleEnabled,
     config,

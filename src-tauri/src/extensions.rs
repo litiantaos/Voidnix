@@ -96,6 +96,7 @@ macro_rules! configure_app {
             crate::extensions::image::image_save_result,
             crate::extensions::image::image_stitch,
             crate::extensions::proxy::is_proxy_enabled,
+            crate::extensions::proxy::proxy_cancel_core_download,
             crate::extensions::proxy::proxy_check_update,
             crate::extensions::proxy::proxy_connections_stream,
             crate::extensions::proxy::proxy_core_status,

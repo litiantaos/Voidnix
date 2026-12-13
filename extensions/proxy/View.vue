@@ -77,10 +77,15 @@
           <template #trailing>
             <!-- 状态未确认：不渲染按钮（避免 下载核心→已关闭/已开启 的错误态闪烁） -->
             <template v-if="!statusLoaded"></template>
-            <!-- 下载/更新进行中：进度按钮（disabled） -->
-            <BaseButton v-else-if="isDownloading" class="min-w-12 tabular-nums" disabled>{{
-              downloadText
-            }}</BaseButton>
+            <!-- 下载/更新进行中：进度按钮 + 取消按钮 -->
+            <div v-else-if="isDownloading" flex gap="2">
+              <BaseButton class="min-w-12 tabular-nums" disabled>{{ downloadText }}</BaseButton>
+              <BaseButton
+                icon="i-ri-close-line"
+                :title="t('common.cancel')"
+                @click.stop="cancelDownload"
+              />
+            </div>
             <!-- 已下载：开关 + 更新入口（代理开启时也可不断代理先下载再重启） -->
             <div v-else-if="coreStatus.downloaded" flex gap="2">
               <BaseButton
@@ -221,6 +226,7 @@ const {
   reconnect,
   updateCore,
   downloadCore,
+  cancelDownload,
   downloadText,
   toggleEnabled,
   config,

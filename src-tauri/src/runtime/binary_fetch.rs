@@ -6,6 +6,10 @@
 
 use std::path::Path;
 use tauri::{AppHandle, Emitter};
+use tokio_util::sync::CancellationToken;
+
+/// 下载被用户主动取消时返回的错误文案。
+pub const CANCELLED_ERR: &str = "已取消下载";
 
 /// 进度事件 payload（proxy/video 共用同名同构 CoreProgress）。
 #[derive(serde::Serialize, Clone, Copy)]
@@ -28,6 +32,8 @@ pub struct BinaryFetch<'a> {
     pub progress_event: &'a str,
     /// 多文件场景的进度累计偏移（单文件传 0）
     pub progress_base: u64,
+    /// 可选取消令牌：触发后立即中断当前流、清理残文件且不再尝试后续 URL
+    pub cancel: Option<&'a CancellationToken>,
 }
 
 /// 下载并就绪一个 binary：流式落盘 → sha256 → gunzip → chmod 0o755。
@@ -43,6 +49,9 @@ pub async fn fetch(app: &AppHandle, spec: BinaryFetch<'_>) -> Result<u64, String
 
     let mut last_err = String::new();
     for (i, url) in spec.urls.iter().enumerate() {
+        if spec.cancel.is_some_and(|t| t.is_cancelled()) {
+            return Err(CANCELLED_ERR.into());
+        }
         let _ = std::fs::remove_file(spec.gz_path);
         match download_one(
             app,
@@ -50,6 +59,7 @@ pub async fn fetch(app: &AppHandle, spec: BinaryFetch<'_>) -> Result<u64, String
             spec.gz_path,
             spec.progress_event,
             spec.progress_base,
+            spec.cancel,
         )
         .await
         {
@@ -64,6 +74,9 @@ pub async fn fetch(app: &AppHandle, spec: BinaryFetch<'_>) -> Result<u64, String
             Err(e) => {
                 last_err = e;
                 let _ = std::fs::remove_file(spec.gz_path);
+                if spec.cancel.is_some_and(|t| t.is_cancelled()) {
+                    return Err(CANCELLED_ERR.into());
+                }
             }
         }
         if i == 0 && spec.urls.len() > 1 {
@@ -81,22 +94,35 @@ async fn download_one(
     gz: &Path,
     progress_event: &str,
     progress_base: u64,
+    cancel: Option<&CancellationToken>,
 ) -> Result<u64, String> {
     use futures_util::StreamExt;
 
-    let resp = crate::http::stream_client()
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("下载请求失败: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("下载响应错误: {e}"))?;
+    let req = crate::http::fresh_stream_client().get(url).send();
+    let resp = match cancel {
+        Some(token) => tokio::select! {
+            _ = token.cancelled() => return Err(CANCELLED_ERR.into()),
+            r = req => r,
+        },
+        None => req.await,
+    }
+    .map_err(|e| format!("下载请求失败: {e}"))?
+    .error_for_status()
+    .map_err(|e| format!("下载响应错误: {e}"))?;
     let total = resp.content_length().map(|t| progress_base + t);
 
     let mut file = std::fs::File::create(gz).map_err(|e| e.to_string())?;
     let mut received: u64 = 0;
     let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
+    loop {
+        let next = match cancel {
+            Some(token) => tokio::select! {
+                _ = token.cancelled() => return Err(CANCELLED_ERR.into()),
+                c = stream.next() => c,
+            },
+            None => stream.next().await,
+        };
+        let Some(chunk) = next else { break };
         let chunk = chunk.map_err(|e| format!("下载读取失败: {e}"))?;
         std::io::Write::write_all(&mut file, &chunk).map_err(|e| e.to_string())?;
         received += chunk.len() as u64;

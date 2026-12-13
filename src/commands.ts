@@ -162,6 +162,7 @@ export const CMD = {
   setProxyMenubarVisible: 'set_proxy_menubar_visible',
   proxyCoreStatus: 'proxy_core_status',
   proxyEnsureCore: 'proxy_ensure_core',
+  proxyCancelCoreDownload: 'proxy_cancel_core_download',
   proxyCheckUpdate: 'proxy_check_update',
   proxyUpdateCore: 'proxy_update_core',
   proxyUninstall: 'proxy_uninstall',
