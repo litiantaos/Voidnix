@@ -453,6 +453,7 @@ onBeforeUnmount(() => {
   width: 7px;
   height: 7px;
   border-radius: 9999px;
+  corner-shape: round;
   background: var(--color-accent);
   animation: breathe var(--duration-normal) var(--ease-out) infinite;
 }
@@ -516,6 +517,7 @@ svg :deep(circle.tail) {
   height: 14px;
   transform: translate(-50%, -50%);
   border-radius: 9999px;
+  corner-shape: round;
   border: 1.5px dashed var(--color-border);
 }
 </style>

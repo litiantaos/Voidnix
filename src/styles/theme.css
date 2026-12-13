@@ -371,6 +371,7 @@ img {
   z-index: -1;
   /* 固定椭圆；动画禁止改 border-radius */
   border-radius: 50%;
+  corner-shape: round;
   animation: none;
 }
 
@@ -839,4 +840,30 @@ img {
 /* 功能遮罩：截图选区等 */
 .mask-smoke {
   background: var(--color-smoke);
+}
+
+/*
+ * 平滑圆角：在 @supports 守卫内所有圆角沿 superellipse(1.5) 曲率弯曲（介于圆弧 1 与
+ * 方圆 2 之间，与原生层 CALayer cornerCurve=continuous 同语义）；不支持 corner-shape 的
+ * 引擎自动回退为普通圆弧。
+ *
+ * corner-shape 不继承，通配选择器应用到元素及其 ::before/::after；::-webkit-scrollbar 等
+ * 其他伪元素保持圆弧。正圆与胶囊（.rounded-full 及各组件 50%/9999px 声明）配对
+ * corner-shape: round，避免超椭圆把正圆压方或把胶囊两端拉直。
+ */
+@supports (corner-shape: superellipse(1.5)) {
+  :root {
+    --corner-shape: superellipse(1.5);
+  }
+
+  *,
+  *::before,
+  *::after {
+    corner-shape: var(--corner-shape);
+  }
+
+  .rounded-full,
+  .\!rounded-full {
+    corner-shape: round;
+  }
 }

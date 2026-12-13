@@ -483,6 +483,7 @@ onUnmounted(() => {
   height: 20px;
   padding: 0;
   border-radius: 9999px;
+  corner-shape: round;
   background: var(--panel-fill) !important;
   border: 1px solid var(--panel-border) !important;
   box-shadow: var(--shadow-panel);

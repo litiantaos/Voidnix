@@ -209,6 +209,7 @@ fn make_row(mtm: MainThreadMarker, message: &str, kind_error: bool) -> ToastRow 
     effect.setWantsLayer(true);
     if let Some(layer) = effect.layer() {
         layer.setCornerRadius(RADIUS);
+        layer.setCornerCurve(unsafe { objc2_quartz_core::kCACornerCurveContinuous });
     }
     view.addSubview(&effect);
 

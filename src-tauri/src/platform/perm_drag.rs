@@ -232,6 +232,7 @@ fn show_on_main(text: &str, settings: NSRect) {
     effect.setWantsLayer(true);
     if let Some(layer) = effect.layer() {
         layer.setCornerRadius(12.0);
+        layer.setCornerCurve(unsafe { objc2_quartz_core::kCACornerCurveContinuous });
     }
     view.addSubview(&effect);
 

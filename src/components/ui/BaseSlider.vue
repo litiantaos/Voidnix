@@ -64,6 +64,7 @@ const displayValue = computed(() => `${props.modelValue}${props.suffix}`)
   height: 4px;
   background: var(--color-fill-12);
   border-radius: 9999px;
+  corner-shape: round;
   outline: none;
 }
 .base-slider::-webkit-slider-thumb {
@@ -71,6 +72,7 @@ const displayValue = computed(() => `${props.modelValue}${props.suffix}`)
   width: 12px;
   height: 12px;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--color-accent);
   border: 2px solid var(--color-surface);
   box-shadow: 0 1px 2px var(--color-fill-12);

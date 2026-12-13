@@ -51,6 +51,7 @@
   width: 3px;
   height: 3px;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--color-accent);
   opacity: 0.3;
   animation: agent-step-dot 1.2s ease-in-out infinite;

@@ -75,6 +75,7 @@ const TONE_BG = {
 .progress-track {
   position: relative;
   border-radius: 9999px;
+  corner-shape: round;
   overflow: hidden;
 }
 .progress-fill {
@@ -83,6 +84,7 @@ const TONE_BG = {
   bottom: 0;
   left: 0;
   border-radius: 9999px;
+  corner-shape: round;
   /* 进度型过渡（慢一拍）：--duration-slow 语义即数据条填充，见 theme.css 基元 */
   transition: width var(--duration-slow) var(--ease-out);
 }

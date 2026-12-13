@@ -224,6 +224,7 @@ impl CheckMenuItemView {
         highlight.setWantsLayer(true);
         if let Some(layer) = highlight.layer() {
             layer.setCornerRadius(HIGHLIGHT_RADIUS);
+            layer.setCornerCurve(unsafe { objc2_quartz_core::kCACornerCurveContinuous });
             layer.setMasksToBounds(true);
         }
         highlight.setAutoresizingMask(

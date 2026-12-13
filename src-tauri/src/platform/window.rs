@@ -535,6 +535,7 @@ pub fn apply_mica_material(ns_window: &NSWindow, corner_radius: f64) {
         let layer: *mut objc2::runtime::AnyObject = objc2::msg_send![&content_view, layer];
         if !layer.is_null() {
             let _: () = objc2::msg_send![layer, setCornerRadius: corner_radius];
+            let _: () = objc2::msg_send![layer, setCornerCurve: objc2_quartz_core::kCACornerCurveContinuous];
             let _: () = objc2::msg_send![layer, setMasksToBounds: true];
         }
     }
