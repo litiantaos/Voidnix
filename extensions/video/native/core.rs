@@ -7,6 +7,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::LazyLock;
 use tauri::{AppHandle, Emitter};
+use tokio_util::sync::CancellationToken;
 
 /// 静态构建版本标签（eugeneware/ffmpeg-static）。
 const FFMPEG_STATIC_TAG: &str = "b6.1.1";
@@ -24,6 +25,17 @@ const SHA256_FFPROBE_X64: &str = "d4da574d6e2e197bd259b47d69cf262df9e312af24ad96
 static DOWNLOADING: AtomicBool = AtomicBool::new(false);
 static DOWNLOAD_LOCK: LazyLock<tokio::sync::Mutex<()>> =
     LazyLock::new(|| tokio::sync::Mutex::new(()));
+static DOWNLOAD_CANCEL: LazyLock<std::sync::Mutex<Option<CancellationToken>>> =
+    LazyLock::new(|| std::sync::Mutex::new(None));
+
+/// 取消当前正在进行的 FFmpeg 下载（幂等，无下载进行中时为空操作）。
+pub fn cancel_download() {
+    if let Ok(guard) = DOWNLOAD_CANCEL.lock() {
+        if let Some(token) = guard.as_ref() {
+            token.cancel();
+        }
+    }
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -187,6 +199,10 @@ async fn download_static(app: &AppHandle) -> Result<(), String> {
         (SHA256_FFMPEG_X64, SHA256_FFPROBE_X64)
     };
 
+    let cancel = CancellationToken::new();
+    if let Ok(mut guard) = DOWNLOAD_CANCEL.lock() {
+        *guard = Some(cancel.clone());
+    }
     DOWNLOADING.store(true, Ordering::Relaxed);
     let result = async {
         use crate::runtime::binary_fetch::{fetch, BinaryFetch};
@@ -205,7 +221,7 @@ async fn download_static(app: &AppHandle) -> Result<(), String> {
                 expected_sha256: ffmpeg_sha,
                 progress_event: "video-core-progress",
                 progress_base: 0,
-                cancel: None,
+                cancel: Some(&cancel),
             },
         )
         .await?;
@@ -222,7 +238,7 @@ async fn download_static(app: &AppHandle) -> Result<(), String> {
                 expected_sha256: ffprobe_sha,
                 progress_event: "video-core-progress",
                 progress_base: ffmpeg_bytes,
-                cancel: None,
+                cancel: Some(&cancel),
             },
         )
         .await?;
@@ -232,6 +248,9 @@ async fn download_static(app: &AppHandle) -> Result<(), String> {
         Ok::<(), String>(())
     }
     .await;
+    if let Ok(mut guard) = DOWNLOAD_CANCEL.lock() {
+        *guard = None;
+    }
     DOWNLOADING.store(false, Ordering::Relaxed);
     result
 }

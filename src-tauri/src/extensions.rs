@@ -171,6 +171,7 @@ macro_rules! configure_app {
             crate::extensions::video::media_server::video_media_close,
             crate::extensions::video::media_server::video_media_open,
             crate::extensions::video::video_cancel,
+            crate::extensions::video::video_cancel_core_download,
             crate::extensions::video::video_core_status,
             crate::extensions::video::video_ensure_core,
             crate::extensions::video::video_job_status,

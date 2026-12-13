@@ -192,6 +192,7 @@ export const CMD = {
   // —— video ——
   videoCoreStatus: 'video_core_status',
   videoEnsureCore: 'video_ensure_core',
+  videoCancelCoreDownload: 'video_cancel_core_download',
   videoProbe: 'video_probe',
   videoRun: 'video_run',
   videoCancel: 'video_cancel',

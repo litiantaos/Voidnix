@@ -32,6 +32,13 @@ pub async fn video_ensure_core(app: AppHandle) -> Result<CoreStatus, String> {
         .map_err(|e| e.to_string())
 }
 
+/// 取消当前正在进行的 FFmpeg 核心下载（释放旧连接以便挂代理后重试）。
+#[tauri::command]
+pub async fn video_cancel_core_download() -> Result<(), String> {
+    core::cancel_download();
+    Ok(())
+}
+
 /// 探测视频元数据。
 #[tauri::command]
 pub async fn video_probe(app: AppHandle, path: String) -> Result<VideoMeta, String> {

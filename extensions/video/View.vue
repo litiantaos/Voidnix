@@ -71,9 +71,14 @@
             t('video.cancel')
           }}</BaseButton>
         </div>
-        <BaseButton v-else-if="isDownloading" class="min-w-12 tabular-nums" disabled>{{
-          downloadText
-        }}</BaseButton>
+        <div v-else-if="isDownloading" flex gap="2">
+          <BaseButton class="min-w-12 tabular-nums" disabled>{{ downloadText }}</BaseButton>
+          <BaseButton
+            icon="i-ri-close-line"
+            :title="t('common.cancel')"
+            @click.stop="cancelCoreDownload"
+          />
+        </div>
         <BaseButton v-else-if="!core.available" variant="primary" @click.stop="ensureCore">{{
           t('video.downloadFFmpeg')
         }}</BaseButton>
@@ -525,8 +530,11 @@ async function refreshCore() {
   }
 }
 
+let downloadCancelled = false
+
 async function ensureCore() {
   if (isDownloading.value) return // 防重入（双击 / 回车）
+  downloadCancelled = false
   // 乐观标记 + reset 进度：Rust DOWNLOADING 置位有往返延迟（同 proxy）
   core.value = { ...core.value, downloading: true }
   downloadProgress.value = { received: 0, total: null }
@@ -535,12 +543,24 @@ async function ensureCore() {
     core.value = await invoke<CoreStatus>(CMD.videoEnsureCore)
     appStore.showStatus(t('video.coreReady'))
   } catch (e) {
-    appStore.showStatus(`${t('video.downloadFailed')}：${e ?? t('common.unknownError')}`, {
-      duration: 4000,
-      kind: 'error',
-    })
+    if (!downloadCancelled) {
+      appStore.showStatus(`${t('video.downloadFailed')}：${e ?? t('common.unknownError')}`, {
+        duration: 4000,
+        kind: 'error',
+      })
+    }
   } finally {
     await refreshCore()
+  }
+}
+
+async function cancelCoreDownload() {
+  if (!isDownloading.value) return
+  downloadCancelled = true
+  try {
+    await invoke(CMD.videoCancelCoreDownload)
+  } catch {
+    // 忽略（下载可能刚好已结束）
   }
 }
 
