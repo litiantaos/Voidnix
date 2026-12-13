@@ -312,7 +312,7 @@ export function useProxyPanel() {
     }
   }
 
-  /// 更新核心到最新版：停代理 → 删旧 binary → 重下 → 恢复。复用 progress 事件展示进度。
+  /// 更新核心到最新版：不断代理先下载校验并原子替换 → 已装 daemon 时重启恢复。复用 progress 事件展示进度。
   async function updateCore() {
     if (isDownloading.value) return // 防重入
     coreStatus.value = { ...coreStatus.value, downloading: true }

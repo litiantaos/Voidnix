@@ -91,9 +91,9 @@ asset 名精确串等 **`mihomo-darwin-{arch}-{tag}.gz`**，排除 go120/go122/g
 
 0. **启动静默检查**：setup 延后 3s 检查（已下载核心才查），有新版即写入 `ProxyState.core_update` 并在菜单栏代理段追加「更新内核（vX）」项（点击打开扩展走更新按钮）——更新入口在主视图开启项里，不主动提示等于没有；`menubarVisible` 关闭时无菜单项（设计上随段显隐）
 1. 进视图时 **`proxy_check_update`** 后台拉 latest 比对本地 `mihomo.version`（同步写菜单状态，UI 与菜单同一真相源）
-2. 有新版时副标题显示「核心版本：mihomo vX」+「有新核心 vZ」（关闭时后缀「点击下载更新」，开启时后缀「请关闭代理后更新」）；代理关闭时出现「下载更新」带框图标按钮（开启为主操作，回车默认开关连接）
-3. 点击触发 **`proxy_update_core`**：`tun_active` 时先 `uninstall_launchdaemon`（bootout + 删 plist，停进程）→ 删 binary + version → `ensure_bin` 重下最新 → 之前 enabled 则 `start_core` 重新安装恢复
-4. 中途下载失败：文件已删，下次 `ensure_bin` 自动重试
+2. 有新版时副标题显示「核心版本：mihomo vX」+「有新核心 vZ，点击下载更新」，无论代理开启还是关闭均出现「下载更新」带框图标按钮（开关为主操作，回车默认开关连接）
+3. 点击触发 **`proxy_update_core`**：不断代理先经 `update_bin` 流式下载到临时文件 `mihomo.new`（代理开启时 GitHub 直连优先、gh-proxy 镜像兜底；关闭时镜像优先、直连兜底）→ sha256 校验 + 解压 + chmod → 原子 `rename` 覆盖 `mihomo` 并更新 `mihomo.version` → LaunchDaemon 已安装时复用 `lifecycle::restart_core`（单次提权 `launchctl kickstart -k` 拉起新核心并恢复代理，未安装则零提权）
+4. 中途下载失败：仅清理临时文件，旧核心与当前代理不受影响
 
 ### 下载状态
 

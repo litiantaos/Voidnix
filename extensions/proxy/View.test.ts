@@ -152,7 +152,7 @@ describe('proxy View 实时流量面板与按钮主次', () => {
     expect(row.text()).not.toContain('K/s')
   })
 
-  it('代理开启且有新版：更新按钮不出现（副标题提示先关闭），开关保持主操作', async () => {
+  it('代理开启且有新版：直接显示更新按钮（不断代理先下载再重启），开关保持主操作', async () => {
     proxyEnabled = true
     updateAvailable = true
     const wrapper = mountView()
@@ -160,10 +160,11 @@ describe('proxy View 实时流量面板与按钮主次', () => {
     await fireCoreReady()
 
     const row = wrapper.findAll('[role="option"]')[0]!
-    expect(row.text()).toContain('请关闭代理后更新')
+    expect(row.text()).toContain('点击下载更新')
     const buttons = row.findAll('button')
     expect(buttons.map((b) => b.text())).toContain('已开启')
-    expect(buttons.some((b) => b.attributes('title') === '下载更新')).toBe(false)
+    const update = buttons.find((b) => b.attributes('title') === '下载更新')
+    expect(update).toBeDefined()
     expect(buttons.find((b) => b.text() === '已开启')!.classes()).toContain('ui-btn-primary')
   })
 

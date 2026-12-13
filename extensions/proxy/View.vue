@@ -69,7 +69,7 @@
                 }}</span>
                 <span v-else-if="updateInfo?.hasUpdate" text="success" shrink="0">{{
                   t('proxy.newCoreAvailable', { version: updateInfo.latest }) +
-                  (isEnabled ? t('proxy.disableToUpdate') : t('proxy.clickToDownload'))
+                  t('proxy.clickToDownload')
                 }}</span>
               </BaseMeta>
             </template>
@@ -81,7 +81,7 @@
             <BaseButton v-else-if="isDownloading" class="min-w-12 tabular-nums" disabled>{{
               downloadText
             }}</BaseButton>
-            <!-- 已下载：开关 + 更新入口（仅关闭代理时显示，开启时走副标题绿色提示） -->
+            <!-- 已下载：开关 + 更新入口（代理开启时也可不断代理先下载再重启） -->
             <div v-else-if="coreStatus.downloaded" flex gap="2">
               <BaseButton
                 :variant="isEnabled ? 'primary' : 'default'"
@@ -94,7 +94,7 @@
                 t('proxy.reconnect')
               }}</BaseButton>
               <BaseButton
-                v-if="!isEnabled && updateInfo?.hasUpdate"
+                v-if="updateInfo?.hasUpdate"
                 icon="i-ri-download-line"
                 :title="t('proxy.downloadUpdate')"
                 @click.stop="updateCore"

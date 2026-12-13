@@ -44,11 +44,12 @@ pub struct CoreStatus {
     pub daemon_installed: bool,
 }
 
-/// mihomo release asset：版本号 + 下载 URL（已拼镜像）+ sha256（纯 hex）。
+/// mihomo release asset：版本号 + 直连/镜像双 URL + sha256（纯 hex）。
 /// 由 fetch_latest_asset 从 GitHub API 解析，或 fallback_asset 用常量拼装。
 pub(crate) struct CoreAsset {
     pub version: String,
-    pub url: String,
+    pub direct_url: String,
+    pub mirror_url: String,
     pub sha256: String,
 }
 
@@ -143,7 +144,16 @@ pub async fn ensure_bin(app: &AppHandle) -> Result<PathBuf, String> {
     if bin.exists() {
         return Ok(bin); // double-check：抢锁期间已被前一个下载者写好
     }
-    download_core_async(app).await?;
+    download_core_async(app, false).await?;
+    Ok(bin)
+}
+
+/// 下载最新版核心到临时文件并原子替换现有 binary（不断代理、失败不破坏旧核心）。
+/// `prefer_direct`：代理开启时直连 GitHub 优先（镜像兜底），关闭时镜像优先（直连兜底）。
+pub async fn update_bin(app: &AppHandle, prefer_direct: bool) -> Result<PathBuf, String> {
+    let bin = bin_path(app)?;
+    let _guard = DOWNLOAD_LOCK.lock().await;
+    download_core_async(app, prefer_direct).await?;
     Ok(bin)
 }
 
@@ -190,38 +200,23 @@ async fn download_file(url: &str, dest: &Path) -> Result<(), String> {
 /// 版本优先读 mihomo.version 缓存，缺失则跑 `mihomo -v` 解析并回写缓存。
 pub fn core_status(app: &AppHandle) -> CoreStatus {
     let daemon_installed = super::tun::plist_installed(app);
-    if DOWNLOADING.load(Ordering::Relaxed) {
-        return CoreStatus {
-            downloaded: false,
-            version: String::new(),
-            downloading: true,
-            daemon_installed,
-        };
-    }
+    let downloading = DOWNLOADING.load(Ordering::Relaxed);
     let bin = match bin_path(app) {
-        Ok(b) => b,
-        Err(_) => {
+        Ok(b) if b.exists() => b,
+        _ => {
             return CoreStatus {
                 downloaded: false,
                 version: String::new(),
-                downloading: false,
+                downloading,
                 daemon_installed,
-            }
+            };
         }
     };
-    if !bin.exists() {
-        return CoreStatus {
-            downloaded: false,
-            version: String::new(),
-            downloading: false,
-            daemon_installed,
-        };
-    }
     let version = core_version(app, &bin).unwrap_or_default();
     CoreStatus {
         downloaded: true,
         version,
-        downloading: false,
+        downloading,
         daemon_installed,
     }
 }
@@ -297,7 +292,8 @@ pub(crate) async fn fetch_latest_asset() -> Result<CoreAsset, String> {
     let sha256 = digest.strip_prefix("sha256:").unwrap_or(digest).to_string();
     Ok(CoreAsset {
         version,
-        url: format!("{MIRROR_PREFIX}{dl}"),
+        direct_url: dl.to_string(),
+        mirror_url: format!("{MIRROR_PREFIX}{dl}"),
         sha256,
     })
 }
@@ -310,12 +306,12 @@ fn fallback_asset() -> CoreAsset {
     } else {
         SHA256_AMD64
     };
-    let url = format!(
-        "{MIRROR_PREFIX}{RELEASE_BASE}/{MIHOMO_VERSION}/mihomo-darwin-{arch}-{MIHOMO_VERSION}.gz"
-    );
+    let direct_url =
+        format!("{RELEASE_BASE}/{MIHOMO_VERSION}/mihomo-darwin-{arch}-{MIHOMO_VERSION}.gz");
     CoreAsset {
         version: MIHOMO_VERSION.to_string(),
-        url,
+        mirror_url: format!("{MIRROR_PREFIX}{direct_url}"),
+        direct_url,
         sha256: sha.to_string(),
     }
 }
@@ -341,24 +337,31 @@ pub async fn check_update(app: &AppHandle) -> UpdateInfo {
     }
 }
 
-/// 下载 mihomo：经 runtime::binary_fetch 流式拉取 .gz → sha256 → gunzip → chmod，
-/// 成功后写 version 缓存 + emit ready。进度事件 payload = FetchProgress（字段与旧 CoreProgress 一致）。
-async fn download_core_async(app: &AppHandle) -> Result<(), String> {
+/// 下载 mihomo：经 runtime::binary_fetch 流式拉取到临时文件 → sha256 → gunzip → chmod →
+/// 原子 rename 覆盖目标 binary，成功后写 version 缓存 + emit ready。
+/// 失败仅清理临时文件，不破坏现有 binary；进度事件 payload = FetchProgress。
+async fn download_core_async(app: &AppHandle, prefer_direct: bool) -> Result<(), String> {
     let asset = fetch_latest_asset().await.unwrap_or_else(|e| {
         eprintln!("[proxy] 拉取最新版本失败，回退常量版本: {e}");
         fallback_asset()
     });
     let dir = ext_data_dir(app, "proxy")?;
-    let gz = dir.join("mihomo.gz");
+    let gz = dir.join("mihomo.new.gz");
+    let staging = dir.join("mihomo.new");
     let bin = dir.join("mihomo");
+    let urls = if prefer_direct {
+        vec![asset.direct_url, asset.mirror_url]
+    } else {
+        vec![asset.mirror_url, asset.direct_url]
+    };
 
     DOWNLOADING.store(true, Ordering::Relaxed);
     let result = crate::runtime::binary_fetch::fetch(
         app,
         crate::runtime::binary_fetch::BinaryFetch {
-            urls: vec![asset.url],
+            urls,
             gz_path: &gz,
-            bin_path: &bin,
+            bin_path: &staging,
             expected_sha256: &asset.sha256,
             progress_event: "proxy-core-progress",
             progress_base: 0,
@@ -368,19 +371,16 @@ async fn download_core_async(app: &AppHandle) -> Result<(), String> {
     DOWNLOADING.store(false, Ordering::Relaxed);
     result?;
 
+    // 原子覆盖目标 binary（POSIX 允许覆盖正在运行的二进制，旧进程继续映射旧 inode）
+    if let Err(e) = std::fs::rename(&staging, &bin) {
+        let _ = std::fs::remove_file(&staging);
+        return Err(format!("替换核心文件失败: {e}"));
+    }
+
     // version 缓存 + ready 信号（binary_fetch 只管下载/校验/解压/chmod）
     std::fs::write(bin.parent().unwrap().join("mihomo.version"), &asset.version)
         .map_err(|e| e.to_string())?;
     let _ = app.emit("proxy-core-ready", ());
-    Ok(())
-}
-
-/// 删除 mihomo binary + version 缓存。update 流程前调用，确保下次 ensure_bin 重下最新。
-/// 文件不存在视为成功（幂等）。
-pub(crate) fn remove_core_files(app: &AppHandle) -> Result<(), String> {
-    let dir = ext_data_dir(app, "proxy")?;
-    let _ = std::fs::remove_file(dir.join("mihomo"));
-    let _ = std::fs::remove_file(dir.join("mihomo.version"));
     Ok(())
 }
 
@@ -391,6 +391,8 @@ pub(crate) fn remove_runtime_files(app: &AppHandle) -> Result<(), String> {
     let dir = ext_data_dir(app, "proxy")?;
     for name in [
         "mihomo",
+        "mihomo.new",
+        "mihomo.new.gz",
         "mihomo.version",
         "geoip.metadb",
         "geosite.dat",

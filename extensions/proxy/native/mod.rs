@@ -155,42 +155,17 @@ fn clear_core_update(app: &AppHandle) {
     }
 }
 
-/// 更新核心：卸载 LaunchDaemon → 删旧 binary → ensure_bin 重下最新 → 之前启用则恢复。
-/// 卸载是可取消提权：入口先作废监测 + 停流（弹框窗口内监测 tick 会 reset_dead_state
-/// 把状态打掉，取消后 mihomo 实际仍在跑而 UI 已全显示关）；取消时恢复监测原状返回。
+/// 更新核心：不断代理先下载到临时文件并校验解压 → 原子替换 binary + 写版本号 →
+/// LaunchDaemon 已安装时复用 restart_core（单次提权 kickstart -k 拉起新核心并恢复代理）。
+/// 下载失败仅清理临时文件，旧核心与当前代理不受影响。
 #[tauri::command]
 pub async fn proxy_update_core(app: AppHandle, state: State<'_, ProxyState>) -> Result<(), String> {
     let was_enabled = state.enabled.load(Ordering::Relaxed);
-    let params = state.run_params.lock().map_err(|e| e.to_string())?.clone();
-    state.release_gen.fetch_add(1, Ordering::Relaxed); // 作废 stop 释放重试（bootout 后 controller 必不可达）
-    invalidate_monitor(&state);
-    app.state::<StreamRegistry>().cancel_all();
-    if state.tun_active.load(Ordering::Relaxed) {
-        if let Err(e) = tun::uninstall_launchdaemon(&app).await {
-            ensure_monitor(&app); // 取消提权：进程未动（enabled 未变，UI 如实显示），恢复看护
-            return Err(e);
-        }
-        state.tun_active.store(false, Ordering::Relaxed);
+    core::update_bin(&app, was_enabled).await?;
+    clear_core_update(&app); // 已替换为最新：菜单「更新内核」项随之撤下
+    if tun::plist_installed(&app) {
+        lifecycle::restart_core(&app, &state).await?;
     }
-    state.enabled.store(false, Ordering::Relaxed);
-    core::remove_core_files(&app)?;
-    core::ensure_bin(&app).await?;
-    clear_core_update(&app); // 已重下最新：菜单「更新内核」项随之撤下
-    if was_enabled {
-        if let Some(p) = params {
-            start_core(&app, &state, p).await?; // 重新 install_launchdaemon（提权）
-            crate::runtime::menubar::refresh(&app);
-            let _ = app.emit("proxy-enabled", true);
-            let app2 = app.clone();
-            tauri::async_runtime::spawn(async move {
-                menu::refresh_proxy_menu(&app2).await;
-            });
-            return Ok(());
-        }
-    }
-    // 未恢复（原本 idle / 无参数）：emit false 同步前端 + 撤菜单（幂等，enabled 本已 false）
-    let _ = app.emit("proxy-enabled", false);
-    crate::runtime::menubar::refresh(&app);
     Ok(())
 }
 

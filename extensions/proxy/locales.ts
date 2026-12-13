@@ -19,7 +19,6 @@ registerMessages({
     'zh-CN': '有新核心 {version}',
     en: 'New core {version} available',
   },
-  'proxy.disableToUpdate': { 'zh-CN': '，请关闭代理后更新', en: ' — disable proxy to update' },
   'proxy.clickToDownload': { 'zh-CN': '，点击下载更新', en: ' — click to download update' },
   'proxy.downloadUpdate': { 'zh-CN': '下载更新', en: 'Download Update' },
   'proxy.download': { 'zh-CN': '下载', en: 'Download' },
