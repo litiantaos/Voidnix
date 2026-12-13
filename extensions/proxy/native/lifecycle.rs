@@ -640,6 +640,12 @@ pub(crate) async fn restart_core(app: &AppHandle, state: &ProxyState) -> Result<
     state.release_gen.fetch_add(1, Ordering::Relaxed);
     // 长窗口防监测插手（取消路径下方恢复，成功路径 enable 重建）
     invalidate_monitor(state);
+    // 确保磁盘启动配置 config.yaml（恒 idle）与当前 params 的 controller 端口/secret 一致，
+    // 必须在 kickstart -k 之前落盘，避免新进程读到旧 config.yaml 致 wait_ready 401 或超时。
+    let mut idle = params.clone();
+    idle.mode = "direct".into();
+    idle.tun = false;
+    let _ = write_run_config(app, &idle);
     // 可取消提权：取消即原状返回——进程未动，任何状态/事件均未变更
     if let Err(e) = tun::restart_launchdaemon(app).await {
         ensure_monitor(app); // 内核未动，恢复看护（enabled 未变）
@@ -649,13 +655,12 @@ pub(crate) async fn restart_core(app: &AppHandle, state: &ProxyState) -> Result<
     app.state::<StreamRegistry>().cancel_all();
     // kickstart 原子 kill+拉起，等 controller 就绪（KeepAlive 即时重启，秒级）
     let base = format!("http://127.0.0.1:{}", params.controller_port);
-    if controller::wait_ready(&base, &params.secret, 15000)
-        .await
-        .is_err()
-    {
+    if let Err(e) = controller::wait_ready(&base, &params.secret, 15000).await {
         // 进程可能死活皆存（崩溃循环/拉起中）：tun_active 如实反映，勿谎报 false
         reset_state(app, root_mihomo_running(app));
-        return Err("重启后核心无响应，请稍后重试或查看 mihomo.log".into());
+        return Err(format!(
+            "重启后核心无响应（{e}），请稍后重试或查看 mihomo.log"
+        ));
     }
     state.tun_active.store(true, Ordering::Relaxed);
     if !was_enabled {

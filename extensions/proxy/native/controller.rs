@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 /// 复用会触发 "error sending request"（reqwest 不自动重试）。localhost 每次新建连接开销可忽略。
 static CONTROLLER: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(10))
         .pool_max_idle_per_host(0)
         .build()
