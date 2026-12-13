@@ -14,7 +14,7 @@ crate-type = ["rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["protocol-asset", "macos-private-api", "tray-icon", "image-png"] }
+tauri = { version = "2", features = ["protocol-asset", "macos-private-api"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-store = "2"
 serde = { version = "1", features = ["derive"] }
@@ -54,13 +54,11 @@ libc = "0.2"
 notify = "9"
 rlimit = "0.12"
 plist = "1"
-# 与 tauri 的 tray-icon 同版本（inner tray 注入 @2x 图标须同类型，见 runtime/menubar.rs）
-tray-icon = "0.27"
 block2 = "0.6"
 objc2 = { version = "0.6.4", features = ["exception"] }
 objc2-foundation = { version = "0.3.2", features = ["NSString", "NSURL", "NSGeometry", "NSData", "NSDictionary", "NSArray", "NSEnumerator", "NSProcessInfo", "NSTimer", "NSDate", "NSUserDefaults", "block2"] }
 # NSControl（label cell 测量）/ NSFontDescriptor + objc2-core-foundation（13pt medium 字重）为 toast 所需
-objc2-app-kit = { version = "0.3", features = ["NSWorkspace", "NSWindow", "NSEvent", "NSScreen", "NSImage", "NSGraphicsContext", "NSBitmapImageRep", "NSImageRep", "NSGraphics", "NSPasteboard", "NSPasteboardItem", "NSRunningApplication", "NSAnimationContext", "NSVisualEffectView", "NSColor", "NSAppearance", "NSView", "NSTextField", "NSImageView", "NSFont", "NSCell", "NSImageCell", "NSCursor", "NSDragging", "NSPanel", "NSControl", "NSFontDescriptor", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", features = ["NSWorkspace", "NSWindow", "NSEvent", "NSScreen", "NSImage", "NSGraphicsContext", "NSBitmapImageRep", "NSImageRep", "NSGraphics", "NSPasteboard", "NSPasteboardItem", "NSRunningApplication", "NSAnimationContext", "NSVisualEffectView", "NSColor", "NSAppearance", "NSView", "NSTextField", "NSImageView", "NSFont", "NSCell", "NSImageCell", "NSCursor", "NSDragging", "NSPanel", "NSControl", "NSFontDescriptor", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSMenu", "NSMenuItem", "NSTrackingArea", "NSButton", "NSResponder", "objc2-core-foundation"] }
 objc2-quartz-core = { version = "0.3", features = ["CAMediaTimingFunction", "CALayer", "CATransaction", "CATransform3D", "objc2-core-foundation"] }
 objc2-vision = { version = "0.3.2", features = ["VNRecognizeTextRequest", "VNDetectBarcodesRequest", "VNRequestHandler", "VNRequest", "VNTypes", "VNObservation", "objc2-core-graphics", "objc2-image-io"] }
 # CGImage ZST 封装（OCR 喂 Vision 用；截图链路的 core-graphics 0.25 是另一 crate，经裸指针互通）

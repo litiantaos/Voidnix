@@ -1,31 +1,20 @@
 // 统一菜单栏：框架唯一托盘图标，聚合所有扩展贡献的菜单项。
 //
 // 镜像 `shortcut.rs` 的扩展钩子注册范式（LazyLock<Mutex<Vec>> + free function）。
-// 扩展在 setup 内 `register` 一个贡献段，状态变化后 `refresh` 触发重建。
+// 扩展在 setup 内 `register` 一个贡献段，状态变化后 `refresh` 触发原地同步。
 // 图标常驻显示，显隐由设置开关 `set_menubar_visible` 驱动（前端 settings watch 同步，
 // 生效值到位前不显示——启动 bootstrap 期扩展 setup 的 refresh 不建托盘，避免配置为
 // 关闭时启动闪现）：菜单首组恒为框架基础项「打开 Voidnix / 检查更新」，扩展段居中按需
 // 追加，尾部框架基础项「退出」垫底；扩展开/关状态反映在 build 返回空/非空。
-// 托盘用 Tauri 跨平台 tray API（非裸 NSStatusItem），故归 runtime（平台无关）而非 platform。
+// 底层托盘与 NSMenu 交由 `platform/menubar.rs` 原生管理：CheckItem 使用自定义 NSView
+// 点击后保持菜单展开，且 refresh 原地 diff 更新 NSMenu（展开期间不关闭菜单）。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use tauri::menu::{
-    CheckMenuItem, IsMenuItem, Menu, MenuBuilder, MenuEvent, MenuItem, PredefinedMenuItem,
-    SubmenuBuilder,
-};
-use tauri::tray::TrayIconBuilder;
 use tauri::AppHandle;
 
 use crate::runtime::lock_or_recover;
-
-/// 框架唯一的菜单栏托盘 id。
-const TRAY_ID: &str = "voidnix_menubar";
-
-/// 菜单栏图标资产倍率：bar_icon.png 为 36px @2x，注入时以此倍率换算 pt（36/2 = 18pt，
-/// 即 tray-icon 0.25 时代固定渲染的高度；资产变更时须按 @2x 重新预制）。
-const TRAY_ICON_SCALE: f64 = 2.0;
 
 /// 框架基础项 id（打开主窗口，菜单首组）。
 const OPEN_APP_ID: &str = "__open_app";
@@ -40,20 +29,23 @@ const QUIT_APP_ID: &str = "__quit_app";
 /// false 时即使有扩展贡献也隐藏。
 static ICON_VISIBLE: AtomicBool = AtomicBool::new(false);
 
-/// 检查更新项当前的新版本号（None = 显示「检查更新」，Some = 显示「更新到新版本（x.x.x）」）。
+/// 检查更新项当前的新版本号（None = 显示「检查更新」，Some = 显示「更新到版本 x.x.x」）。
 /// updater 在前端：update store 检测到新版本后经 `set_update_version` 命令同步。
 static UPDATE_VERSION: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
+
+/// 点击回调是否已绑定到 platform/menubar。
+static HANDLER_BOUND: AtomicBool = AtomicBool::new(false);
 
 /// 扩展供给的菜单项描述（框架不定义业务语义）。
 #[derive(Clone)]
 pub enum MenuEntry {
-    /// 普通文本项。
+    /// 普通文本项（点击后关闭菜单）。
     Item {
         id: String,
         label: String,
         enabled: bool,
     },
-    /// 带勾选标记的项（节点选中 / 开关状态）。
+    /// 带勾选标记的项（节点选中 / 开关状态；点击后保持菜单展开并原地更新）。
     CheckItem {
         id: String,
         label: String,
@@ -96,7 +88,7 @@ pub fn register(contribution: MenuBarContribution) {
     lock_or_recover(&CONTRIBUTIONS).push(contribution);
 }
 
-/// 重建聚合菜单 + 应用图标显示开关（扩展状态变化后调用）。
+/// 原地同步聚合菜单 + 应用图标显示开关（扩展状态变化后调用）。
 pub fn refresh(app: &AppHandle) {
     rebuild(app);
 }
@@ -113,38 +105,29 @@ pub fn set_menubar_visible(app: AppHandle, visible: bool) {
     rebuild(&app);
 }
 
-/// 同步检查更新项的新版本号（Some = 显示「更新到新版本（x.x.x）」，None = 还原「检查更新」）。
+/// 同步检查更新项的新版本号（Some = 显示「更新到版本 x.x.x」，None = 还原「检查更新」）。
 #[tauri::command]
 pub fn set_update_version(app: AppHandle, version: Option<String>) {
     *lock_or_recover(&UPDATE_VERSION) = version;
     rebuild(&app);
 }
 
-/// 菜单浏览期间跳过重建后的延迟重试单飞（防长开菜单期间重试线程堆积）。
-static RETRY_SCHEDULED: AtomicBool = AtomicBool::new(false);
+fn ensure_click_handler(app: &AppHandle) {
+    if !HANDLER_BOUND.swap(true, Ordering::Relaxed) {
+        let app_for_click = app.clone();
+        crate::platform::menubar::set_click_handler(Arc::new(move |id: &str| {
+            dispatch_event(&app_for_click, id);
+        }));
+    }
+}
 
 fn rebuild(app: &AppHandle) {
     if !ICON_VISIBLE.load(Ordering::Relaxed) {
-        if let Some(tray) = app.tray_by_id(TRAY_ID) {
-            let _ = tray.set_visible(false);
-        }
+        crate::platform::menubar::hide(app);
         return;
     }
 
-    // 菜单浏览期间跳过重建：set_menu 替换 NSMenu 会立即关闭打开中的下拉菜单。
-    // 悬挂的重建由 500ms 延迟重试补齐（单飞守卫，菜单长开期间每 500ms 复查一次，
-    // 不依赖任何扩展的采样轮次）。
-    if crate::platform::window::is_menu_open(app) {
-        if !RETRY_SCHEDULED.swap(true, Ordering::Relaxed) {
-            let retry_app = app.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(500));
-                RETRY_SCHEDULED.store(false, Ordering::Relaxed);
-                rebuild(&retry_app);
-            });
-        }
-        return;
-    }
+    ensure_click_handler(app);
 
     // 锁内仅克隆 title/order + build 句柄，锁外调用 build 闭包（防 build/on_event → refresh 重入死锁）
     let mut specs: Vec<(u32, &'static str, MenuBuild)> = {
@@ -161,14 +144,6 @@ fn rebuild(app: &AppHandle) {
         .map(|(_, title, build)| (*title, build(app)))
         .filter(|(_, items)| !items.is_empty())
         .collect();
-
-    if let Err(e) = ensure_tray(app) {
-        eprintln!("[menubar] ensure tray: {e}");
-        return;
-    }
-    let Some(tray) = app.tray_by_id(TRAY_ID) else {
-        return;
-    };
 
     // 首组恒为框架基础项「打开 Voidnix / 检查更新」，扩展段居中按需追加，
     // 尾部框架基础项「退出」垫底（macOS 菜单惯例：退出居末）
@@ -204,54 +179,14 @@ fn rebuild(app: &AppHandle) {
         enabled: true,
     });
 
-    match build_menu(app, &entries) {
-        Ok(menu) => {
-            let _ = tray.set_menu(Some(menu));
-            let _ = tray.set_visible(true);
-        }
-        Err(e) => eprintln!("[menubar] build menu: {e}"),
-    }
-}
-
-/// 构建托盘（若已存在则跳过）。惰性创建，复用不销毁。
-fn ensure_tray(app: &AppHandle) -> Result<(), String> {
-    if app.tray_by_id(TRAY_ID).is_some() {
-        return Ok(());
-    }
-    let src = tauri::image::Image::from_bytes(include_bytes!("../../../public/bar_icon.png"))
-        .map_err(|e| e.to_string())?;
-    let tray = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("Voidnix")
-        .show_menu_on_left_click(true)
-        .on_menu_event(dispatch_event)
-        .build(app)
-        .map_err(|e| e.to_string())?;
-    // tray-icon 0.27 起图标按调用方声明的逻辑尺寸（px/scale）显示并封顶 22pt（封顶仅防
-    // 图标撑破菜单栏、低于封顶的尺寸由调用方决定），但 tauri builder 转换图标时固定
-    // scale=1（其 Image 无 scale 通道，框架文档亦未给尺寸指引），图标资产直接走 builder
-    // 会落到 22pt。遵 tray-icon 的 from_rgba_with_scale 模型，改经 tauri 官方的
-    // with_inner_tray_icon 逃逸口注入，显示尺寸回到升级前的 18pt 且 Retina 下锐度不丢；
-    // 注入在 build 同步段内、托盘可见前完成，无闪变。
-    let icon = tray_icon::Icon::from_rgba_with_scale(
-        src.rgba().to_vec(),
-        src.width(),
-        src.height(),
-        TRAY_ICON_SCALE,
-    )
-    .map_err(|e| e.to_string())?;
-    let res: Result<(), tray_icon::Error> = tray
-        .with_inner_tray_icon(|inner| inner.set_icon_templated(Some(icon)))
-        .map_err(|e| e.to_string())?;
-    res.map_err(|e| e.to_string())?;
-    Ok(())
+    crate::platform::menubar::sync_menu(app, entries);
 }
 
 /// 菜单点击分派：框架基础项直接处理（打开窗口 / 检查更新 emit 前端 / 退出），
 /// 其余锁内克隆 on_event 句柄，锁外逐个调用（防重入死锁）。
-fn dispatch_event(app: &AppHandle, event: MenuEvent) {
+fn dispatch_event(app: &AppHandle, id: &str) {
     use tauri::Emitter;
 
-    let id = event.id().as_ref();
     match id {
         OPEN_APP_ID => crate::runtime::window::show_main(app),
         // updater 插件在前端：emit 事件由 useAppLifecycle 接收（唤起窗口 + 走检查流程）
@@ -269,57 +204,4 @@ fn dispatch_event(app: &AppHandle, event: MenuEvent) {
             }
         }
     }
-}
-
-/// 递归把 MenuEntry 列表构建为原生 Menu。
-fn build_menu(app: &AppHandle, entries: &[MenuEntry]) -> Result<Menu<tauri::Wry>, String> {
-    let owned = entries_to_items(app, entries)?;
-    let refs: Vec<&dyn IsMenuItem<tauri::Wry>> = owned.iter().map(|b| &**b).collect();
-    MenuBuilder::new(app)
-        .items(&refs)
-        .build()
-        .map_err(|e| e.to_string())
-}
-
-/// MenuEntry → 拥有的 IsMenuItem（子菜单的子项存活至本次 build 完成，NSMenu 底层已 retain）。
-fn entries_to_items(
-    app: &AppHandle,
-    entries: &[MenuEntry],
-) -> Result<Vec<Box<dyn IsMenuItem<tauri::Wry>>>, String> {
-    let mut out: Vec<Box<dyn IsMenuItem<tauri::Wry>>> = Vec::new();
-    for e in entries {
-        match e {
-            MenuEntry::Item { id, label, enabled } => {
-                let it = MenuItem::with_id(app, id.clone(), label.as_str(), *enabled, None::<&str>)
-                    .map_err(|e| e.to_string())?;
-                out.push(Box::new(it));
-            }
-            MenuEntry::CheckItem { id, label, checked } => {
-                let it = CheckMenuItem::with_id(
-                    app,
-                    id.clone(),
-                    label.as_str(),
-                    true,
-                    *checked,
-                    None::<&str>,
-                )
-                .map_err(|e| e.to_string())?;
-                out.push(Box::new(it));
-            }
-            MenuEntry::Submenu { label, items } => {
-                let child = entries_to_items(app, items)?;
-                let refs: Vec<&dyn IsMenuItem<tauri::Wry>> = child.iter().map(|b| &**b).collect();
-                let sub = SubmenuBuilder::new(app, label.as_str())
-                    .items(&refs)
-                    .build()
-                    .map_err(|e| e.to_string())?;
-                out.push(Box::new(sub));
-            }
-            MenuEntry::Separator => {
-                let it = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
-                out.push(Box::new(it));
-            }
-        }
-    }
-    Ok(out)
 }

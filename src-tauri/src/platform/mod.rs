@@ -16,6 +16,8 @@ pub mod input;
 #[cfg(target_os = "macos")]
 pub mod mem;
 #[cfg(target_os = "macos")]
+pub mod menubar;
+#[cfg(target_os = "macos")]
 pub mod panel;
 pub mod pasteboard;
 pub mod path_guard;
