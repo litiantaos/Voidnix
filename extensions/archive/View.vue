@@ -83,13 +83,9 @@
         </div>
       </template>
       <template #trailing-name>
-        <!-- 固定 480 宽：窗口定宽 780，输入框走行尾默认靠右收放（不设专属撑满机制） -->
-        <BaseInput
-          v-model="outputName"
-          class="w-120"
-          :disabled="job.busy"
-          @keydown.enter.stop.prevent="startJob"
-        />
+        <!-- 固定 480 宽：窗口定宽 780，输入框走行尾默认靠右收放（不设专属撑满机制）。
+             行回车聚焦输入框；输入框内回车只走 BaseInput 默认失焦，不触发压缩。 -->
+        <BaseInput v-model="outputName" class="w-120" :disabled="job.busy" />
       </template>
       <template #trailing-password>
         <BaseButton :disabled="job.busy" @click.stop="openPwdDialog">{{

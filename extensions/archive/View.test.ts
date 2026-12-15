@@ -193,12 +193,30 @@ describe('archive 文件行 + 已选清单', () => {
     expect(buttonByText(wrapper.find('#si-source'), '开始')).toBeUndefined()
   })
 
-  it('归档名称输入框回车即开始压缩', async () => {
+  it('归档名称行回车聚焦输入框，输入框内再次回车仅失焦、不触发压缩', async () => {
     const wrapper = await mountCompress()
-    await wrapper.find('#si-name input').trigger('keydown', { key: 'Enter' })
+    const input = wrapper.find('#si-name input')
+    // 选完来源焦点在文件行，上一行即归档名称行
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }),
+    )
     await flushPromises()
-    expect(runs).toHaveLength(1)
-    expect(wrapper.find('.soft-card').text()).toContain('正在压缩')
+    expect(wrapper.find('.list-focus-row').text()).toContain('归档名称')
+
+    // 行回车 → 聚焦行尾输入框（不启动任务）
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+    )
+    await flushPromises()
+    expect(document.activeElement).toBe(input.element)
+    expect(runs).toHaveLength(0)
+
+    // 输入框内回车 → 仅失焦，不触发压缩
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(document.activeElement).not.toBe(input.element)
+    expect(runs).toHaveLength(0)
+    expect(wrapper.find('.soft-card').text()).toContain('已选文件')
   })
 
   it('压缩失败：行尾复位 + toast，清单保留可重试', async () => {

@@ -90,6 +90,7 @@
 - `ui-field`：大输入；`BaseInput panel`：soft-surface 白边（非 field）
 - 图标井 `fill-mist`；仪表盘卡 `soft-card`（`fill-ctrl` 仅作 kbd / 预览 / 计数等实底底材）
 - `BaseListItem` 行：两行标题间距 `gap-1`（4px）；图标井经 `list-icon-well` 令牌定为 42×42（行高基准：单行标题与两行栈均以此定高、图标列跨行一致，尺寸独立于文字尺度，勿由文字栈反推）；行尾默认按内容收放并靠右对齐，可编辑字段（archive 归档名称输入框）由消费方自定固定宽度（480）；根恒顶对齐（多行行图标与首行文字平齐），文字栈垂直居中由标题列 `self-stretch` + `justify-center` 单一承担（列矮于行时撑满居中、列即行高时空转——列不拉伸则居中永不生效，无副标题行标题靠上的根因）；标题走 prop 时单行截断，走 slot 时包装层不截断（换行/截断由内容自管，见 `BaseListItem` 模板注释），副标题槽为 flex 行契约（分段值/行内操作在此排布）
+- 设置列表行内输入控件（`BaseSettingsList` custom 槽）：行回车聚焦行内 `[data-settings-control]` 控件；输入框内回车只失焦（`BaseInput` 默认 `preventDefault → stopPropagation → blur`，`BaseList` 在表单控件聚焦时让出 Enter），不得在行内输入框绑 `@keydown.enter` 触发行级动作——提交归模态弹窗自己消费；失焦后再按行回车重新聚焦输入框
 - `BaseListItem` 行高过渡（`useHeightTransition`，全部列表统一）：根为过渡壳、原布局整体下沉为 measure 层——内容自然高度变化（副标题形态切换 / 用量数据到达等）时壳以 `.height-animating`（`--duration-normal` + `--ease-inout`，动画期才挂：height 过渡 + `overflow: hidden` 裁切壳内溢出）平滑到新高度，下方行随流位移不瞬时跳位；收尾摘类归 auto（显式高度不滞留）。机制要点：RO 观察 measure 层自然高度而非壳自身（壳显式高度动画期间逐帧变化，观察自身会 retarget 追逐自己不收敛）；挂载首帧只记录基准不动画（新行出现不生长）；动画中内容再变平滑 retarget；收尾只听 `transitionend` + JS 定时兜底——**不能监听 `transitioncancel`**（retarget 时引擎对被中断的旧过渡派发 cancel，误听会在重定目标当帧清显式高度致跳变；冻结场景 end 缺席由定时器释放，WKWebView 隐藏期 JS 定时器不受渲染时钟冻结影响）。动效弱化（reduced-motion）经全局 0.01ms 规则自动瞬时化
 - 搜索栏拆层 `search-bar` / `search-bar-surface` / `search-bar-content`
 - 动作面板：`dropdown-panel` + `fixed bottom-3 right-3`（toast 已迁原生 NSPanel 浮窗，不再走 web 层——详见 AGENTS.md「toast 提示」节）
