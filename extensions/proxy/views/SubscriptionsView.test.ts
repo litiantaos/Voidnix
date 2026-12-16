@@ -120,7 +120,7 @@ describe('proxy SubscriptionsView', () => {
     expect(menu?.textContent).toContain('编辑订阅')
 
     // 选中「编辑」项：打开编辑弹窗，面板收起
-    const editItem = [...menu!.querySelectorAll('div')].find((el) =>
+    const editItem = [...menu!.querySelectorAll('.menu-item')].find((el) =>
       el.textContent?.includes('编辑订阅'),
     )!
     editItem.dispatchEvent(new MouseEvent('click', { bubbles: true }))
@@ -145,7 +145,7 @@ describe('proxy SubscriptionsView', () => {
     await flushPromises()
 
     const menu = document.querySelector('[role="menu"]')!
-    const updateItem = [...menu.querySelectorAll('div')].find((el) =>
+    const updateItem = [...menu.querySelectorAll('.menu-item')].find((el) =>
       el.textContent?.includes('更新订阅'),
     )!
     updateItem.dispatchEvent(new MouseEvent('click', { bubbles: true }))

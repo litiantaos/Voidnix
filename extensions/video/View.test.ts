@@ -155,7 +155,7 @@ describe('video 已选视频面板与通用组', () => {
       await flush()
       const dropdown = document.querySelector('[data-select-dropdown]')
       expect(dropdown).toBeTruthy()
-      const option = Array.from(dropdown!.children).find(
+      const option = Array.from(dropdown!.querySelectorAll('.menu-item')).find(
         (row) => row.textContent?.trim() === label,
       ) as HTMLElement | undefined
       expect(option, `缺少模式选项：${label}`).toBeTruthy()

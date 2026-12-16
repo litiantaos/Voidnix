@@ -22,7 +22,7 @@ const EPSILON = 0.5
  *   重定目标的当帧误收尾清显式高度，平滑 retarget 退化为瞬时跳变；真实取消场景
  *   （display:none / content-visibility 冻结）下 end 缺席，由定时器释放回 auto
  *   （WKWebView 隐藏期渲染时钟冻结但 JS 定时器不受影响）
- * - 非 Tauri / happy-dom（无 ResizeObserver）零行为，测试经 stub 注入
+ * - 非 Tauri / happy-dom（RO 为空实现不回调）零行为，测试经 stub 注入
  */
 export function useHeightTransition(
   rootRef: Ref<HTMLElement | null | undefined>,

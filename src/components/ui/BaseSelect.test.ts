@@ -52,7 +52,7 @@ describe('BaseSelect 下拉生命周期', () => {
     await openDropdown(wrapper)
     expect(findPanel()).not.toBeNull()
 
-    const items = findPanel()!.querySelectorAll(':scope > div')
+    const items = findPanel()!.querySelectorAll('.menu-item')
     expect(items.length).toBe(2)
     ;(items[1] as HTMLElement).click()
     await nextTick()

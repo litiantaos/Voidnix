@@ -195,7 +195,7 @@ describe('clipboard View 图片钉图', () => {
 
     expect(await openMenu('钉图')).toBe(true)
 
-    const pinRow = [...document.querySelectorAll('[role="menu"] div')].find((el) =>
+    const pinRow = [...document.querySelectorAll('[role="menu"] .menu-item')].find((el) =>
       el.textContent?.includes('钉图'),
     )!
     pinRow.dispatchEvent(new MouseEvent('click', { bubbles: true }))

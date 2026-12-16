@@ -128,7 +128,7 @@ beforeEach(() => {
   ;(state as { focusCb?: unknown }).focusCb = null
   ;(state as { moveCb?: unknown }).moveCb = null
   state.invokes.length = 0
-  // happy-dom 无 ResizeObserver：stub（auto 模式 syncObserver 需要）
+  // happy-dom 的 ResizeObserver 为空实现不回调：stub（auto 模式 syncObserver 需要）
   vi.stubGlobal(
     'ResizeObserver',
     class {

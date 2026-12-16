@@ -239,7 +239,8 @@ function placeIndicator(animated: boolean) {
 
 onMounted(() => {
   placeIndicator(false)
-  // 行高随内容 / 容器宽度变化（副标题出现、换行）重落位；happy-dom 无 RO 跳过
+  // 行高随内容 / 容器宽度变化（副标题出现、换行）重落位；无 RO 的环境跳过
+  //（happy-dom 的 RO 为空实现，observe 不回调）
   if (typeof ResizeObserver !== 'undefined' && listBodyRef.value) {
     bodyObserver = new ResizeObserver(() => {
       scrollAnim?.()
