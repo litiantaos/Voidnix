@@ -1,9 +1,9 @@
 # 构建与发布
 
-在项目根目录操作。使用 macOS 26 或更高版本、带 Swift 6.2 的 Xcode、Rust stable（含 rustfmt 和 Clippy）、Python 3 和 Bun。更新测试和打包还需要 Minisign。
+在项目根目录操作。应用支持 macOS 26 及以上版本。构建使用 [指定版本的 Xcode](../.xcode-version) 及其自带的 Swift 和 macOS SDK、Rust stable（含 rustfmt 和 Clippy）、Python 3 和 Bun。本地访达、截屏和视频回放使用 FFmpeg 生成样例，更新测试和打包使用 Minisign。
 
 ```bash
-brew install minisign
+brew install ffmpeg minisign
 bun install --frozen-lockfile
 ```
 
@@ -11,11 +11,19 @@ bun install --frozen-lockfile
 
 [构建脚本](../scripts/native.sh) 统一生成扩展清单、资源和 UniFFI 绑定。各模式共用部分产物，同一工作目录内串行构建。输出位于 `.native/`。
 
+脚本优先选用 `/Applications/Xcode_<版本>.app`，否则检查 `DEVELOPER_DIR` 或系统当前选中的 Xcode，不切换系统默认版本。
+
+本地先运行 `bun run check:build`，两种构建都通过后再运行 `bun run precommit`。每次提交前须通过完整门禁。功能、界面交互、性能和打包演练在本地验收。
+
+推送到 `main` 或发起 PR 时，[CI](../.github/workflows/ci.yml) 从干净检出安装锁定依赖，依次运行 `bun run check:build` 和 `bun run test:core`。正式签名、打包和发布由版本标签触发。
+
 | 命令 | 用途 |
 | --- | --- |
 | `bun run dev` | 构建并启动预览，使用独立数据目录，默认不注册全局快捷键 |
 | `bun run build` | 只构建预览应用 |
-| `bun run precommit` | 检查 Swift 与 Rust 格式、Clippy、Rust 和 zsh 测试，串行执行原生回放 |
+| `bun run check:build` | 打印工具链版本，编译生产候选和验证应用，覆盖所有扩展及随包工具 |
+| `bun run test:core` | 检查 Swift 与 Rust 格式、Clippy，运行 Rust 单测和 zsh 集成测试 |
+| `bun run precommit` | 执行全部基础检查，再串行回放功能、视觉、动效、交互与长时负载 |
 | `bash scripts/native.sh test-host` | 复核宿主、存储、菜单与实例锁 |
 | `bash scripts/native.sh test-surface` | 使用隔离索引在屏幕外回放窗口交互 |
 | `bash scripts/native.sh test-visual` | 按中英文和明暗外观生成快照，检查布局、裁切和对齐 |

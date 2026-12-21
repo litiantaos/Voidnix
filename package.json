@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "bash scripts/native.sh run",
     "build": "bash scripts/native.sh build",
+    "check:build": "bash scripts/native.sh check-build",
+    "test:core": "bash scripts/native.sh test-core",
     "test": "bash scripts/native.sh test-all",
     "precommit": "bun run test",
     "package": "bash scripts/native.sh package",

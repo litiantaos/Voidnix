@@ -157,13 +157,12 @@
         for bar in bars {
           let r = box(bar)
           if let edge { drift = max(drift, abs(edge - r.minY)) }
-          guard let badge = bar.badge, let layer = badge.layer?.presentation() else {
+          guard let badge = bar.badge, !badge.isHidden, badge.subviews.isEmpty,
+            let layer = badge.layer?.presentation(), layer.opacity == 1, layer.contents != nil
+          else {
             visible = false
             continue
           }
-          visible =
-            visible && !badge.isHidden && layer.opacity == 1 && layer.contents != nil
-            && badge.subviews.isEmpty
           badgeDrift = max(badgeDrift, abs(box(badge).midY - r.midY))
         }
         for view in [loader, arrow] {

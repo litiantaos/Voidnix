@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   ci:
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 45
 
     steps:
@@ -31,9 +31,8 @@ jobs:
           workspaces: |
             src/app/engine
             extensions/zsh-autosuggestions/cli
-      - run: brew install minisign
       - run: bun install --frozen-lockfile
-      - name: 原生构建和回归
-        run: bun run precommit
-      - name: 确认生产编译路径
-        run: bash scripts/native.sh candidate
+      - name: 编译生产版和验证版
+        run: bun run check:build
+      - name: 静态检查、Rust 与终端测试
+        run: bun run test:core

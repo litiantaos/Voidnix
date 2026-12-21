@@ -13,5 +13,5 @@ macOS 启动器，使用 Swift、AppKit 和 Rust。用户操作见 [README](READ
 ## 交付检查
 
 - 修改行为时同步核对[中文](README.md)和[英文](README.en.md)说明。两版的章节、功能、示例、默认值和快捷键逐项对应。
-- 每次 `git commit` 前必须运行 `bun run precommit` 并全部通过，不得跳过或仅为通过检查改写预期。复核 `git diff`、`git diff --cached` 和新增文件。
+- 先用 `bun run check:build` 编译生产版和验证版。每次 `git commit` 前必须运行 `bun run precommit` 并全部通过，不得跳过或仅为通过检查改写预期。复核 `git diff`、`git diff --cached` 和新增文件。
 - 分开记录隔离回放、实机验证和未验证项。关注实际卡顿、泄漏和异常占用，避免用复杂实现换取微小收益。安装、提交和发布分别确认授权范围。

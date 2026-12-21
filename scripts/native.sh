@@ -2,6 +2,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD"
+xcode=$(<.xcode-version)
+if [[ -d "/Applications/Xcode_$xcode.app" ]]; then
+  export DEVELOPER_DIR="/Applications/Xcode_$xcode.app/Contents/Developer"
+fi
+selected=$(xcodebuild -version)
+if [[ "$selected" != "Xcode $xcode"$'\n'* ]]; then
+  echo "本项目需要 Xcode ${xcode}，请通过 DEVELOPER_DIR 指定。当前为 $selected" >&2
+  exit 1
+fi
 MACOSX_DEPLOYMENT_TARGET="$(plutil -extract LSMinimumSystemVersion raw src/app/macos/Info.plist)"
 export MACOSX_DEPLOYMENT_TARGET
 mode="${1:-run}"
@@ -11,15 +20,22 @@ checks=(
   test-screenshot test-windows test-proxy test-zsh test-status test-awake test-brew test-binding
   test-update test-visual bench test-memory test-surface test-heavy test-mixed
 )
-modes=(build run candidate verify package test-package test-all test-window test-notes "${checks[@]}")
+modes=(build run candidate verify check-build package test-package test-core test-all test-window test-notes "${checks[@]}")
 if [[ "$mode" == *[[:space:]]* || " ${modes[*]} " != *" $mode "* ]]; then
   echo "可用命令：scripts/native.sh [${modes[*]}]" >&2
   exit 2
 fi
 case "$mode" in
-  test-package|package)
-    bash scripts/native.sh candidate
-    bash scripts/native.sh verify
+  check-build|test-package|package)
+    echo "$selected"
+    xcrun swiftc --version
+    echo "macOS SDK $(xcrun --sdk macosx --show-sdk-version)"
+    failed=0
+    for target in candidate verify; do
+      bash scripts/native.sh "$target" || failed=1
+    done
+    if (( failed )); then exit 1; fi
+    if [[ "$mode" == check-build ]]; then exit 0; fi
     shift
     if [[ "$mode" == test-package ]]; then
       exec python3 -B scripts/native-package.py trial "$@"
@@ -29,7 +45,7 @@ case "$mode" in
 esac
 output="$root/.native"
 bun scripts/native-catalog.ts
-if [[ "$mode" == test-all ]]; then
+if [[ "$mode" == test-core || "$mode" == test-all ]]; then
   find src/app/macos src/ui src/ai/swift src/launcher/swift src/platform/macos/swift extensions/*/swift \
     -name '*.swift' -print0 | xargs -0 xcrun swift-format lint --strict --parallel Package.swift
   find src/app/engine/src src/{launcher,platform/macos}/rust src/ai src/runtime extensions/*/rust \
@@ -39,6 +55,11 @@ if [[ "$mode" == test-all ]]; then
   done
   cargo test --locked --manifest-path extensions/zsh-autosuggestions/cli/Cargo.toml
 fi
+case "$mode" in
+  test|test-core|test-all) (cd src/app/engine && cargo test --locked --lib) ;;
+esac
+if [[ "$mode" == test-core ]]; then exit 0; fi
+
 # 仅改发布库与随包工具中的源码路径，开发构建和测试保留原有诊断位置。
 build_rust_release() {
   local sep=$'\x1f' old="${RUSTFLAGS:-}" encoded
@@ -64,7 +85,6 @@ resources="$app/Contents/Resources"
 mkdir -p "$app/Contents/MacOS" "$resources" "$output/Engine" "$output/FFI"
 (
  cd src/app/engine
- if [[ "$mode" == test || "$mode" == test-all ]]; then cargo test --locked --lib; fi
  cargo build -q --locked --bin bindings --features bindings
  if (( ! verify )); then
    build_rust_release --lib
@@ -167,7 +187,9 @@ for item in "${checks[@]}"; do
   echo "运行 $item"
   log="$report/$item.log"
   if [[ "$item" == test ]]; then export VOIDNIX_METRICS=0; else export VOIDNIX_METRICS=1; fi
+  trap 'tail -n 40 "$log" >&2' EXIT
   run_check "$item" "$report" >"$log" 2>&1
+  trap - EXIT
   echo "通过 $item"
 done
 echo "原生验收全部通过，共 ${#checks[@]} 组"

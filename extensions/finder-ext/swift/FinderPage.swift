@@ -120,7 +120,7 @@ import Launcher
     var items = [Item]()
     func add(
       _ id: String, _ title: String, _ icon: String, _ subtitle: String = "",
-      perform: @escaping (FinderPage) -> Void
+      perform: @escaping @MainActor (FinderPage) -> Void
     ) {
       items.append(
         Item(title, subtitle, id: id, group: group, icon: icon) { [weak self] in

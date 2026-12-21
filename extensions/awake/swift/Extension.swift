@@ -190,7 +190,7 @@ private struct Preferences: Codable, Sendable {
     guard enabled else { return items }
     func submenu(
       _ title: String, _ value: Bool, _ options: [(Bool, String)],
-      _ change: @escaping (Bool) -> Void
+      _ change: @escaping @MainActor (Bool) -> Void
     ) {
       let text = options[value ? 1 : 0].1
       let parent = NSMenuItem(

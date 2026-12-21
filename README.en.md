@@ -147,6 +147,6 @@ Change appearance, language, launcher shortcut, launch at login, and menu bar vi
 
 ## Development
 
-The Swift and AppKit interface calls the Rust engine through UniFFI. Set up the toolchain in [Build and release](docs/release.md), then run `bun install --frozen-lockfile` and `bun run dev` from the project root for an isolated preview. Run `bun run precommit` before committing.
+The Swift and AppKit interface calls the Rust engine through UniFFI. Set up the toolchain in [Build and release](docs/release.md), then run `bun install --frozen-lockfile` and `bun run dev` from the project root for an isolated preview. Before committing, run `bun run check:build` followed by `bun run precommit`.
 
 [Architecture](docs/architecture.md) · [Website development](site/README.md) · [MIT license](LICENSE)

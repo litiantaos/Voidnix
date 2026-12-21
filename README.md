@@ -147,6 +147,6 @@ Voidnix 是一款原生 macOS 启动器，内置 26 个扩展。按 `Option+Spac
 
 ## 开发
 
-界面使用 Swift 和 AppKit，通过 UniFFI 调用 Rust 引擎。按[构建与发布](docs/release.md)准备工具链后，在项目根目录运行 `bun install --frozen-lockfile` 和 `bun run dev` 启动隔离预览。提交前运行 `bun run precommit`。
+界面使用 Swift 和 AppKit，通过 UniFFI 调用 Rust 引擎。按[构建与发布](docs/release.md)准备工具链后，在项目根目录运行 `bun install --frozen-lockfile` 和 `bun run dev` 启动隔离预览。提交前依次运行 `bun run check:build` 和 `bun run precommit`。
 
 [架构](docs/architecture.md) · [官网开发](site/README.md) · [MIT 许可证](LICENSE)

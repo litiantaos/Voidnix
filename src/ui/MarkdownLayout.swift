@@ -131,7 +131,7 @@ struct MarkdownLayout {
       gap += sameQuote ? -7.3 : 7.3
       after = 7.3
       if !sameQuote {
-        let top = 7.3 + (code ? 46.0 : 0) + (list == nil ? 0 : 2.8)
+        let top: CGFloat = 7.3 + (code ? 46 : 0) + (list == nil ? 0 : 2.8)
         lastQuote = (quote, decorations.count, top)
         decorations.append(
           Decoration(
