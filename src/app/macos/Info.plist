@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>com.litiantao.voidnix.native</string>
+  <key>CFBundleExecutable</key><string>NativeLauncher</string>
+  <key>CFBundleName</key><string>Voidnix Native</string>
+  <key>CFBundleIconFile</key><string>icon.icns</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSMinimumSystemVersion</key><string>26.0</string>
+  <key>LSEnvironment</key>
+  <dict>
+    <key>MallocSpaceEfficient</key><string>1</string>
+  </dict>
+  <key>NSAppleEventsUsageDescription</key><string>仅在你调用访达工具时，读取选中的文件和当前窗口的目录。</string>
+  <key>NSMicrophoneUsageDescription</key><string>仅在你开启录制麦克风后，录屏才会采集麦克风声音。</string>
+  <key>LSUIElement</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+</dict>
+</plist>

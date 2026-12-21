@@ -16,6 +16,7 @@ const description = t.layout.description
 const site = Astro.site ?? new URL('https://voidnix.app')
 // OG 分享图按语言双版本（render-og.mjs 生成）
 const og = new URL(lang === 'en' ? '/og-image-en.png' : '/og-image.png', site)
+const canonical = new URL(Astro.url.pathname, site)
 ---
 
 <!doctype html>
@@ -35,7 +36,7 @@ const og = new URL(lang === 'en' ? '/og-image-en.png' : '/og-image.png', site)
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:image" content={og.href} />
-    <meta property="og:url" content={site.href} />
+    <meta property="og:url" content={canonical.href} />
     <meta property="og:locale" content={t.layout.ogLocale} />
     {lang === 'en' && <meta property="og:locale:alternate" content="zh_CN" />}
     {lang === 'zh' && <meta property="og:locale:alternate" content="en_US" />}
@@ -44,7 +45,7 @@ const og = new URL(lang === 'en' ? '/og-image-en.png' : '/og-image.png', site)
     <meta name="twitter:description" content={description} />
     <meta name="twitter:image" content={og.href} />
 
-    <!-- hreflang 双语互指 -->
+    <link rel="canonical" href={canonical.href} />
     <link rel="alternate" hreflang="zh-CN" href={new URL('/', site).href} />
     <link rel="alternate" hreflang="en" href={new URL('/en/', site).href} />
 

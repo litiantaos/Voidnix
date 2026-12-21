@@ -1,7 +1,7 @@
 // 首启引导三维键盘图纸（WelcomeView 等距态）→ 静态 SVG，作 OG 分享图右侧背景。
-// 几何逐函数移植自 src/components/layout/WelcomeView.vue 的 f=0 等距终态、
+// 几何逐函数移植自 src/ui/Guide.swift 的 f=0 等距终态、
 // 默认键位（Alt 基）；改动键盘几何或默认键位时同步此脚本。
-// 颜色读 site tokens.css（产品 theme.css 经 sync:tokens 自动同步，单一源）。
+// 颜色取自官网的 src/styles/tokens.css。
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'

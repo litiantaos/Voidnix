@@ -1,144 +1,152 @@
 # Voidnix
 
-[简体中文](./README.md) | **English**
+**English** · [简体中文](README.md) · [Website](https://voidnix.app/en/) · [Download](https://github.com/litiantaos/Voidnix/releases)
 
-> The Chinese [README](./README.md) is the primary documentation.
-
-A launcher for macOS. Modular architecture, minimal design, native performance.
-
-Website: <https://voidnix.app>
+Voidnix is a native macOS launcher with 26 built-in extensions. Press `Option+Space` to find apps and files, search clipboard history, calculate, or convert currencies.
 
 ![Voidnix](site/public/og-image-en.png)
 
-## Tech Stack
+## Installation and permissions
 
-Tauri + Rust | Vue 3 + Vite + Bun | UnoCSS | Pinia | SQLite
+Requires Apple Silicon and macOS 26 or later. Download and open the disk image ending in `-darwin-aarch64-native.dmg`, then drag `Voidnix.app` to `/Applications`. If macOS blocks an unnotarized build, verify its source before going to “System Settings → Privacy & Security” and choosing “Open Anyway”.
 
-## User Guide
+Grant access as needed on first launch. Reopen the permissions panel anytime from “Settings → Welcome guide”.
 
-### Installation
+| Permission | Used for |
+| --- | --- |
+| Accessibility | Window management, translating selections, and Clean Mode. Listed as “Device Control and Data Access” in macOS 27 and “System & App Protection Override” in 27.3 and later |
+| Full Disk Access | Searching protected folders |
+| Screen & System Audio Recording | Screenshots, recordings, and window thumbnails |
 
-- Requires Apple Silicon and macOS 26 or later
-- Download the `.dmg` from the [latest Release](https://github.com/litiantaos/Voidnix/releases/latest), open it and drag `Voidnix` into the `/Applications` folder
-- The app is signed but not notarized, so Gatekeeper blocks the first launch by design: open **System Settings → Privacy & Security** and click **Open Anyway** — once is enough
-- The DMG is hosted on GitHub, and some extension dependencies (proxy core mihomo, video ffmpeg, etc.) are downloaded from GitHub when first enabled; mind your network environment
+## Launcher
 
-### Basics
+Voidnix runs in the menu bar without a Dock icon. Press the launcher shortcut again or switch to another window to hide it. The shortcuts below are the defaults.
 
-- Runs in the background after launch, no Dock icon
-- Lives in the menu bar; the icon is on by default and can be turned off in Settings. The menu groups app actions with extension sections: System Status is shown by default, while Proxy and Keep Awake sections are opted into in their own settings
-- `Option+Space` toggles the main window; it hides automatically on focus loss
-- `↑↓` move through the list, `Enter` run, `Escape` steps back a level: subview → module → main screen → hide window (after a cross-extension jump it returns to the source extension first)
-- `Cmd+Enter` shows the result action menu (apps, files/folders)
-- When a right-side accessory area is present, `Tab` moves focus between the search bar and its controls
+| Key | Action |
+| --- | --- |
+| `↑` `↓` · `Enter` | Move through the list and run the selection. Navigation wraps at either end |
+| `Cmd+Enter` | Open the actions menu for the selected app, file, or folder |
+| `Tab` · `Shift+Tab` | Move focus forward or backward between the search field and the controls on its right |
+| `Esc` | Go back one level, returning to the original tool after a handoff. On the home screen, hide the window |
 
-### Global Search
+### Search
 
-- The default list shows apps ranked by usage frequency, recently used screens, and a hint that opens the full tools list
-- As you type, apps, files/folders and extensions are searched; results are grouped apps → extensions → files → clipboard → web search
-- Type `/` to browse all tools
-- `//query` searches Google, `//b query` Bing, `//example.com` opens a link
+Leave the field blank for recent pages and frequently used apps. Type to search apps, tools, folders, files, and clipboard history. Type `/` to browse all tools and keep typing to filter them.
 
-### Calculator
+Type `//swift` to search Google, `//b swift` to search Bing, or `//example.com` to open a website directly.
 
-Type a math expression anywhere for an instant answer (e.g. `1+2*3`); `Enter` copies the result; open the module for history.
+### Quick answers
 
-### Currency
+Select a result from any of these tools and press `Enter`. A successful copy shows a notification and hides the launcher.
 
-Type an amount and currency for instant conversion (e.g. `100 USD`, `20000 JPY`); the module shows all currencies and reference rates.
+| Tool | Usage |
+| --- | --- |
+| Calculator | Type `1+2*3` in the launcher to calculate. Open the tool to revisit calculations you copied. |
+| Currency | Enter `100 USD` or `1万美元` (10,000 US dollars) in the launcher to convert. Open the tool for other currencies and reference rates. |
+| Base64 | Type `SGVsbG8=` in the launcher to decode it to `Hello`. Open the tool to encode text or decode shorter strings. |
+| Timestamp | Leave blank for the current time, or convert between dates and Unix timestamps in seconds or milliseconds. |
+| IP Info | Leave blank to look up your public IP, or enter an address to see its location and ISP. |
+| UUID | Each visit generates a new UUID v4 and a 21-character NanoID. |
 
-### IP
-
-Inside the module: an empty query shows your public IP; type an IP to look up its location.
-
-### Timestamp
-
-Inside the module: an empty query shows the current time; enter a Unix timestamp or a date to convert both ways.
-
-### UUID
-
-Generates UUID v4 / NanoID inside the module.
-
-### Base64
-
-Encode and decode text inside the module.
+## Notes and clipboard
 
 ### Notes
 
-`Option+N` opens a scratchpad. Content is saved as you type and restored on relaunch; it can be cleared in Settings. Every character is animated — typed characters pop in, deleted ones drift away, reflows slide into place, and the cursor trails elastically — including during IME composition.
+Press `Option+N` to take notes. Your text is saved automatically and restored on relaunch. Click the eye icon to toggle Markdown preview. You can copy individual code blocks from the preview and clear the note in Notes settings.
 
 ### Clipboard
 
-Text, images and files are recorded automatically in the background. `Option+C` opens the history with search, favorites, multi-select and editing; `Enter` pastes; retention is configurable in days.
+Press `Option+C` to search clipboard history or filter by type. Press `Enter` to paste. Use `Shift+↑` or `Shift+↓` to select multiple text entries or multiple files for pasting together. Press `Cmd+Enter` to open the menu and favorite an item, edit text, or pin an image. Image previews fit the available width and scroll vertically for tall images.
+
+Open the launcher with its shortcut within 3 seconds of copying text to prefill and select it. Adjust retention in Clipboard settings. Automatic cleanup preserves favorites.
+
+## Translation and AI
 
 ### AI Providers
 
-Manage AI endpoints, keys and models in one place. A provider must declare an OpenAI Chat Completions endpoint and can optionally add OpenAI Responses and Anthropic Messages endpoints, with multiple keys per provider; Zhipu shows its 5h / 7d quotas plus a 30-day usage curve, and DeepSeek shows the account balance. Translate, Agent and AI Gateway all read credentials from this hub — nothing is exported to your shell environment.
+Manage models and keys for Translate, Agent, and the gateway. Each new provider requires a Chat Completions URL and an API key. Responses and Anthropic Messages URLs are optional. Each provider supports multiple keys.
+
+Select a key and press `Cmd+Enter` to paste the key, endpoint, or model name. Check 5-hour and 7-day quotas and the last 30 days of usage for Zhipu, or the remaining balance for DeepSeek.
 
 ### Translate
 
-`Option+T` grabs the current selection and translates it, or you can type directly inside the module. Chinese↔English direction flips automatically; results can be spoken aloud; Youdao or AI engines can be configured, with multiple engines side by side. Requires Accessibility permission to read the selection (falling back to a simulated copy when the focused element exposes no selected text).
-
-### AI Gateway
-
-One local entry point for all your AI tools (off by default; enable it in the AI Gateway settings). Once running, it serves every configured provider and model on `http://127.0.0.1:8788`, speaks Anthropic Messages, OpenAI Responses and OpenAI Chat Completions, rotates keys when one is exhausted or rejected, and keeps a session pinned to one key so upstream prompt caches stay warm. Any compatible tool can point at that address with a placeholder key; use `voidnix-<tool>` as the key to label it in the live flow view. Claude Code can be taken over with one toggle, which rewires `~/.claude/settings.json` and restores it when disabled.
+Press `Option+T` to translate selected text, or type directly. The default direction switches automatically between Chinese and English. Configure Youdao or AI models to compare results side by side and hear translations read aloud.
 
 ### AI Agent
 
-`Option+A` opens chat with tool calling (web search with a Tavily key, command execution). Sessions are saved and restored across restarts; provider and model are configurable; commands ask for approval per call by default (can be turned off in Agent settings).
+Press `Option+A` to open a conversation. Type `/` to start a new chat, switch models, or browse history. Web search requires a Tavily API key. Conversations save automatically. Agent asks before each shell command by default. You can change this in Agent settings.
+
+### AI Gateway
+
+The gateway is off by default. Enable it and point clients that support the protocols above to `http://127.0.0.1:8788`. A placeholder key such as `voidnix-editor` identifies the client in the flow diagram. The gateway routes requests by model and rotates keys when a quota runs out.
+
+Enabling Claude Code integration backs up and updates the relevant settings in `~/.claude/settings.json`. Disabling it restores the managed entries.
+
+## Capture and files
 
 ### Screenshot
 
-`Option+S` captures a region, then lets you annotate it, run OCR and QR recognition, pin it to the screen, take a scrolling screenshot, or record the region (system audio / microphone, frame rate; stop from the screenshot shortcut or the menu bar). In the selection stage, press `F` for full screen, `C` to pick and copy a color, or `R` to restore the last selection. With the clip-editor toggle on (the default), a finished recording opens in the clip editor. Saves to Downloads by default; the path is configurable. Requires Screen Recording permission.
+Press `Option+S` to start a capture. Before selecting a region, press `F` for full screen, `C` to copy the color under the pointer, or `R` to restore the previous region. Annotate the selection, recognize text or QR codes, pin the image, or take a scrolling screenshot. Press `Enter` to copy.
+
+For region recording, choose the frame rate and audio sources. System audio is on and the microphone is off by default. Press the capture shortcut again or stop from the menu bar. Recordings go to Downloads and open in the editor by default. You can change both settings.
 
 ### Finder Tools
 
-`Option+F` copies paths, opens in Terminal, creates new files, toggles hidden files, and opens items with another app — inside Finder. With files selected you can also hand them to Video, Image or Archive. Requires Automation permission to control Finder (Accessibility for the hidden-file toggle).
+In Finder, press `Option+F` to copy a path, open Terminal, create a file, toggle hidden files, or choose an app. Send selected files directly to the video, image, or archive tools. Controlling Finder requires Automation access. Toggling hidden files also requires Accessibility.
 
-### Window Management
+### Video Tools
 
-Once enabled, moving the pointer to the top center of any screen summons the snap panel with custom sizes; in multi-screen setups the last group of the panel migrates windows across screens, with layouts computed relative to the window's screen. Requires Accessibility (device control) permission; without it, layouts fall back to Automation (Apple Events).
+Compress videos, convert formats, or extract audio. In the editor, combine clips from multiple sources, set in and out points, adjust speed, detect pauses, and export. Download FFmpeg on demand if it is missing.
 
-### Proxy
+### Image Tools
 
-Download the mihomo core → add subscriptions → enable (TUN mode; the first enable asks for the admin password, after which daily toggling runs without re-prompting). Switch nodes, test latency, and pick rule modes; connections / rules / logs are available from the search-bar accessory. An optional menu bar section shows the current node and toggles the connection.
-
-### Video Processing
-
-Compress, convert, or extract audio; the built-in clip editor trims with in/out points, multiple segments and sources, speed changes, pause detection and export. A static FFmpeg core is downloaded on demand when the system has none.
-
-### Image Processing
-
-Remove backgrounds (macOS Vision foreground segmentation — the same engine behind Photos' Lift Subject; an optional Bria cloud model handles hair and complex edges) and stitch images into long strips (horizontal / vertical, with spacing and overlap, unified sizing); copy or save results.
+Remove backgrounds locally with Vision, or configure a Bria token to upload images for cloud processing. Stitch images horizontally or vertically with a common height or width, and adjust gaps or overlap. Copy or save the result.
 
 ### Archive
 
-Compress files and folders to zip or 7z (optional AES-256 encryption) and extract zip / 7z / rar / tar / tar.gz / tar.bz2 / tar.xz / tar.zst / iso archives. An archive can be browsed without extracting, and system junk / hidden files can be filtered out.
+Create ZIP or 7z archives with optional AES-256 encryption. Browse and extract ZIP, 7z, RAR, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, TAR.ZST, and ISO files. Filter out system clutter and hidden files.
 
-### Terminal Autosuggestions
+## Windows and system
 
-Once enabled, zsh shows frecency-ranked suggestions from your history as you type: `→` accepts, `Tab` cycles alternatives, `Ctrl+X` toggles, `Ctrl+C` clears.
+### Window Manager
+
+Both panels are off by default. Enable them independently.
+
+- **Layout Panel** — Move the pointer to the top center of a display to choose a layout or custom size. With multiple displays, you can move windows between screens.
+- **Switcher Panel** — Press `Option+Tab` to cycle through recent windows, including minimized windows and those on other desktops. Hold `Option` and use the arrow keys to select. Release the modifier or press `Enter` to switch, or press `Esc` to cancel. You can also click a thumbnail.
 
 ### Keep Awake
 
-Keeps the system from sleeping, including with the lid closed; the first enable installs a small privileged helper and asks for the admin password once. The screen can follow the system or stay at zero brightness when the lid is open; with the lid closed you can let the display sleep or keep it at zero brightness for remote access. With the lid open, hold the left mouse button for 2 seconds (or use the menu/settings) to leave zero-brightness mode. Disables itself when the battery drops below 20%.
-
-### System Status
-
-An overview of device, CPU, memory, disk, battery, thermals, processes and network; a menu bar line (on by default) shows CPU / memory / temperature.
+First use requires administrator approval to install a helper. Keep your Mac awake even with the lid closed. With the lid open, choose system brightness or zero brightness. With the lid closed, choose display sleep or zero brightness. With the lid open, hold the left mouse button for 2 seconds to exit zero brightness. Keep Awake turns off when running on battery below 20%.
 
 ### Clean Mode
 
-Blanks the screen and locks keyboard and mouse (requires Accessibility permission to install the input tap). **Press and hold the left mouse button for 2 seconds** to exit.
+The screen goes black and keyboard and mouse input are blocked for cleaning. **Hold the left mouse button or press and hold the trackpad for 2 seconds to exit.**
+
+### System Status
+
+Inspect device details, CPU, memory, disk, battery, temperature, processes, and network activity. The menu bar shows a CPU, memory, and temperature summary by default.
+
+## Network and developer tools
+
+### Proxy
+
+Download mihomo, add a subscription, and enable the proxy. First use requires administrator approval. TUN handles IP traffic across the Mac. Switch nodes, test latency, use rule mode, and inspect connections, rules, and logs. An active proxy keeps running when you quit the app.
+
+### Terminal Autosuggestions
+
+Enabling suggestions adds a startup entry to `~/.zshrc`. New zsh windows suggest commands from history. Press `→` to accept, `Tab` to cycle, `Ctrl+X` to toggle suggestions, and `Ctrl+C` to clear the current input.
 
 ### Homebrew
 
-A package panel: browse installed formulae / casks and available upgrades, update with one click and automatic cleanup, start/stop/restart services, view package details (dependencies / dependents), and uninstall.
+Browse installed formulae and casks, dependencies, and available updates. Upgrade packages with automatic cleanup, uninstall packages, and start, stop, or restart services.
 
-### Settings
+## Settings
 
-Appearance and UI language, launch shortcut, launch at login, menu bar icon, check for updates, quit; "Welcome guide" replays the onboarding guide with its privacy permission panel (Screen Recording, Accessibility, Full Disk Access), and an advanced entry cleans up leftover Voidnix shell injections and legacy files.
+Change appearance, language, launcher shortcut, launch at login, and menu bar visibility. Check for updates or quit the app. Enable menu bar controls for Proxy and Keep Awake in their respective tools. “Clean up leftovers” removes Voidnix startup entries from `~/.zshrc` and `~/.zprofile` along with their backups.
 
-## License
+## Development
 
-[MIT](LICENSE)
+The Swift and AppKit interface calls the Rust engine through UniFFI. Set up the toolchain in [Build and release](docs/release.md), then run `bun install --frozen-lockfile` and `bun run dev` from the project root for an isolated preview. Run `bun run precommit` before committing.
+
+[Architecture](docs/architecture.md) · [Website development](site/README.md) · [MIT license](LICENSE)

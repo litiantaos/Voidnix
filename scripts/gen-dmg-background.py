@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """生成 DMG 安装背景（拖拽引导：一个箭头 + 一句话）。
 
-- 逻辑尺寸 660×400pt，与 tauri.conf.json bundle.macOS.dmg.windowSize 同步
+- 逻辑尺寸 660×400pt，与 assets/release.json dmg.windowSize 同步
 - @2x 输出 1320×800px + pHYs 144dpi：Finder 按内嵌 DPI 折算逻辑尺寸，retina 屏全分辨率渲染
 - 图标槽位不画进背景（Finder 渲染真实图标）：中心位与 dmg.appPosition / applicationFolderPosition 同步，
-  icon size 128 为 tauri-bundler 固定值
-- 改动布局须同步 tauri.conf.json 的 dmg 段，反向亦然
+  icon size 128 为 Finder 固定值
+- 改动布局须同步 assets/release.json 的 dmg 段，反向亦然
 
 bun run generate:dmg-bg
 """
@@ -18,7 +18,7 @@ SCALE = 2
 SS = 4  # 箭头超采样倍率（8x 物理 → LANCZOS 缩回 2x，圆角边缘平滑）
 W, H = 660, 400  # pt
 
-# 设计 token（与 src/styles/theme.css 浅色轨对齐）
+# 磁盘映像使用浅色背景，保持与 Finder 图标区的衔接。
 ACCENT = (61, 130, 240)  # --color-accent #3d82f0
 INK = (40, 40, 50)  # --shadow-ink
 TEXT_PRIMARY = (30, 35, 50, 0.92)  # --color-text-primary
@@ -31,7 +31,7 @@ DRAWABLE_H = 340
 
 SENTENCE = "将 Voidnix 拖入 Applications 文件夹"
 SENTENCE_CENTER = (330, 88)  # 光学中心
-SENTENCE_SIZE = 16  # pt，与 Finder 图标标签字号（tauri-bundler 固定 text size 16）同阶
+SENTENCE_SIZE = 16  # pt，与 Finder 图标标签字号（Finder 固定 text size 16）同阶
 
 # 箭头：两图标中心连线高度，图标内缘 244/416，长 120pt 居中，全形状圆角（尾端平头只圆角不圆帽）
 ARROW_Y = 210  # = 图标中心 y（dmg.appPosition.y）
@@ -45,7 +45,7 @@ ARROW_R_JOINT = 2  # 杆身 → 箭头过渡凹角
 ARROW_R_BACK = 3  # 箭头后角
 ARROW_R_TIP = 2.5  # 顶角
 
-OUT = "src-tauri/icons/dmg-background.png"
+OUT = "assets/dmg-background.png"
 
 
 def load_font(size_px):

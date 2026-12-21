@@ -1,0 +1,50 @@
+[
+  {
+    "key": "empty",
+    "text": ""
+  },
+  {
+    "key": "edit",
+    "text": "v0.8 迭代清单  ·  VOIDNIX\n\n打开主窗口，输入「剪贴板」或 //b hello。\n试试这几组字符  Swift + Rust  中文 · English  👩🏽‍💻 🍎  é\n\n1. Markdown Preview\n2. 逐字输入和撤销\n3. 弹出菜单后回到编辑区"
+  },
+  {
+    "key": "article",
+    "text": "# Voidnix 记事本\n\n**粗体**与 *Italic*，~~已完成~~、`let value = 3` 以及 [项目文档](https://example.org/guide)。\n\n## 为什么要预览\n\n把 Markdown 和原文放在同一个位置。Short text with **strong emphasis** and `inline code`.\n\n> 在同一段落里保留「中英文」和 **重点**。\n>\n> Another paragraph inside the quote.\n\n---\n\n### 下一步\n\n继续编辑内容。"
+  },
+  {
+    "key": "list",
+    "text": "## 明日安排\n\n- 记录想法\n- 整理笔记\n  - 分组和标签\n  - 收件箱 *Inbox*\n    1. 归档\n    2. 处理 **重要** 事项\n- 导出 `result.txt`\n\n1. Start from the beginning\n2. 查看预览\n3. 回到编辑区\n\n收工！"
+  },
+  {
+    "key": "code",
+    "text": "### A short example\n\n```swift\nlet item = 42\nif item > 0 {\n    print(\"Hello, \\(item)!\")\n}\n```\n\n代码块下方的第一段文字。复制按钮在标题栏右侧。\n\n```\nVoidnix    2026-12-20    1234567890\n```\n\n结束。"
+  },
+  {
+    "key": "table",
+    "text": "## 性能记录\n\n| 项目 | Sample | 状态 |\n| :--- | ---: | :---: |\n| 输入延迟 | 9 ms | **通过** |\n| 图片 | 3840 × 2160 | 测试中 |\n| 内存 | `35 MB` | 复查 |\n\n来自本地样本，仅用于排版验证。\n\n---\n\n#### Notes\n\nMeasure twice, ship once."
+  },
+  {
+    "key": "edit-wrap",
+    "text": "从「随手记」到项目清单。先在这里输入一段混合中英文和标点的文字，看自动换行的落点是否一致，接下来是 The quick brown fox jumps over the lazy dog and starts a new paragraph at the very end.\n\nSome entries need enough space to display a complete path, especially if it contains punctuation, square brackets [notes], or numbers (2026).\n\nhttps://example.org/voidnix/notes/reports/2026/12/21/screenshots/preview/reference/01-02-03-04-05-06-07-08-09-10-11-12-13-14.png"
+  },
+  {
+    "key": "tasks",
+    "text": "## Checklist\n\n- [x] Prepare a draft\n- [ ] 检查引用、列表与表格\n- [x] Run the **offline** suite\n\n### 排序\n\n8. 打开 `Notes`\n9. 记录一行\n10. Save as Markdown\n11. More details\n\n下一步见 [文档](https://example.org/)."
+  },
+  {
+    "key": "wrap",
+    "text": "## 测试换行与间距\n\n工作中常用的提问模板，包含 **粗体字样**、*斜体*、[项目文档](https://example.com/guide) 以及 `let position = CGPoint(x: 16, y: 0)`。我们希望它们自然换行。\n第二行有一个 soft break。  \n第三行前面有明确的换行。\n\n> A paragraph written in English with **emphasis**, a short `inline` example and enough words to continue on the next line inside a quote.\n\n- A deliberately long item in a list that should flow onto the next line and retain its indentation, including **strong text** and a link to [the guide](https://example.com/).\n- 下一项"
+  },
+  {
+    "key": "scroll",
+    "text": "## 超出可视区域的代码\n\n```txt\n0123456789abcdefghijklmnopqrstuvwxyz/ABCDEFGHIJKLMNOPQRSTUVWXYZ/0123456789abcdefghijklmnopqrstuvwxyz/ABCDEFGHIJKLMNOPQRSTUVWXYZ/\n01 Swift\n02 AppKit\n03 Rust\n04 记录\n05 预览\n06 编辑\n07 复制\n08 切换\n09 窗口\n10 Press Return\n11 Press Tab\n12 Press Escape\n13 end\n```\n\n独立滚动区域下方的段落。"
+  },
+  {
+    "key": "mixed",
+    "text": "## 复查清单\n\n> **步骤**\n>\n> - 第一项\n> - 第二项有 `code`\n\n1. 一个列表项\n\n   这里是该项的延续段落。\n\n2. 下一项\n\n---\n\n| 工具 | 说明 |\n| --- | --- |\n| Voidnix | **Swift** 和 `Rust` |\n\n窗口底部"
+  },
+  {
+    "key": "long",
+    "text": "## 一份长笔记\n\n### 1. 今日记录\n\n在编辑器里写一段有 **重点** 和 `code` 的文字，再回到预览。Line 1 in the notebook.\n\n- 待办 1\n- 完成后记得复查\n\n> 这是第 1 段引用。\n\n### 2. 今日记录\n\n在编辑器里写一段有 **重点** 和 `code` 的文字，再回到预览。Line 2 in the notebook.\n\n- 待办 2\n- 完成后记得复查\n\n> 这是第 2 段引用。\n\n### 3. 今日记录\n\n在编辑器里写一段有 **重点** 和 `code` 的文字，再回到预览。Line 3 in the notebook.\n\n- 待办 3\n- 完成后记得复查\n\n> 这是第 3 段引用。\n\n### 4. 今日记录\n\n在编辑器里写一段有 **重点** 和 `code` 的文字，再回到预览。Line 4 in the notebook.\n\n- 待办 4\n- 完成后记得复查\n\n> 这是第 4 段引用。\n\n### 5. 今日记录\n\n在编辑器里写一段有 **重点** 和 `code` 的文字，再回到预览。Line 5 in the notebook.\n\n- 待办 5\n- 完成后记得复查\n\n> 这是第 5 段引用。\n\n### 6. 今日记录\n\n在编辑器里写一段有 **重点** 和 `code` 的文字，再回到预览。Line 6 in the notebook.\n\n- 待办 6\n- 完成后记得复查\n\n> 这是第 6 段引用。\n\n---\n\n全文结束 · End of document"
+  }
+]

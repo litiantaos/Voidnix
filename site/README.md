@@ -1,86 +1,32 @@
 # Voidnix 官网
 
-单页落地页，独立 Astro 子项目。视觉即产品——token 直接从主应用 `src/styles/theme.css` 自动同步（`scripts/sync-tokens.mjs`），纯 CSS 复刻启动器界面，无外部截图依赖。
-
-## 目录
-
-```
-site/
-├── astro.config.mjs          # 静态输出，inlineStylesheets: auto
-├── public/
-│   ├── favicon.png           # 站点图标
-│   ├── og-image.png          # 1200×630 社交分享图·中文（脚本生成）
-│   └── og-image-en.png       # 同上·英文（render-og.mjs 注入 en 文案）
-├── scripts/
-│   ├── sync-tokens.mjs      # 产品 theme.css → tokens.css token 同步（dev/build 前置）
-│   ├── capture-demo.mjs     # Demo 动画逐帧捕获 → MP4/WebM（可选，社交分享用）
-│   ├── og-source.html        # OG 源稿（浏览器渲染 1200×630，右侧键盘图纸背景）
-│   ├── gen-og-keyboard.mjs  # 首启引导等距键盘几何移植 → og-keyboard.svg（OG 背景素材）
-│   └── render-og.mjs         # Playwright 截图脚本
-└── src/
-    ├── components/           # PageContent / Hero / DemoStage / Philosophy / Capabilities / ExtensionMatrix / InstallNotes / Footer / Wordmark
-    │   └── demo/             # DemoStage 实现主体（demo-utils.ts 常量与数学工具 / demo-scenes.ts 分段渲染器 / demo-player.ts 播放器 / demo-stage.css 舞台样式）
-    ├── data/extensions.ts    # 扩展矩阵便捷访问器（数据在 i18n 字典）
-    ├── i18n/
-    │   ├── translations.ts   # 页面级双语字典（zh 类型源，en 同构校验）
-    │   └── demo.ts           # Demo 动画双语文案
-    ├── layouts/BaseLayout.astro
-    ├── pages/
-    │   ├── index.astro       # 中文首页（/）
-    │   ├── demo.astro        # 中文 demo（/demo）
-    │   └── en/               # 英文路由（/en/、/en/demo）
-    └── styles/{tokens,global}.css
-```
-
-## 国际化（i18n）
-
-中英双语，URL 前缀路由：`/`（中文，默认）与 `/en/`（英文）。
-
-**架构**：
-
-- `src/i18n/translations.ts` — 页面级文案单一源。`zh` 对象为类型源，`en: typeof zh` 编译期保证完整性。`getDict(lang)` 返回该语言全部文案。
-- `src/i18n/demo.ts` — Demo 动画专属文案（字幕 / 搜索框 / Agent 对话 / 控制按钮等），浏览器端按 `data-lang` 属性取值。
-- 各组件接收 `lang` prop，内部 `const t = getDict(lang)` 取文案。
-- DemoStage 设 `data-lang` 属性，demo-scenes / demo-player 读此属性选择语言。
-- 语言切换：Hero nav 内链接，中文页显示「EN」指向 `/en/`，英文页显示「中文」指向 `/`。
-- SEO：`<html lang>` / `og:locale` / `hreflang` 双语互指均按语言输出。
-
-**新增/修改文案**：统一改 `translations.ts`（页面级）或 `demo.ts`（动画级）。`en` 缺 key 时 TS 报错。
-
-## 开发
+官网是独立的 Astro 静态站点，依赖和构建目录与应用分开。
 
 ```bash
-bun install
-bun run dev        # 本地预览
-bun run build      # 产出 dist/
-bun run preview    # 预览构建产物
+cd site
+bun install --frozen-lockfile
+bun run dev
 ```
 
-类型检查需另装：`bun add -d @astrojs/check typescript` 后 `bun run check`。
+中文与英文首页分别位于 `/` 和 `/en/`，独立演示页位于 `/demo` 和 `/en/demo`。用 `bun run build` 生成 `dist/`，用 `bun run preview` 预览构建结果。部署配置见 [vercel.json](vercel.json)。
 
-## 重新生成 OG 图
+## 内容与外观
 
-`og-image.png`（中文）与 `og-image-en.png`（英文，`render-og.mjs` 渲染前注入文案替换——英文标题经 `<br>` 两行，与 site i18n hero 对齐；`BaseLayout` 按语言引用）由 Playwright 对 `scripts/og-source.html` 截图得到，信息行两行纵排（desc / feats）为双语共用的源稿布局。背景是首启引导三维键盘图纸（大幅右置、墨迹贴画布右缘），叠加左→右透明渐变（CSS mask，起点保留 10% 浅水印不降至全透、右侧全显）：`gen-og-keyboard.mjs` 逐函数移植 `src/components/layout/WelcomeView.vue` 的等距几何（f=0 等距终态、默认 Alt 基键位），颜色读 `tokens.css` 烘焙，生成 `scripts/og-keyboard.svg`（生成物但提交，加入 `.prettierignore` 保持确定性）；改动键盘几何或默认键位时同步移植。一键重生成（含 token 同步，双语两图）：
+- [页面字典](src/i18n/translations.ts) 以中文定义结构，英文保持同构。组件通过 `getDict(lang)` 读取文案。演示字幕和交互示例集中在[演示字典](src/i18n/demo.ts)。
+- [主题初始化](src/components/ThemeInit.astro) 在首帧前解析系统、浅色或深色偏好。[设计变量](src/styles/tokens.css) 管理颜色、间距、圆角和动效。样式变更后核对两种语言和明暗外观。
+- [版本入口](src/components/Hero.astro) 默认显示「查看版本」并指向 GitHub Releases。最新发布包含 `Voidnix-<版本>-darwin-aarch64-native.dmg` 时才显示下载按钮并直链该文件。变更包名时同步核对[发布流程](../docs/release.md)。
 
-```bash
-bun run generate:og
-```
+## 交互演示
 
-`playwright` 是 site 自身 devDependency（独立 bun.lock / node_modules，`bun install` 即装），另需已安装 chromium。改了 OG 源稿或 Wordmark 后重跑一次。
+[舞台](src/components/DemoStage.astro) 用 HTML 和 CSS 绘制搜索、剪贴板、Agent、截屏、窗口管理和访达工具。页面运行时直接渲染各帧。
 
-## 设计
+- [时间轴](src/components/demo/demo-utils.ts) 定义帧率和分段。[渲染器](src/components/demo/demo-scenes.ts) 根据段号和帧号绘制，换段时重置舞台。拖动进度、回放与逐帧导出应得到相同画面。
+- [播放器](src/components/demo/demo-player.ts) 支持分段、连播、暂停和拖动。系统开启减少动态效果时显示静态搜索画面。`?capture=1` 下由 `window.__renderFrame(frame)` 驱动渲染。
+- 调整段序、时长或帧率时，同步修改[导出脚本](scripts/capture-demo.mjs)中的 `SEG_DURS` 和 `FPS`。验证首尾循环和跨段切换时无上段残影。
 
-token 从产品 `src/styles/theme.css` 自动同步（`scripts/sync-tokens.mjs`）：`dev` / `build` 前置自动运行，提取 `:root` + `:root[data-theme="dark"]` 的 CSS 自定义属性，深色选择器与产品同构原样保留。官网专属 token（布局 `--content-max` / DemoStage mock 场景 / 雾团透明度补偿）在 `tokens.css` 末尾 SITE_ONLY 区块维护。
+## 生成素材
 
-深色模式：`ThemeInit.astro` 内联脚本在首帧前解析三态偏好（`localStorage('voidnix-site-theme')`：auto 跟随系统 / light / dark）写入 `<html data-theme>`，Hero 导航栏按钮循环切换并联动 `theme-color` meta；无 JS 环境回退浅色。
+以下命令在 `site/` 内运行，需 Node.js 和 Playwright Chromium。首次使用运行 `bunx playwright install chromium`。
 
-排版：正文走内置 Noto Sans（`site/public/fonts/` 拉丁可变字体单文件，@font-face 在 `global.css`，SITE_ONLY 覆写 `--font-sans` 不继承产品 mono 优先），CJK 回退系统 PingFang SC；技术性内容显式 `--font-mono`——快捷键标签、路径与文件名、终端与命令输出、尺寸标注、数值徽标、Hero 规格行（DemoStage 启动器 mock 复刻产品 mono，由 `demo-stage.css` 显式声明）。
-
-## 部署
-
-静态输出，`dist/` 可直接托管。已接入 Vercel（GitHub 集成自动部署）：
-
-- **触发**：`git push origin main`（仅 `site/` 内改动）自动触发 Vercel 构建
-- **域名**：`https://voidnix.app`（CNAME 指向 Vercel）
-- **配置**：`vercel.json`（Astro / `astro build` / `dist`）
-- 项目地址：https://vercel.com/litiantao/voidnix
+- `bun run generate:og` 按[分享图源稿](scripts/og-source.html)生成中英文分享图。修改[引导键盘](../src/ui/Guide.swift)的几何或默认键位时，同步调整[键盘生成器](scripts/gen-og-keyboard.mjs)。一并检查并提交 `scripts/og-keyboard.svg`、`public/og-image.png` 和 `public/og-image-en.png`。
+- `bun run generate:demo` 可选，需 FFmpeg 和空闲的 `4399` 端口。导出的 `public/demo.mp4` 与 `public/demo.webm` 仅供分享，无需入库。

@@ -1,6 +1,5 @@
 /*
- * 官网设计 token——从产品 src/styles/theme.css 自动同步（勿手改）。
- * bun run sync:tokens 重新生成。
+ * 官网颜色、间距和演示组件的样式变量。
  *
  * 深色与产品同构走 :root[data-theme="dark"]，由 ThemeInit 内联脚本写入
  * data-theme（三态：auto 跟随系统 / light / dark，localStorage 持久化）。

@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, refactor/v2]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -13,7 +13,7 @@ concurrency:
 jobs:
   ci:
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@v7
@@ -28,67 +28,12 @@ jobs:
       - name: 缓存 Rust 依赖
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
-
-      - name: 安装前端依赖
-        run: bun install
-
-      # ── 代码风格（前端 + Rust）──
-      - name: 前端代码风格检查（Prettier + ESLint）
-        run: bun run lint:check
-
-      - name: Rust 代码风格检查（rustfmt）
-        run: |
-          cargo fmt --manifest-path src-tauri/Cargo.toml --check
-          cargo fmt --manifest-path extensions/zsh-autosuggestions/native/Cargo.toml --check
-
-      # ── 类型 + 静态分析 ──
-      - name: 类型检查（vue-tsc 严格模式）
-        run: bun run typecheck
-
-      - name: Rust clippy（-D warnings）
-        run: |
-          cargo clippy --manifest-path src-tauri/Cargo.toml --lib -- -D warnings
-          cargo clippy --manifest-path extensions/zsh-autosuggestions/native/Cargo.toml --all-targets -- -D warnings
-
-      # ── 漂移校验 ──
-      - name: 扩展同步产物校验（extensions.rs + windowViews 漂移）
-        run: bun run check:extensions
-
-      - name: 命令名双向差集 + 裸 invoke 检测
-        run: bun run check:commands
-
-      - name: agent 安全底线 Rust↔TS 一致校验
-        run: bun run check:agent-bounds
-
-      - name: window-manager 尺寸边界 Rust↔TS 一致校验
-        run: bun run check:wm-bounds
-
-      - name: 扩展 meta.order 唯一校验
-        run: bun run check:extension-orders
-
-      - name: 扩展子视图显示名完整 / 唯一校验
-        run: bun run check:extension-subviews
-
-      - name: 裸 open 调用检测（Rust 侧必须经 open_command）
-        run: bun run check:open-commands
-
-      # ── 单元测试 ──
-      - name: 前端单元测试（Vitest）
-        run: bun run test
-
-      - name: Rust 单元测试
-        run: |
-          cargo test --manifest-path src-tauri/Cargo.toml --lib
-          cargo test --manifest-path extensions/zsh-autosuggestions/native/Cargo.toml
-
-      # ── E2E（Playwright，纯 web 场景对 Vite dev server）──
-      - name: 安装 Playwright 浏览器（Chromium 全量 + WebKit 视觉回归）
-        run: bunx playwright install --with-deps chromium webkit
-
-      - name: E2E 测试（Playwright / Chromium）
-        run: bun run test:e2e
-
-      # 生产运行时是 WKWebView：视觉契约（检查更新弹窗、进度组几何）在 WebKit 复跑
-      - name: E2E 视觉回归（Playwright / WebKit）
-        run: bunx playwright test e2e/specs/update.spec.ts e2e/specs/progress-group.spec.ts --browser=webkit
+          workspaces: |
+            src/app/engine
+            extensions/zsh-autosuggestions/cli
+      - run: brew install minisign
+      - run: bun install --frozen-lockfile
+      - name: 原生构建和回归
+        run: bun run precommit
+      - name: 确认生产编译路径
+        run: bash scripts/native.sh candidate

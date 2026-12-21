@@ -10,11 +10,11 @@ const { lang = 'zh' } = Astro.props
 const t = getDict(lang)
 
 const GITHUB = 'https://github.com/litiantaos/Voidnix'
-const RELEASES = GITHUB + '/releases/latest'
+const RELEASES = GITHUB + '/releases'
 ---
 
 <section class="hero" id="top">
-  <!-- Mica 雾团：复刻产品 mica-shell 两团缓慢漂移的冷蓝光晕 -->
+  <!-- 与启动器一致的冷色光晕 -->
   <div class="fog" aria-hidden="true">
     <span class="fog-a"></span>
     <span class="fog-b"></span>
@@ -53,8 +53,10 @@ const RELEASES = GITHUB + '/releases/latest'
       <p class="hero-slogan reveal">{t.hero.slogan}</p>
 
       <div class="hero-cta reveal">
-        <a id="download-btn" href={RELEASES} class="btn btn-primary" target="_blank" rel="noopener">
-          <i class="ri-download-2-line"></i> {t.hero.download}
+        <a id="download-btn" href={RELEASES} class="btn btn-primary" target="_blank" rel="noopener"
+          data-download={t.hero.download}>
+          <i class="ri-price-tag-3-line" aria-hidden="true"></i>
+          <span>{t.hero.releases}</span>
         </a>
         <a href={GITHUB} class="btn btn-ghost" target="_blank" rel="noopener">
           <i class="ri-github-fill"></i> GitHub
@@ -77,19 +79,21 @@ const RELEASES = GITHUB + '/releases/latest'
 </section>
 
 <script>
-  // 直链最新 release 的 dmg（版本无关），失败回退 releases 页
-  const btn = document.getElementById('download-btn')
+  // 只直链与发布标签同版本的 Apple Silicon 安装包。
+  const btn = document.querySelector<HTMLAnchorElement>('#download-btn')
   if (btn) {
     fetch('https://api.github.com/repos/litiantaos/Voidnix/releases/latest')
       .then((r) => r.json())
       .then((data) => {
-        const assets = data.assets ?? []
-        const dmg =
-          assets.find((a) => /aarch64\.dmg$/.test(a.name)) ??
-          assets.find((a) => /\.dmg$/.test(a.name))
+        const version = /^v(\d+\.\d+\.\d+)$/.exec(data.tag_name)?.[1]
+        if (!version) return
+        const name = 'Voidnix-' + version + '-darwin-aarch64-native.dmg'
+        const dmg = data.assets?.find((asset: { name: string }) => asset.name === name)
         if (dmg?.browser_download_url) {
           btn.href = dmg.browser_download_url
           btn.removeAttribute('target')
+          btn.querySelector('i')!.className = 'ri-download-2-line'
+          btn.querySelector('span')!.textContent = btn.dataset.download!
         }
       })
       .catch(() => {})

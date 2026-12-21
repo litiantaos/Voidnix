@@ -4,13 +4,12 @@
   "type": "module",
   "version": "0.1.0",
   "scripts": {
-    "dev": "node scripts/sync-tokens.mjs && astro dev",
-    "start": "node scripts/sync-tokens.mjs && astro dev",
-    "build": "node scripts/sync-tokens.mjs && astro build",
+    "dev": "astro dev",
+    "start": "astro dev",
+    "build": "astro build",
     "preview": "astro preview",
     "check": "astro check",
-    "sync:tokens": "node scripts/sync-tokens.mjs",
-    "generate:og": "node scripts/sync-tokens.mjs && node scripts/gen-og-keyboard.mjs && node scripts/render-og.mjs",
+    "generate:og": "node scripts/gen-og-keyboard.mjs && node scripts/render-og.mjs",
     "generate:demo": "node scripts/capture-demo.mjs"
   },
   "dependencies": {

@@ -1,0 +1,53 @@
+[
+  {
+    "content": "Voidnix · 记事本与剪贴板",
+    "source": "Notes",
+    "favorite": true
+  },
+  {
+    "content": "#5086CA",
+    "source": "Figma"
+  },
+  {
+    "content": "第一行记录\nSecond line · 12 px\n第三行记录",
+    "source": "Voidnix",
+    "favorite": true
+  },
+  {
+    "content": "/tmp/Design/界面交互规范.pdf",
+    "kind": "file",
+    "source": "Finder",
+    "size": 1208301
+  },
+  {
+    "content": "one\ntwo\nthree\nfour\nfive\nsix\n七",
+    "source": "TextEdit"
+  },
+  {
+    "content": "rgb(17, 92, 155)",
+    "source": "Sketch"
+  },
+  {
+    "content": "/tmp/Review/第二轮验收报告.md",
+    "kind": "file",
+    "source": "Finder",
+    "size": 16384
+  },
+  {
+    "content": "curl\nhttps://example.org/docs\n--compressed",
+    "source": "Terminal",
+    "favorite": true
+  },
+  {
+    "content": "This is a long paragraph with Swift, Rust, AppKit, and 中文。inbox/review/build_00001983_01234567890123456789012345678901234567890123456789012345678901234567891234567890123456789",
+    "source": "TextEdit"
+  },
+  {
+    "content": "rgba(230, 54, 128, 0.75)",
+    "source": "Sketch"
+  },
+  {
+    "content": "最终检查清单",
+    "source": "Notes"
+  }
+]

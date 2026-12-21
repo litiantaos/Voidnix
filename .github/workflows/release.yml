@@ -16,101 +16,59 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
 
-      - name: 安装 Rust 工具链
+      - name: 安装 Rust 工具链（含 rustfmt + clippy）
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
       - name: 缓存 Rust 依赖
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
-
-      - name: 安装前端依赖
-        run: bun install
-
-      # 显式 fail-fast（与构建内重复）：下方 beforeBuildCommand 的 `bun run build` 首段同样
-      # 执行 check:drift，漂移即构建失败、不会静默缺注册；本步骤仅数秒，价值在于凭证注入前
-      # 以独立步骤暴露，且不依赖 build 脚本的组成。
-      - name: 漂移校验（构建完整性）
-        run: bun run check:drift
-
-      # 其余校验不以独立步骤重复 main CI（ci.yml）：tag 指向的 commit 与 main 同源，push 时
-      # main CI 已全量执行，重跑纯属第二套编译（实测约 6 分钟，主因 Rust 测试的 test profile
-      # 第二套编译）。lint/typecheck 仍随 beforeBuildCommand 的 `bun run build` 在构建内执行
-      # （lint 为写盘版）；真正不再门控 release 的是 fmt/clippy/单元测试/e2e——发布纪律为
-      # tag 仅打在本地 precommit 全绿的 commit 上，构建期错误仍由打包拦截。
-
-      # 凭证经 GITHUB_ENV 按组（签名三件套 / 公证三件套）配齐才注入：GitHub 对未配置的
-      # secrets 注入空字符串，tauri-bundler 以 var_os 判定会把空串当已配置（空凭证走
-      # codesign/notarytool 硬失败），缺省则 bundler 自动退回跳过（仅警告）
-      - name: 注入 macOS 签名与公证凭证
+          workspaces: |
+            src/app/engine
+            extensions/zsh-autosuggestions/cli
+      - run: brew install minisign
+      - run: bun install --frozen-lockfile
+      - name: 核对版本和构建原生候选
+        run: |
+          test "$GITHUB_REF_NAME" = "v$(plutil -extract version raw package.json)"
+          python3 -m pip --isolated install --only-binary=:all: --target .native/dmg-tools -r scripts/native-package-requirements.txt
+          bash scripts/native.sh candidate
+          bash scripts/native.sh verify
+      - name: 导入本次任务使用的签名证书
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          p12="$RUNNER_TEMP/sign.p12"
+          trap 'rm -f "$p12"' EXIT
+          printf '%s' "$APPLE_CERTIFICATE" | base64 -D > "$p12"
+          password="$(openssl rand -hex 24)"
+          chain="$RUNNER_TEMP/native.keychain-db"
+          security create-keychain -p "$password" "$chain"
+          security unlock-keychain -p "$password" "$chain"
+          security import "$p12" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -k "$chain"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$chain"
+          security list-keychains -d user -s "$chain"
+      - name: 签名、验证更新包并回读磁盘映像
+        env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          VOIDNIX_SIGNING_KEY: ${{ secrets.VOIDNIX_SIGNING_KEY }}
+          VOIDNIX_SIGNING_PASSWORD: ${{ secrets.VOIDNIX_SIGNING_PASSWORD }}
+        run: python3 -B scripts/native-package.py release
+      - name: 清理签名钥匙串
+        if: always()
         run: |
-          if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_CERTIFICATE_PASSWORD" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
-            {
-              # 证书为多行 base64，须用分隔符语法写入
-              echo "APPLE_CERTIFICATE<<EOF"
-              printf '%s\n' "$APPLE_CERTIFICATE"
-              echo "EOF"
-              echo "APPLE_CERTIFICATE_PASSWORD=$APPLE_CERTIFICATE_PASSWORD"
-              echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY"
-            } >> "$GITHUB_ENV"
-          fi
-          if [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
-            echo "APPLE_ID=$APPLE_ID" >> "$GITHUB_ENV"
-            echo "APPLE_PASSWORD=$APPLE_PASSWORD" >> "$GITHUB_ENV"
-            echo "APPLE_TEAM_ID=$APPLE_TEAM_ID" >> "$GITHUB_ENV"
-          fi
-
-      # 先 draft、后校验、再发布：本步骤内即建 Release 并上传产物，签名断言位于其后——非 draft
-      # 时断言失败 Release 已公开且立即成为 updater 的 latest，硬拦形同虚设；draft 对用户与
-      # updater 不可见，断言通过后由末步转正式。
-      - name: 构建并打包（zsh binary 经 bundle.resources 自动嵌入）
-        id: build
-        uses: tauri-apps/tauri-action@v0
+          chain="$RUNNER_TEMP/native.keychain-db"
+          if [[ -f "$chain" ]]; then security delete-keychain "$chain"; fi
+      - name: 发布已验证的原生归档
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # DMG 背景与图标定位经 Finder AppleScript 写入 .DS_Store：bundler 检测到 CI
-          # 环境默认跳过该步骤（--skip-jenkins），产物将无拖拽引导，须显式忽略 CI 检测
-          # （取值必须为 true，实测 1 无效）
-          TAURI_BUNDLER_DMG_IGNORE_CI: true
-          # macOS 签名/公证凭证由前置步骤按组注入：签名配齐则开发者证书签名，
-          # 公证配齐则自动公证 + staple（macOS 15+ 辅助功能/屏幕录制 API 要求公证，
-          # 未公证应用含 Apple Development 证书签名——系统设置开关打开也不生效）
-        with:
-          tagName: ${{ github.ref_name }}
-          releaseName: ${{ github.ref_name }}
-          releaseDraft: true
-          prerelease: false
-          includeUpdaterJson: true
-
-      # adhoc 硬拦（同 deploy.sh 防线）：TCC 权限模型依赖非 adhoc 签名，secrets 漂移
-      # 导致的静默退化必须在发布前暴露——此时 Release 仍是 draft，失败即停在不可见态
-      - name: 校验产物签名（拦截 adhoc 回归）
+          GH_TOKEN: ${{ github.token }}
         run: |
-          APP="src-tauri/target/release/bundle/macos/Voidnix.app"
-          codesign --verify --deep --strict "$APP"
-          SIG_DUMP="$(codesign -dvv "$APP" 2>&1)"
-          echo "$SIG_DUMP" | grep -E "Identifier|TeamIdentifier|Authority=Developer|flags"
-          echo "$SIG_DUMP" | grep -q "TeamIdentifier=NB22FJ9QD3" \
-            || { echo "错误：签名退化为 adhoc（缺少 TeamIdentifier=NB22FJ9QD3），TCC 权限将失效"; exit 1; }
-          # 公证三件套齐备（前置凭证步骤已注入 GITHUB_ENV）时 bundler 已自动公证 + staple，断言
-          # ticket；判定与 deploy.sh 同款——仅凭 APPLE_TEAM_ID 会对未公证产物断言失败
-          if [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
-            xcrun stapler validate "$APP"
-          fi
-
-      # 上一步失败则本步不执行（步骤默认 success() 条件），Release 停留 draft
-      - name: 发布 Release（签名校验通过后 draft 转正式）
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${{ steps.build.outputs.releaseId }}" \
-            -F draft=false --jq '.html_url'
+          set -euo pipefail
+          cd .native/packages/release-*
+          shasum -a 256 -c SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --draft *.dmg *.app.tar.gz *.sig native.json SHA256SUMS
+          gh release edit "$GITHUB_REF_NAME" --draft=false
