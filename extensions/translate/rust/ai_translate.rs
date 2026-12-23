@@ -1,4 +1,4 @@
-use crate::runtime::llm::{self, LlmMessage};
+use crate::ai::{self, LlmMessage};
 
 use super::lang_utils::{
     build_system_prompt, detect_source_lang_name, lang_code_to_name, render_prompt,
@@ -65,7 +65,7 @@ pub fn clean_translation(raw: &str) -> String {
 }
 
 struct PrepareResult {
-    safe_endpoint: String,
+    safe_endpoint: reqwest::Url,
     system_content: String,
     rendered: String,
 }
@@ -82,7 +82,7 @@ fn prepare_ai_translate(
         return Err("文本不能为空".to_string());
     }
 
-    let safe_endpoint = llm::validate_ai_request(endpoint, model, api_key)?;
+    let safe_endpoint = ai::validate_ai_request(endpoint, model, api_key)?;
 
     let to_lang_code = smart_target_lang(text, target_lang.unwrap_or("zh"));
     let from_lang_name = detect_source_lang_name(text);
@@ -123,8 +123,8 @@ pub(super) async fn stream(
     ];
 
     let extra = no_thinking_body();
-    llm::stream_chat_request(
-        llm::StreamConfig {
+    ai::stream_chat_request(
+        ai::StreamConfig {
             endpoint: &p.safe_endpoint,
             api_key: &api_key,
             model: &model,

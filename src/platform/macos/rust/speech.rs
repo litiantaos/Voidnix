@@ -19,6 +19,8 @@ use tokio::sync::{oneshot, OnceCell};
 
 use crate::runtime::lock_or_recover;
 
+const SAY: &str = "/usr/bin/say";
+
 /// 当前朗读的取消信号（None = 无朗读）。speak_text 临界区内 take + send 取消旧朗读。
 static CANCEL_TX: Mutex<Option<oneshot::Sender<()>>> = Mutex::new(None);
 
@@ -124,7 +126,7 @@ fn find_lang_code(line: &str) -> Option<usize> {
 
 fn load_voices() -> VoiceIndex {
     // std::process::Command（同步）：仅经 spawn_blocking 在阻塞线程池调用，不占 async worker
-    let parsed = std::process::Command::new("/usr/bin/say")
+    let parsed = super::process::command(SAY)
         .arg("-v")
         .arg("?")
         .output()
@@ -216,7 +218,7 @@ pub async fn speak_text(text: String, lang: String) -> Result<(), String> {
         _=&mut stop=>return Ok(()),
         v=pick_voice(&lang)=>v,
     };
-    let mut cmd = Command::new("/usr/bin/say");
+    let mut cmd = Command::from(super::process::command(SAY));
     if let Some(v) = voice {
         cmd.arg("-v").arg(v);
     }

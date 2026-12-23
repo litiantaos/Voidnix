@@ -1,57 +1,30 @@
-// ═══════════════════════════════════════════════
-//  常量 + 数学工具（零 DOM 依赖，被 scenes / player 共用）
-// ═══════════════════════════════════════════════
-
+// 播放器与逐帧导出共用。保持无 DOM 依赖，供 Node 直接导入。
 export const FPS = 30
+export const WIDTH = 1280
+export const HEIGHT = 720
+export const CLIPBOARD_EXAMPLE = `const FPS = ${FPS}`
 
-export interface Segment {
-  id: string
-  dur: number
-  kbd: string[] | null
-}
-
-// ── 段定义（每段独立时长，字幕由 renderer 从 i18n 取）──
-export const SEGMENTS: Segment[] = [
-  { id: 'search', dur: 160, kbd: ['⌥', 'Space'] },
-  { id: 'clipboard', dur: 190, kbd: ['⌥', 'C'] },
-  { id: 'agent', dur: 200, kbd: ['⌥', 'A'] },
-  { id: 'shot', dur: 350, kbd: ['⌥', 'S'] },
-  { id: 'snap', dur: 160, kbd: null },
-  { id: 'finder', dur: 160, kbd: ['⌥', 'F'] },
-]
-
-// 累计偏移（capture / all 模式用）
-export const SEG_OFFSETS: number[] = []
-{
-  let a = 0
-  for (const s of SEGMENTS) {
-    SEG_OFFSETS.push(a)
-    a += s.dur
-  }
-}
-export const TOTAL_DUR = SEG_OFFSETS[SEG_OFFSETS.length - 1] + SEGMENTS[SEGMENTS.length - 1].dur
-
-// ── 统一入场节奏（段内局部帧号）──
-export const KBD = 6
-export const KBD_END = 26
+const KEY_START = 6
+export const KEY_DURATION = 20
 export const APP = 24
 export const APP_END = 52
 
-// 每段消失开始帧
-export const SEG_DIS: Record<string, number> = {
-  search: 132,
-  clipboard: 116,
-  agent: 168,
-  shot: 312,
-  snap: 132,
-  finder: 132,
-}
-
-// ── 段上下文（renderFrame 每段切换时设置）──
-export interface SegCtx {
-  dur: number
-  dis: number
-}
+// dur 是总帧数，dis 是开始退场的段内帧号。
+let offset = 0
+export const SEGMENTS = ([
+  { id: 'search', dur: 160, dis: 132, key: 'Space' },
+  { id: 'clipboard', dur: 190, dis: 116, key: 'C' },
+  { id: 'agent', dur: 200, dis: 168, key: 'A' },
+  { id: 'shot', dur: 350, dis: 312, key: 'S' },
+  { id: 'snap', dur: 160, dis: 132, key: null },
+  { id: 'finder', dur: 160, dis: 132, key: 'F', keyStart: 18 },
+] as const).map((segment) => {
+  const timed = { keyStart: KEY_START, ...segment, offset }
+  offset += segment.dur
+  return timed
+})
+export const TOTAL_FRAMES = offset
+export type SegId = (typeof SEGMENTS)[number]['id']
 
 // ── 数学工具 ──
 export const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v))
@@ -80,15 +53,9 @@ export function typeSlice(f: number, start: number, end: number, text: string): 
   return text.substring(0, Math.ceil(p * text.length))
 }
 
-/// 全局帧 → (段序号, 段内帧)，capture / all 模式共用
+// 全局帧 → (段序号, 段内帧)，capture / all 模式共用
 export function globalToSeg(globalFrame: number): { segIdx: number; lf: number } {
-  const tf = ((globalFrame % TOTAL_DUR) + TOTAL_DUR) % TOTAL_DUR
-  let segIdx = 0
-  for (let i = 0; i < SEGMENTS.length; i++) {
-    if (tf < SEG_OFFSETS[i] + SEGMENTS[i].dur) {
-      segIdx = i
-      break
-    }
-  }
-  return { segIdx, lf: tf - SEG_OFFSETS[segIdx] }
+  const frame = ((globalFrame % TOTAL_FRAMES) + TOTAL_FRAMES) % TOTAL_FRAMES
+  const segIdx = SEGMENTS.findIndex((seg) => frame < seg.offset + seg.dur)
+  return { segIdx, lf: frame - SEGMENTS[segIdx].offset }
 }

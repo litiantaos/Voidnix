@@ -5,7 +5,8 @@
 use core_foundation::array::{CFArray, CFArrayRef};
 use core_foundation::base::{CFType, TCFType};
 use core_foundation::dictionary::CFDictionary;
-use std::ffi::c_void;
+use core_foundation::number::CFNumber;
+use core_foundation::string::CFString;
 
 type CGWindowListOption = u32;
 type CGWindowID = u32;
@@ -21,7 +22,7 @@ extern "C" {
 }
 
 /// 返回类型：`CFArray<CFDictionary>`（Create 规则，已 wrap 接管所有权）。
-type WindowArray = CFArray<CFDictionary<*const c_void, *const c_void>>;
+type WindowArray = CFArray<CFDictionary>;
 
 /// 枚举当前在屏窗口（排除桌面元素），**前台到后台的真 z 序**（需要 z 序 / 最近使用序一律
 /// 用这个）。None = CoreGraphics 返回空（极少见）。
@@ -50,12 +51,25 @@ fn copy_windows(option: CGWindowListOption) -> Option<WindowArray> {
     Some(unsafe { CFArray::wrap_under_create_rule(raw) })
 }
 
+pub fn window_id(window: &CFDictionary) -> Option<u32> {
+    let key = CFString::from_static_string("kCGWindowNumber");
+    let number = dict_lookup(window, &key)?.downcast_into::<CFNumber>()?;
+    number.to_i64()?.try_into().ok()
+}
+
+/// AX 操作失败且私有查询不可用时，用包含离屏窗口的公开列表复核。
+pub(super) fn contains_window(wid: u32) -> Option<bool> {
+    for window in copy_all_windows()?.iter() {
+        if window_id(&window)? == wid {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
 /// 从 CFDictionary 按 key 取 CFType（Get 规则，不获取所有权）。字段提取公共 helper。
-pub fn dict_lookup(
-    dict: &CFDictionary<*const c_void, *const c_void>,
-    key: &core_foundation::string::CFString,
-) -> Option<CFType> {
-    let ptr = key.as_concrete_TypeRef() as *const c_void;
+pub fn dict_lookup(dict: &CFDictionary, key: &CFString) -> Option<CFType> {
+    let ptr = key.as_CFTypeRef();
     let v = dict.find(ptr)?;
     if v.is_null() {
         return None;

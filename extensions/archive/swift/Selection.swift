@@ -48,19 +48,27 @@ func archiveBytes(_ size: UInt64?) -> String {
     + units[index]
 }
 
-extension URL {
-  static var archiveExtensions: [String] {
-    ["zip", "jar", "epub", "7z", "rar", "tar", "tgz", "tbz2", "txz", "tzst", "iso"]
-  }
-  var archive: Bool {
-    let ext = pathExtension.lowercased()
-    return URL.archiveExtensions.contains(ext)
-      || (["gz", "bz2", "xz", "zst"].contains(ext)
-        && deletingPathExtension().pathExtension.lowercased() == "tar")
-  }
+private let tarCompression = ["gz", "xz", "bz2", "zst"]
+
+private func archiveSuffix(_ ext: String, tar: @autoclosure () -> Bool) -> Bool {
+  !tarCompression.contains(ext) || tar()
 }
 
 extension Feature {
+  nonisolated static let fileTypes = FileTypes(
+    ["zip", "jar", "epub", "7z", "rar", "tar", "tgz", "tbz2", "txz", "tzst", "iso"] + tarCompression
+  ) { path, ext in
+    archiveSuffix(ext, tar: (path as NSString).deletingPathExtension.lowercased().hasSuffix(".tar"))
+  }
+
+  // 交接时按 URL 解析，隐藏文件 .tar.gz 没有第二层扩展名。
+  nonisolated private static func isArchive(_ url: URL) -> Bool {
+    fileTypes.contains(url)
+      && archiveSuffix(
+        url.pathExtension.lowercased(),
+        tar: url.deletingPathExtension().pathExtension.lowercased() == "tar")
+  }
+
   var suffix: String { format == .sevenZ ? ".7z" : ".zip" }
   var archiveName: String {
     let input = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -109,7 +117,7 @@ extension Feature {
     guard !new.isEmpty else { return }
     let bottom = !replace && !inputs.isEmpty
     if !bottom { clear(refresh: false) }
-    if replace { packing = !new.allSatisfy(\.archive) }
+    if replace { packing = !new.allSatisfy(Self.isArchive) }
     inputs += new
     selected = "source"
     if packing { autoName() } else { inspect() }
@@ -129,7 +137,7 @@ extension Feature {
   func switchMode(_ compress: Bool) {
     guard !busy, compress != packing else { return }
     if !compress && !inputs.isEmpty {
-      guard inputs.allSatisfy(\.archive) else {
+      guard inputs.allSatisfy(Self.isArchive) else {
         panel?.message(
           localized("解压仅支持压缩包文件", "Extraction accepts archive files only"), error: true)
         return

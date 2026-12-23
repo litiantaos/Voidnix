@@ -113,13 +113,39 @@ fn request(endpoint: String) -> AgentRequest {
         prompt: "".into(),
         search_key: "".into(),
         require_approval: true,
-        max_turns: 2,
-        max_cpu_seconds: 1,
-        max_memory_mb: 256,
-        max_open_files: 64,
-        execution_timeout: 3,
-        max_output_bytes: 1024,
+        limits: policy::AgentLimits {
+            max_turns: 2,
+            max_cpu_seconds: 1,
+            max_memory_mb: 256,
+            max_open_files: 64,
+            execution_timeout: 3,
+            max_output_bytes: 1024,
+        },
     }
+}
+
+#[tokio::test]
+async fn request_applies_bounded_limits_to_the_loop_and_command() {
+    let mut input = request("http://127.0.0.1:1234/v1".into());
+    input.limits.max_turns = 0;
+    input.limits.max_output_bytes = 8;
+    let (input, _events) = input.prepare(Arc::new(Session::new())).unwrap();
+    assert_eq!(input.max_turns, 1);
+    let command = input.tool_registry.find("run_command").unwrap();
+    assert!(command.requires_approval());
+    assert!(!input
+        .tool_registry
+        .find("web_search")
+        .unwrap()
+        .requires_approval());
+    let output = command
+        .call(serde_json::json!({"cmd":"echo", "args":["a".repeat(2048)]}))
+        .await;
+    assert!(output.ok);
+    assert_eq!(
+        output.output,
+        format!("{}\n[output truncated at 1024 bytes]", "a".repeat(1024))
+    );
 }
 
 async fn local_service(decision: Option<bool>) -> (AgentJob, tokio::task::JoinHandle<()>) {
@@ -233,9 +259,99 @@ async fn decisions_are_single_use_and_cancellation_wakes_the_consumer() {
 }
 
 #[tokio::test]
+async fn immediate_cancellation_closes_the_feed_once() {
+    // 本机监听不返回响应，取消不依赖服务端发送第一帧。
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let job = AgentJob::new(request(format!(
+        "http://{}/v1",
+        listener.local_addr().unwrap()
+    )));
+    assert!(job.cancel());
+    assert!(!job.cancel());
+    let end = timeout(Duration::from_secs(3), job.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(end.changes.as_slice(), [AgentDelta::Cancelled]));
+    assert!(job.next().await.is_none());
+}
+
+#[tokio::test]
+async fn parallel_jobs_never_share_the_same_approval_id() {
+    async fn approval(job: &AgentJob) -> String {
+        while let Some(batch) = job.next().await {
+            for event in batch.changes {
+                if let AgentDelta::Approval { id } = event {
+                    return id;
+                }
+            }
+        }
+        panic!("缺少审批请求")
+    }
+    timeout(Duration::from_secs(12), async {
+        let ((first, a), (second, b)) =
+            tokio::join!(local_service(None), local_service(Some(false)));
+        let (left, right) = tokio::join!(approval(&first), approval(&second));
+        assert_eq!(left, right);
+        assert!(first.cancel());
+        assert!(!first.approve(left, true));
+        assert!(second.approve(right.clone(), false));
+        assert!(matches!(
+            first.next().await.unwrap().changes.as_slice(),
+            [AgentDelta::Cancelled]
+        ));
+        assert!(first.next().await.is_none());
+        let mut denied = false;
+        let mut completed = false;
+        let mut refusal = String::new();
+        let mut answer = String::new();
+        while let Some(batch) = second.next().await {
+            for event in batch.changes {
+                match event {
+                    AgentDelta::Output { id, text } => {
+                        assert_eq!(id, right);
+                        refusal.push_str(&text);
+                    }
+                    AgentDelta::Result { id, ok } => {
+                        assert_eq!(id, right);
+                        denied = !ok;
+                    }
+                    AgentDelta::Complete => completed = true,
+                    AgentDelta::Text { text } => answer.push_str(&text),
+                    other => panic!("意外事件 {other:?}"),
+                }
+            }
+        }
+        assert!(denied && completed);
+        assert!(refusal.contains("用户拒绝"));
+        assert_eq!(answer, "完毕");
+        assert!(!second.approve(right, true));
+        a.await.unwrap();
+        b.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn closed_consumer_releases_the_session_before_the_first_response() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let session = Arc::new(Session::new());
+    let (input, events) = request(format!("http://{}/v1", listener.local_addr().unwrap()))
+        .prepare(session.clone())
+        .unwrap();
+    drop(events);
+    timeout(Duration::from_secs(3), run_loop(input))
+        .await
+        .unwrap();
+    assert!(!session.has_active());
+    assert!(!session.cancel());
+}
+
+#[tokio::test]
 async fn invalid_credentials_finish_without_network() {
     let job = AgentJob::new(request("bad".into()));
-    assert!(!job.sessions.has_active());
+    assert!(!job.session.has_active());
     assert!(matches!(
         &job.next().await.unwrap().changes[..],
         [AgentDelta::Failure { .. }]

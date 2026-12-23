@@ -12,6 +12,7 @@ import Launcher
   private(set) var operation: BrewAction?
   private(set) var progress: BrewProgress?
   package var finishing: Bool { operation != nil }
+  private var quit: CheckedContinuation<Bool, Never>?
 
   package init(directory: URL) throws { self.directory = directory }
   package func connect(_ panel: Panel, desktop: Desktop) {
@@ -54,6 +55,23 @@ import Launcher
     if operation == nil { catalog = nil }
   }
 
+  /// 在关闭其他工具前等待。取消退出只撤回等待，不中断 brew 的写操作。
+  package func waitForWrite(
+    after delay: Duration = .seconds(5), notify: @escaping @MainActor () -> Void
+  ) async -> Bool {
+    guard finishing else { return true }
+    let reminder = Task {
+      try await Task.sleep(for: delay)
+      if !Task.isCancelled, quit != nil { notify() }
+    }
+    defer { reminder.cancel() }
+    return await withCheckedContinuation { quit = $0 }
+  }
+  package func cancelQuit() {
+    quit?.resume(returning: false)
+    quit = nil
+  }
+
   /// 任务由扩展持有，离页只销毁控件。退出应用会等正在写入的步骤结束。
   func start(_ action: BrewAction, _ name: String? = nil) {
     guard operation == nil else { return }
@@ -80,6 +98,8 @@ import Launcher
   private func complete(_ action: BrewAction, _ name: String, error: String?) {
     progress = nil
     operation = nil
+    quit?.resume(returning: true)
+    quit = nil
     if let error {
       if action != .refresh { panel?.message(error, error: true) }
     } else {

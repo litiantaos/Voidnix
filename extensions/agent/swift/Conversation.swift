@@ -58,7 +58,8 @@ struct Message: Codable, Sendable {
 }
 
 struct Chat: Codable, Sendable {
-  static let prompt = """
+  private static func instructions(_ commandRule: String) -> String {
+    """
     你是全能的 AI Agent，运行在用户的 macOS 上。你的职责是帮助用户完成日常任务：回答问题、查找信息、操作文件、执行命令。
 
     # 工具使用规则
@@ -74,7 +75,7 @@ struct Chat: Codable, Sendable {
 
     # 安全约束
 
-    - 命令分两类：只读类（ls、cat、grep、git status 等查看与查询）可直接执行，无需询问；写类（创建/修改/删除/移动文件、安装/卸载软件、结束进程、修改系统设置、git commit/push 等改变本机或远端状态的操作）执行前必须先把完整命令告知用户并征得明确同意，同意后才执行，否则改用其他方式或说明原因
+    - \(commandRule)
     - 不要执行破坏性操作（如 `rm -rf /`），这类命令会被断路器拦截
     - 不要读取或外泄用户敏感数据（API key、SSH key、密码等），输出会被自动打码
 
@@ -85,17 +86,68 @@ struct Chat: Codable, Sendable {
     - 中文为主（除非用户用英文提问）
     - 尽量少用 emoji
     """
-  var prompt = Self.prompt
+  }
+
+  // 只认完整的旧内置提示，不按关键词猜测用户有没有编辑过。
+  static let previousPrompt = instructions(
+    "命令分两类：只读类（ls、cat、grep、git status 等查看与查询）可直接执行，无需询问；写类（创建/修改/删除/移动文件、安装/卸载软件、结束进程、修改系统设置、git commit/push 等改变本机或远端状态的操作）执行前必须先把完整命令告知用户并征得明确同意，同意后才执行，否则改用其他方式或说明原因"
+  )
+
+  var defaultPrompt: String {
+    Self.instructions(
+      requireApproval
+        ? "每次调用 `run_command`，程序都会展示命令并逐条征得用户同意，包括只读命令。无需重复询问，用户拒绝后不要原样重试。"
+        : "命令执行审批已关闭，调用 `run_command` 会直接执行。只执行用户授权范围内的命令，超出范围先征得同意。")
+  }
+  private var prompt: String?
+  var systemPrompt: String {
+    get { prompt ?? defaultPrompt }
+    set { prompt = newValue == defaultPrompt ? nil : newValue }
+  }
   var model = ""
   var searchKey = ""
   var requireApproval = true
   var messages = [Message]()
-  var maxTurns: UInt32 = 50
-  var maxCpuSeconds: UInt64 = 30
-  var maxMemoryMb: UInt64 = 512
-  var maxOpenFiles: UInt64 = 64
-  var executionTimeout: UInt64 = 30
-  var maxOutputBytes: UInt32 = 1_048_576
+  private static let defaults = agentDefaultLimits()
+  private var maxTurns: UInt32?
+  private var maxCpuSeconds: UInt64?
+  private var maxMemoryMb: UInt64?
+  private var maxOpenFiles: UInt64?
+  private var executionTimeout: UInt64?
+  private var maxOutputBytes: UInt32?
+
+  var limits: AgentLimits {
+    let defaults = Self.defaults
+    return AgentLimits(
+      maxTurns: maxTurns ?? defaults.maxTurns,
+      maxCpuSeconds: maxCpuSeconds ?? defaults.maxCpuSeconds,
+      maxMemoryMb: maxMemoryMb ?? defaults.maxMemoryMb,
+      maxOpenFiles: maxOpenFiles ?? defaults.maxOpenFiles,
+      executionTimeout: executionTimeout ?? defaults.executionTimeout,
+      maxOutputBytes: maxOutputBytes ?? defaults.maxOutputBytes)
+  }
+
+  init() {}
+
+  init(from decoder: Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    func custom<T: Decodable & Equatable>(_ key: CodingKeys, _ standard: T) throws -> T? {
+      let value = try values.decodeIfPresent(T.self, forKey: key)
+      return value == standard ? nil : value
+    }
+    model = try values.decode(String.self, forKey: .model)
+    searchKey = try values.decode(String.self, forKey: .searchKey)
+    requireApproval = try values.decode(Bool.self, forKey: .requireApproval)
+    messages = try values.decode([Message].self, forKey: .messages)
+    prompt = try custom(.prompt, Self.previousPrompt)
+    let defaults = Self.defaults
+    maxTurns = try custom(.maxTurns, defaults.maxTurns)
+    maxCpuSeconds = try custom(.maxCpuSeconds, defaults.maxCpuSeconds)
+    maxMemoryMb = try custom(.maxMemoryMb, defaults.maxMemoryMb)
+    maxOpenFiles = try custom(.maxOpenFiles, defaults.maxOpenFiles)
+    executionTimeout = try custom(.executionTimeout, defaults.executionTimeout)
+    maxOutputBytes = try custom(.maxOutputBytes, defaults.maxOutputBytes)
+  }
 
   mutating func prune(_ measured: inout [UUID: NSSize]) {
     if messages.count > 100 {
@@ -140,8 +192,9 @@ struct Chat: Codable, Sendable {
       ?? (messages.isEmpty ? choices.first : nil)
   }
 
-  init(directory: URL) throws {
-    document = try Document(directory.appendingPathComponent("config.json"), initial: Chat())
+  init(directory: URL) async throws {
+    document = try await Document(
+      preferences: directory, initial: Chat(), credentials: ["searchKey": \.searchKey])
     for i in messages.indices where messages[i].streaming {
       document.value.messages[i].finish(localized("已停止", "Stopped"))
     }
@@ -165,12 +218,8 @@ struct Chat: Codable, Sendable {
     let turns = state.messages.filter { !$0.streaming }.map(\.turn) + [user.turn]
     let request = AgentRequest(
       endpoint: credentials.endpoint, apiKey: credentials.apiKey, model: credentials.model,
-      messages: turns, prompt: state.prompt, searchKey: state.searchKey,
-      requireApproval: state.requireApproval, maxTurns: state.maxTurns,
-      maxCpuSeconds: state.maxCpuSeconds,
-      maxMemoryMb: state.maxMemoryMb, maxOpenFiles: state.maxOpenFiles,
-      executionTimeout: state.executionTimeout,
-      maxOutputBytes: state.maxOutputBytes)
+      messages: turns, prompt: state.systemPrompt, searchKey: state.searchKey,
+      requireApproval: state.requireApproval, limits: state.limits)
     document.value.messages += [user, Message(user: false, parts: [], streaming: true)]
     generation &+= 1
     let run = generation
@@ -265,10 +314,11 @@ struct Chat: Codable, Sendable {
     page?.render()
     if error, let text { panel?.message(text, error: true) }
   }
-  func cancel() {
-    guard busy else { return }
-    operation?.cancel()
+  @discardableResult func cancel() -> Task<Void, Never>? {
+    guard let operation else { return nil }
+    operation.cancel()
     end(localized("已停止", "Stopped"))
+    return operation
   }
   func clear() {
     cancel()
@@ -277,9 +327,5 @@ struct Chat: Codable, Sendable {
     savedOffset = nil
     document.save()
     page?.render()
-  }
-  func finish() {
-    cancel()
-    document.finish()
   }
 }

@@ -1,34 +1,23 @@
-use reqwest::Client;
-use std::net::{IpAddr, Ipv4Addr};
+use reqwest::{Client, Url};
+use std::net::IpAddr;
 use std::sync::LazyLock;
 use std::time::Duration;
 
-/// 构建 client：`request_timeout = None` 表示不设整体超时（长耗时流式用，仅建连超时兜底）。
-/// 复用 SSRF 重定向逐跳校验：外部 URL `evil.com → 302 → 169.254.169.254` 的链式绕过在跟随前被拦截。
-/// 简单 `Policy::limited(3)` 只限次数、不校验目标，已被证可绕过。
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const READ_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_REDIRECTS: usize = 3;
+
 fn build_client(request_timeout: Option<Duration>) -> Client {
     let mut builder = Client::builder()
-        // 建连超时（TCP+TLS），独立于整体 timeout：建连卡死时 30s 快速失败，不必等整体超时
-        .connect_timeout(Duration::from_secs(30))
-        // 读间隙超时：单次读等待 120s 无任何字节 → 判死连接。整体超时的互补面——
-        // 长耗时流（LLM 流式 / 大文件下载）总时长不可控不能设整体超时，
-        // 但健康流不会有 120s 零字节间隙，靠它兜底 stalled 连接
-        .read_timeout(Duration::from_secs(120))
-        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-            match validate_url(attempt.url().as_str()) {
-                Ok(()) => {
-                    // 额外硬上限：避免无限循环，与原 limited(3) 行为对齐
-                    if attempt.previous().len() >= 3 {
-                        attempt.error("too many redirects")
-                    } else {
-                        attempt.follow()
-                    }
-                }
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(READ_TIMEOUT)
+        // 本机模型只允许显式配置。重定向逐跳按公网规则复核。
+        .redirect(reqwest::redirect::Policy::custom(
+            |attempt| match check_redirect(attempt.previous(), attempt.url()) {
+                Ok(()) => attempt.follow(),
                 Err(reason) => attempt.error(reason),
-            }
-        }))
-        // 3 idle/host：启动器峰值并发同目标主机不超过 3（agent 流式 + translate + http_get），
-        // 默认 10 纯属浪费——每 idle connection 常驻 socket buffer + TLS 状态。
+            },
+        ))
         .pool_max_idle_per_host(3);
     if let Some(t) = request_timeout {
         builder = builder.timeout(t);
@@ -36,19 +25,15 @@ fn build_client(request_timeout: Option<Duration>) -> Client {
     builder.build().expect("Failed to build HTTP client")
 }
 
-static HTTP_CLIENT: LazyLock<Client> =
-    LazyLock::new(|| build_client(Some(Duration::from_secs(120))));
+static HTTP_CLIENT: LazyLock<Client> = LazyLock::new(|| build_client(Some(READ_TIMEOUT)));
 
-/// 长耗时流式 client：无整体超时（LLM 流式响应 / 大文件下载总耗时不可控，整体超时会
-/// 中途掐断健康流），读间隙超时兜底死连接。
 static STREAM_CLIENT: LazyLock<Client> = LazyLock::new(|| build_client(None));
 
 pub fn client() -> &'static Client {
     &HTTP_CLIENT
 }
 
-/// LLM 流式（`src/ai/client.rs::stream_chat_request`）与大文件下载共用：同属
-/// 「总时长不可控 + 必须读到流自然结束」的形态。
+/// 模型流式响应和大文件下载共用，只限制两次读取之间的等待时间。
 pub fn stream_client() -> &'static Client {
     &STREAM_CLIENT
 }
@@ -59,224 +44,136 @@ pub fn fresh_stream_client() -> Client {
     build_client(None)
 }
 
-// ── URL 安全校验原语（agent/translate/http_get 共享，单一真相源）────────
-/// 手动解析 URL 提取 scheme + host，不依赖 url crate。
-/// 返回 (scheme, host)；host 已剥离端口与 userinfo；IPv6 literal 的方括号已剥离。
-pub fn parse_scheme_host(raw: &str) -> Option<(&str, &str)> {
-    let s = raw.trim();
-    let scheme_end = s.find("://")?;
-    let scheme = &s[..scheme_end];
-    let rest = &s[scheme_end + 3..];
-    // 剥离 userinfo：取最后一个 @ 之后的部分（host:port/path...）
-    let after_userinfo = rest.rsplit_once('@').map(|(_, h)| h).unwrap_or(rest);
-    let host_end = after_userinfo
-        .find(['/', '?', '#'])
-        .unwrap_or(after_userinfo.len());
-    let host_port = &after_userinfo[..host_end];
-    // IPv6 literal：`[::1]:8080` / `[fe80::1]` → 取方括号内部分
-    let host = if let Some(stripped) = host_port.strip_prefix('[') {
-        let close = stripped.find(']')?;
-        &stripped[..close]
-    } else {
-        host_port.split(':').next()?
-    };
-    if scheme.is_empty() || host.is_empty() {
-        return None;
-    }
-    Some((scheme, host))
-}
-
-/// 检测 URL 是否包含 userinfo（`scheme://user[:pass]@host`）。
-pub fn url_has_userinfo(raw: &str) -> bool {
-    let s = raw.trim();
-    let Some(rest) = s.split("://").nth(1) else {
-        return false;
-    };
-    // authority 部分含 @ 即有 credential
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    rest[..authority_end].contains('@')
-}
-
-/// 私网 / link-local / 元数据服务的 host 前缀黑名单。
-// 注意：字符串前缀匹配无法防御 DNS rebinding（域名解析到内网 IP）。
-// 完整防御需在 DNS 解析后按 IpAddr 段校验，当前为纵深防御的一层。
+/// 保留对带内网地址前缀域名的限制。这里只检查 URL，不进行 DNS 查询。
 const BLOCKED_HOST_PREFIXES: &[&str] = &[
     "127.", "10.", "192.168.", "172.16.", "172.17.", "172.18.", "172.19.", "172.20.", "172.21.",
     "172.22.", "172.23.", "172.24.", "172.25.", "172.26.", "172.27.", "172.28.", "172.29.",
     "172.30.", "172.31.", "169.254.",
 ];
 
-const BLOCKED_HOST_EXACT: &[&str] = &[
-    "0.0.0.0",
-    "metadata.google.internal",
-    "metadata.tencentyun.com",
-];
-
-/// 将 host 字符串解析为 IpAddr，覆盖以下形式：
-/// - 标准点分十进制 `127.0.0.1`、IPv6 `::1` / `fe80::1`
-/// - 整数编码：十进制 `2130706433`、十六进制 `0x7f000001`、八进制 `017700000001`
-///   （hyper/OS inet_aton 接受这些形式，必须同等拦截）
-///
-/// 域名（含 `localhost`）返回 None。
-fn host_to_ipaddr(host: &str) -> Option<IpAddr> {
-    // 标准 IpAddr 解析（覆盖点分十进制与所有 IPv6 形式）
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        return Some(ip);
-    }
-    // 整数编码 IPv4：纯数字（含 0x / 0 前缀）转 u32 再转 Ipv4Addr
-    let trimmed = host.trim_start_matches('+');
-    let octets = trimmed.as_bytes();
-    if octets.is_empty() {
-        return None;
-    }
-    let (radix, digits) = if let Some(hex) = trimmed.strip_prefix("0x") {
-        (16, hex)
-    } else if octets[0] == b'0' && octets.len() > 1 {
-        (8, &trimmed[1..])
-    } else if octets.iter().all(|b| b.is_ascii_digit()) {
-        (10, trimmed)
-    } else {
-        return None;
-    };
-    let n = u32::from_str_radix(digits, radix).ok()?;
-    // 排除无意义零值（`0` 解析为 0.0.0.0 由后续段位判定）
-    Some(IpAddr::V4(Ipv4Addr::from(n)))
+pub(crate) enum SpecialIp {
+    Loopback,
+    Unspecified,
+    Multicast,
+    Private,
+    LinkLocal,
+    Reserved,
 }
 
-/// 判断 host 是否为 localhost / loopback。
-/// 容忍带方括号的 IPv6 literal（`[::1]`）——parse_scheme_host 已剥离，此处兜底。
-pub fn is_localhost(host: &str) -> bool {
-    let lower = host.to_lowercase();
-    let h = strip_ipv6_brackets(&lower);
-    if h == "localhost" {
-        return true;
-    }
-    match host_to_ipaddr(h) {
-        Some(IpAddr::V4(v4)) => v4.is_loopback() || v4.is_unspecified(),
-        Some(IpAddr::V6(v6)) => v6.is_loopback() || v6.is_unspecified(),
-        None => false,
-    }
+pub(crate) fn special_ip(ip: IpAddr) -> Option<SpecialIp> {
+    use SpecialIp::*;
+    Some(match ip.to_canonical() {
+        ip if ip.is_loopback() => Loopback,
+        ip if ip.is_unspecified() => Unspecified,
+        ip if ip.is_multicast() => Multicast,
+        IpAddr::V4(ip) if ip.is_private() => Private,
+        IpAddr::V6(ip) if ip.is_unique_local() => Private,
+        IpAddr::V4(ip) if ip.is_link_local() => LinkLocal,
+        IpAddr::V6(ip) if ip.is_unicast_link_local() => LinkLocal,
+        IpAddr::V4(ip) if ip.is_broadcast() || ip.is_documentation() => Reserved,
+        IpAddr::V6(ip) if ip.segments()[..2] == [0x2001, 0xdb8] => Reserved,
+        _ => return None,
+    })
 }
 
-/// 判断 host 是否属于私网 / link-local / 元数据服务（不含 localhost）。
-// 注意：字符串前缀匹配无法防御 DNS rebinding（域名解析到内网 IP）。
-// 完整防御需在 DNS 解析后按 IpAddr 段校验，当前为纵深防御的一层。
-pub fn is_private_or_reserved(host: &str) -> bool {
-    let lower = host.to_lowercase();
-    let h = strip_ipv6_brackets(&lower);
-    if BLOCKED_HOST_EXACT.contains(&h) {
-        return true;
+enum Target {
+    Public,
+    Model,
+}
+
+impl Target {
+    fn parse(&self, raw: &str) -> Result<Url, String> {
+        let raw = raw.trim();
+        // Url 会补齐缺失的斜线、抹去空凭据。这里要求输入是完整的绝对地址。
+        let invalid = match self {
+            Self::Public => "Invalid URL.",
+            Self::Model => "Invalid endpoint URL.",
+        };
+        let mut url = Url::parse(raw).map_err(|_| invalid)?;
+        let rest = raw
+            .get(url.scheme().len()..)
+            .and_then(|s| s.strip_prefix("://"))
+            .ok_or(invalid)?;
+        if rest.starts_with(['/', '\\', '@']) || rest.starts_with(":@") {
+            return Err(invalid.into());
+        }
+        self.check(&url)?;
+        url.set_fragment(None);
+        Ok(url)
     }
-    // 能解析为 IpAddr 的按段位精确判定（覆盖 IPv6 / 整数编码 / 0.0.0.0 等）
-    if let Some(ip) = host_to_ipaddr(h) {
-        match ip {
-            IpAddr::V4(v4) => {
-                return v4.is_private()
-                    || v4.is_link_local()
-                    || v4.is_loopback()
-                    || v4.is_unspecified()
-                    || v4.is_multicast()
-                    || v4.is_broadcast()
-                    || v4.is_documentation();
+
+    fn check(&self, url: &Url) -> Result<(), String> {
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(format!(
+                "Unsupported scheme '{}' (only http/https)",
+                url.scheme()
+            ));
+        }
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(match self {
+                Self::Public => "URL must not contain credentials.",
+                Self::Model => "Endpoint URL must not contain credentials.",
             }
-            IpAddr::V6(v6) => {
-                // 文档地址段 2001:db8::/32（is_documentation() 不稳定，手动判定）
-                let segs = v6.segments();
-                let is_doc = segs[0] == 0x2001 && segs[1] == 0xdb8;
-                // IPv4-mapped IPv6（`::ffff:a.b.c.d`）：段 [5]=0xffff，末两段为 IPv4。
-                // 内嵌 IPv4 段位需独立判定（v6.is_loopback 不识别 ::ffff:127.0.0.1）。
-                let is_v4mapped_loopback_or_private =
-                    if segs[0..5].iter().all(|s| *s == 0) && segs[5] == 0xffff {
-                        let v4 = Ipv4Addr::new(
-                            (segs[6] >> 8) as u8,
-                            segs[6] as u8,
-                            (segs[7] >> 8) as u8,
-                            segs[7] as u8,
-                        );
-                        v4.is_loopback()
-                            || v4.is_private()
-                            || v4.is_link_local()
-                            || v4.is_unspecified()
-                            || v4.is_broadcast()
-                            || v4.is_documentation()
-                    } else {
-                        false
-                    };
-                return v6.is_loopback()
-                    || v6.is_unspecified()
-                    || v6.is_multicast()
-                    || v6.is_unicast_link_local()
-                    || v6.is_unique_local()
-                    || is_doc
-                    || is_v4mapped_loopback_or_private;
+            .into());
+        }
+        // reqwest 已将 IDN、缩写及不同进制的 IP 规范化，校验与发送使用同一个 Url。
+        let host = url
+            .host_str()
+            .ok_or("Missing host.")?
+            .trim_matches(['[', ']']);
+        let host = host.trim_end_matches('.');
+        let ip = host.parse::<IpAddr>().ok();
+        let local =
+            host == "localhost" || ip.is_some_and(|ip| ip.is_loopback() || ip.is_unspecified());
+        if matches!(self, Self::Model) {
+            if local {
+                return Ok(());
+            }
+            if url.scheme() != "https" {
+                return Err("HTTP is not allowed for remote endpoints. Use HTTPS or localhost for development.".into());
             }
         }
+        let blocked = local
+            || match ip {
+                Some(ip) => special_ip(ip).is_some(),
+                None => {
+                    matches!(
+                        host,
+                        "" | "metadata.google.internal" | "metadata.tencentyun.com"
+                    ) || BLOCKED_HOST_PREFIXES
+                        .iter()
+                        .any(|prefix| host.starts_with(prefix))
+                }
+            };
+        if blocked {
+            return Err(match self {
+                Self::Public => format!("Blocked host for security: '{host}'"),
+                Self::Model => {
+                    format!("Private/internal network endpoints are not allowed: '{host}'.")
+                }
+            });
+        }
+        Ok(())
     }
-    // 解析失败的主机名仍须检查受限地址前缀。
-    BLOCKED_HOST_PREFIXES.iter().any(|p| h.starts_with(p))
 }
 
-/// 剥离 IPv6 literal 的方括号（`[::1]` → `::1`），非括号形式原样返回。
-fn strip_ipv6_brackets(host: &str) -> &str {
-    if let Some(inner) = host.strip_prefix('[') {
-        inner.strip_suffix(']').unwrap_or(inner)
-    } else {
-        host
+fn check_redirect(previous: &[Url], next: &Url) -> Result<(), String> {
+    Target::Public.check(next)?;
+    if previous.len() >= MAX_REDIRECTS {
+        return Err("too many redirects".into());
     }
-}
-
-/// 判断 host 是否被完全阻断（localhost + 私网/保留地址）。
-pub fn is_blocked_host(host: &str) -> bool {
-    is_localhost(host) || is_private_or_reserved(host)
-}
-
-/// 校验 URL scheme + host 安全性（http_get 通用 SSRF 防护）。
-/// 允许 http/https（通用查询接口可能为 http），拒绝私网/元数据 host。
-pub fn validate_url(url: &str) -> Result<(), String> {
-    let (scheme, host) =
-        parse_scheme_host(url).ok_or_else(|| format!("Invalid URL: '{}'", url.trim()))?;
-    if scheme != "http" && scheme != "https" {
-        return Err(format!("Unsupported scheme '{}' (only http/https)", scheme));
-    }
-    if url_has_userinfo(url) {
-        return Err("URL must not contain credentials.".into());
-    }
-    if is_blocked_host(host) {
-        return Err(format!("Blocked host for security: '{}'", host));
+    if next.scheme() == "http" && previous.last().is_some_and(|from| from.scheme() == "https") {
+        return Err("HTTPS redirect cannot downgrade to HTTP".into());
     }
     Ok(())
 }
 
-/// 校验 AI endpoint URL（agent + translate 共享，H3 单一真相源）。
-///
-/// 策略与 `validate_url` 的差异：开发场景允许 `http://localhost[:port]`（本地 LLM），
-/// 远程必须 https。私网/保留地址、userinfo 一律拒。
-pub fn validate_endpoint_url(url: &str) -> Result<(String, String), String> {
-    let trimmed = url.trim();
-    let (scheme, host) =
-        parse_scheme_host(trimmed).ok_or_else(|| format!("Invalid endpoint URL: '{}'", trimmed))?;
-    if scheme != "http" && scheme != "https" {
-        return Err(format!("Unsupported scheme '{}' (only http/https)", scheme));
-    }
-    if url_has_userinfo(trimmed) {
-        return Err("Endpoint URL must not contain credentials.".into());
-    }
-    let local = is_localhost(host);
-    // 远程必须 https；localhost 开发允许 http
-    if scheme != "https" && !local {
-        return Err(
-            "HTTP is not allowed for remote endpoints. Use HTTPS or localhost for development."
-                .into(),
-        );
-    }
-    // localhost 之外的私网/保留地址一律拒
-    if !local && is_private_or_reserved(host) {
-        return Err(format!(
-            "Private/internal network endpoints are not allowed: '{}'.",
-            host
-        ));
-    }
-    Ok((scheme.to_string(), trimmed.to_string()))
+pub fn validate_url(raw: &str) -> Result<Url, String> {
+    Target::Public.parse(raw)
+}
+
+pub fn validate_endpoint_url(raw: &str) -> Result<Url, String> {
+    Target::Model.parse(raw)
 }
 
 /// 通用文本请求，发出前和重定向后分别验证地址。
@@ -284,9 +181,8 @@ pub fn validate_endpoint_url(url: &str) -> Result<(String, String), String> {
 pub async fn get_text(url: String) -> Result<String, String> {
     const BROWSER_UA: &str =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-    validate_url(&url)?;
     HTTP_CLIENT
-        .get(&url)
+        .get(validate_url(&url)?)
         .header(reqwest::header::USER_AGENT, BROWSER_UA)
         .timeout(Duration::from_secs(15))
         .send()
@@ -304,38 +200,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn redirects_preserve_https_and_public_scope() {
+        let http = Url::parse("http://example.com/").unwrap();
+        let https = Url::parse("https://example.com/").unwrap();
+        let local = Url::parse("https://127.0.0.1/").unwrap();
+        assert!(check_redirect(std::slice::from_ref(&http), &https).is_ok());
+        assert!(check_redirect(std::slice::from_ref(&https), &https).is_ok());
+        assert!(check_redirect(std::slice::from_ref(&https), &local).is_err());
+        assert!(check_redirect(&[http.clone(), https.clone()], &http).is_err());
+        assert!(check_redirect(&vec![https.clone(); MAX_REDIRECTS], &https).is_err());
+    }
+
+    fn assert_parts(raw: &str, scheme: &str, host: &str) {
+        let url = Url::parse(raw).unwrap();
+        assert_eq!(url.scheme(), scheme);
+        let parsed = url.host_str().unwrap().trim_matches(['[', ']']);
+        match host.parse::<IpAddr>() {
+            Ok(ip) => assert_eq!(parsed.parse::<IpAddr>().unwrap(), ip),
+            Err(_) => assert_eq!(parsed, host),
+        }
+    }
+
+    #[test]
     fn parse_scheme_host_basic() {
-        assert_eq!(
-            parse_scheme_host("https://api.example.com/v1"),
-            Some(("https", "api.example.com"))
-        );
-        assert_eq!(
-            parse_scheme_host("http://localhost:8080"),
-            Some(("http", "localhost"))
-        );
-        assert_eq!(parse_scheme_host("ftp://x.com"), Some(("ftp", "x.com")));
-        assert_eq!(parse_scheme_host("not-a-url"), None);
+        assert_parts("https://api.example.com/v1", "https", "api.example.com");
+        assert_parts("http://localhost:8080", "http", "localhost");
+        assert_parts("ftp://x.com", "ftp", "x.com");
+        assert!(Url::parse("not-a-url").is_err());
     }
 
     #[test]
     fn parse_scheme_host_ipv6() {
-        // [::1]:8080 → 剥离方括号
-        assert_eq!(
-            parse_scheme_host("http://[::1]:8080/"),
-            Some(("http", "::1"))
-        );
-        assert_eq!(
-            parse_scheme_host("http://[fe80::1]/"),
-            Some(("http", "fe80::1"))
-        );
-        assert_eq!(
-            parse_scheme_host("http://[fc00::1]/"),
-            Some(("http", "fc00::1"))
-        );
-        assert_eq!(
-            parse_scheme_host("http://[::ffff:127.0.0.1]/"),
-            Some(("http", "::ffff:127.0.0.1"))
-        );
+        assert_parts("http://[::1]:8080/", "http", "::1");
+        assert_parts("http://[fe80::1]/", "http", "fe80::1");
+        assert_parts("http://[fc00::1]/", "http", "fc00::1");
+        assert_parts("http://[::ffff:127.0.0.1]/", "http", "::ffff:127.0.0.1");
+    }
+
+    fn is_blocked_host(host: &str) -> bool {
+        let raw = if host.contains(':') && !host.starts_with('[') {
+            format!("https://[{host}]")
+        } else {
+            format!("https://{host}")
+        };
+        validate_url(&raw).is_err()
     }
 
     #[test]
@@ -360,14 +268,16 @@ mod tests {
 
     #[test]
     fn integer_encoded_ipv4_blocked() {
-        // 十进制
-        assert!(is_blocked_host("2130706433")); // 127.0.0.1
-                                                // 十六进制
-        assert!(is_blocked_host("0x7f000001"));
-        // 八进制
-        assert!(is_blocked_host("017700000001"));
-        // 0 → 0.0.0.0
-        assert!(is_blocked_host("0"));
+        for host in [
+            "2130706433",
+            "0x7f000001",
+            "017700000001",
+            "0",
+            "127.1",
+            "0177.0.0.1",
+        ] {
+            assert!(is_blocked_host(host), "{host}");
+        }
     }
 
     #[test]
@@ -377,6 +287,41 @@ mod tests {
         assert!(!is_blocked_host("fc.google.com"));
         assert!(!is_blocked_host("fdroid.org"));
         assert!(!is_blocked_host("api.example.com"));
+    }
+
+    #[test]
+    fn validation_uses_the_host_seen_by_the_http_client() {
+        let url = validate_url(" https://例子.测试:443/图%2F片?q=a@localhost#ignore ").unwrap();
+        assert_eq!(url.host_str(), Some("xn--fsqu00a.xn--0zwm56d"));
+        assert_eq!(url.port(), None);
+        assert_eq!(url.path(), "/%E5%9B%BE%2F%E7%89%87");
+        assert_eq!(url.query(), Some("q=a@localhost"));
+        assert_eq!(url.fragment(), None);
+        for raw in [
+            "https://127.0.0.1?q=a@example.com",
+            "https://localhost./@example.com",
+            "https://metadata.google.internal./?q=@example.com",
+            "https://[::ffff:192.168.1.2]/",
+            "https://user@example.com",
+            "https://@example.com",
+            "https://:password@example.com",
+            "https://example.com:99999/",
+            "https:example.com?url=https://example.org",
+            "https:///example.com",
+        ] {
+            assert!(validate_url(raw).is_err(), "{raw}");
+        }
+        for raw in [
+            "http://localhost:8080",
+            "http://[::1]:80/",
+            "http://127.0.0.1:9988/v1",
+        ] {
+            assert!(validate_endpoint_url(raw).is_ok());
+            let url = Url::parse(raw).unwrap();
+            assert!(Target::Public.check(&url).is_err());
+        }
+        assert!(validate_endpoint_url("https://[::ffff:127.0.0.1]/").is_err());
+        assert!(validate_endpoint_url("http://remote.example?q=@localhost").is_err());
     }
 
     #[test]

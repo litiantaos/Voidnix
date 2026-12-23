@@ -5,7 +5,6 @@ use crate::runtime::{
 };
 use args::{EncodeParams, OutputFormat, Quality, Scale, VideoMode};
 use splice::ClipSegmentRequest;
-use std::process::Command;
 
 fn finish(task: Arc<WorkTask>) -> WorkProgress {
     TASKS.block_on(async {
@@ -31,33 +30,36 @@ fn inspect_transcode_detect_silence_and_splice_fractional_fps() {
         return;
     };
     let src = tmp.path().join("录屏 '异常路径'.mp4");
-    let status = Command::new(&bins.ffmpeg)
-        .args([
-            "-nostdin",
-            "-loglevel",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=size=320x180:rate=30000/1001:duration=3",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:duration=3",
-            "-af",
-            "volume=0:enable='between(t,1,2)'",
-            "-g",
-            "30",
-            "-vcodec",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-c:a",
-            "aac",
-        ])
-        .arg(&src)
-        .status()
-        .unwrap();
+    let status = TASKS.block_on(async {
+        bins.ffmpeg()
+            .args([
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x180:rate=30000/1001:duration=3",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=3",
+                "-af",
+                "volume=0:enable='between(t,1,2)'",
+                "-g",
+                "30",
+                "-vcodec",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-c:a",
+                "aac",
+            ])
+            .arg(&src)
+            .status()
+            .await
+            .unwrap()
+    });
     assert!(status.success());
     let path = src.to_string_lossy().to_string();
     let meta = TASKS
@@ -122,7 +124,10 @@ fn inspect_transcode_detect_silence_and_splice_fractional_fps() {
     // 21 帧按两倍速剪 30 次，每刀独立取整会让成片多出 15 帧。
     let repeated = finish(service.export(request("precise", vec![segment(0, 700_700, 2.); 30])));
     assert_eq!(repeated.state, WorkState::Completed, "{}", repeated.detail);
-    let joined = media::probe_one(&bins, &repeated.outputs[0]).unwrap();
+    let joined = TASKS
+        .block_on(service.clips(repeated.outputs.clone()))
+        .unwrap()
+        .remove(0);
     assert!(joined.has_audio && joined.audio_codec == "aac");
     assert!(
         (joined.duration_us - 10_510_500).abs() <= 33_367,

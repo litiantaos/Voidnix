@@ -1,8 +1,5 @@
 //! AppKit 代理宿主。只有正式实例可访问系统代理。
-use super::{
-    lifecycle::{ProxyState, ProxyStatus},
-    stream::StreamRegistry,
-};
+use super::{lifecycle::ProxyState, stream::StreamRegistry};
 use crate::{
     platform::elevate::{self, ElevateError},
     runtime::binary_fetch::FetchProgress,
@@ -74,32 +71,19 @@ pub fn production(app: &Host) -> bool {
     !cfg!(any(test, feature = "fixtures")) && app.live.load(Ordering::Acquire)
 }
 pub fn id(app: &Host) -> &str {
-    if production(app) {
-        "com.litiantao.voidnix"
-    } else {
-        "com.litiantao.voidnix.native"
-    }
-}
-pub fn state(app: &Host) -> &ProxyState {
-    &app.state
-}
-pub fn streams(app: &Host) -> &StreamRegistry {
-    &app.streams
-}
-pub fn enabled(app: &Host, _: bool) {
-    refresh(app)
+    crate::platform::app_id(production(app))
 }
 pub fn refresh(app: &Host) {
     app.publish(|_| {})
 }
-pub fn menu(app: &Host) {
-    refresh(app)
-}
-pub fn status(app: &Host, update: ProxyStatus) {
+pub fn status(app: &Host, result: Result<&str, String>) {
     app.publish(|v| {
         v.message_id = v.revision;
-        v.message = update.msg;
-        v.failed = update.kind == "error";
+        v.failed = result.is_err();
+        v.message = match result {
+            Ok(message) => message.into(),
+            Err(message) => message,
+        };
     });
 }
 pub fn progress(app: &Host, update: FetchProgress) {

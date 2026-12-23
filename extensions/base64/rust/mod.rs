@@ -8,7 +8,7 @@ use ::base64::{
     Engine as _,
 };
 
-// atob 接受末字节的无效尾位，但只有合法的 UTF-8 可作为文本结果。
+// 允许末组未使用的位非零，解码结果仍须是可读的 UTF-8 文本。
 const DECODE: GeneralPurpose = GeneralPurpose::new(
     &alphabet::STANDARD,
     GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true),

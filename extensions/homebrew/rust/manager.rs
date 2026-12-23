@@ -5,6 +5,7 @@ mod packages;
 mod process;
 #[path = "terminal.rs"]
 mod terminal;
+use crate::platform::process::{self as platform, SYSTEM_PATH};
 pub use packages::*;
 use std::{
     path::{Path, PathBuf},
@@ -40,6 +41,30 @@ fn valid_name(name: &str) -> bool {
         })
 }
 
+// Homebrew 用到的代理、镜像和用户偏好。不要按前缀透传令牌或工具链覆盖项。
+const BREW_ENV: &[&str] = &[
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "HOMEBREW_API_DOMAIN",
+    "HOMEBREW_BOTTLE_DOMAIN",
+    "HOMEBREW_ARTIFACT_DOMAIN",
+    "HOMEBREW_BREW_GIT_REMOTE",
+    "HOMEBREW_CORE_GIT_REMOTE",
+    "HOMEBREW_CACHE",
+    "HOMEBREW_TEMP",
+    "HOMEBREW_LOGS",
+    "HOMEBREW_NO_ANALYTICS",
+    "HOMEBREW_NO_INSTALL_CLEANUP",
+    "HOMEBREW_NO_INSTALL_FROM_API",
+    "HOMEBREW_CASK_OPTS",
+];
+
 pub struct Brew {
     binary: PathBuf,
     home: PathBuf,
@@ -72,13 +97,14 @@ impl Brew {
         })
     }
     fn command(&self) -> Command {
-        let mut cmd = Command::new(&self.binary);
+        let mut cmd = Command::from(platform::command(&self.binary));
         if cfg!(feature = "fixtures") {
-            cmd.env_clear()
-                .env("HOME", &self.home)
-                .current_dir(&self.home);
+            cmd.current_dir(&self.home);
+        } else {
+            cmd.envs(platform::inherited(BREW_ENV));
         }
-        cmd.env("PATH", ensure_brew_path())
+        cmd.env("HOME", &self.home)
+            .env("PATH", format!("{SYSTEM_PATH}:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin"))
             .env("HOMEBREW_NO_AUTO_UPDATE", "1")
             .stdin(Stdio::null())
             .kill_on_drop(true);
@@ -191,25 +217,6 @@ impl Brew {
         Ok(())
     }
 }
-/// 确保 PATH 含系统 + Homebrew bin 目录（GUI 进程 PATH 可能不全）。
-fn ensure_brew_path() -> String {
-    let mut path = std::env::var("PATH").unwrap_or_default();
-    for dir in [
-        "/opt/homebrew/bin",
-        "/opt/homebrew/sbin",
-        "/usr/local/bin",
-        "/usr/local/sbin",
-        "/usr/bin",
-        "/bin",
-        "/usr/sbin",
-        "/sbin",
-    ] {
-        if !path.split(':').any(|entry| entry == dir) {
-            path = format!("{dir}:{path}");
-        }
-    }
-    path
-}
 /// api 元数据最大年龄（对齐 brew auto-update 默认 24h 节律）
 const METADATA_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// 后台 `brew update` 超时上限（网络挂死避免一直占用任务名额）
@@ -267,6 +274,41 @@ fn api_metadata_mtime(api_dir: &Path) -> Option<SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(feature = "fixtures"))]
+    #[tokio::test]
+    async fn brew_environment_is_scoped() {
+        let home = tempfile::tempdir().unwrap();
+        let brew = Brew {
+            binary: "/bin/sh".into(),
+            home: home.path().into(),
+            writable: false,
+        };
+        let mut cmd = brew.command();
+        // 只比较是否按原值传递，断言失败也不输出代理等变量的内容。
+        for key in [
+            "LANG",
+            "LC_ALL",
+            "https_proxy",
+            "NO_PROXY",
+            "HOMEBREW_API_DOMAIN",
+        ] {
+            let value = cmd
+                .as_std()
+                .get_envs()
+                .find(|(name, _)| *name == key)
+                .and_then(|(_, v)| v);
+            let expected = std::env::var_os(key);
+            assert!(value == expected.as_deref(), "{key}");
+        }
+        let status = cmd.arg("-c").arg(r#"
+            test "$HOME" = "$1" && test "$HOMEBREW_NO_AUTO_UPDATE" = 1 &&
+            test -z "${CARGO_MANIFEST_DIR+x}${ELECTRON_RUN_AS_NODE+x}${HOMEBREW_GITHUB_API_TOKEN+x}" &&
+            test "${PATH%%:*}" = /usr/bin && test "$(command -v cat)" = /bin/cat
+        "#).arg("brew").arg(home.path()).status().await.unwrap();
+        assert!(status.success());
+    }
+
     #[test]
     fn name_is_an_operand() {
         for name in ["user/tap/llvm@21", "libc++", "node.js", "foo-bar", "jq"] {

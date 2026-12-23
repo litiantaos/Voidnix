@@ -10,7 +10,7 @@ pub async fn open_status_meter() -> ServiceResult<Arc<StatusMeter>> {
 
 #[uniffi::export]
 impl StatusMeter {
-    pub async fn menu_line(
+    pub async fn menu_sample(
         self: Arc<Self>,
         sample_temp: bool,
         previous: Option<f32>,
@@ -21,10 +21,7 @@ impl StatusMeter {
             } else {
                 previous
             };
-            Ok(MenuSample {
-                line: self.line(temperature),
-                temperature,
-            })
+            Ok(self.sample(temperature))
         })
         .await
     }
@@ -32,7 +29,9 @@ impl StatusMeter {
 
 #[derive(uniffi::Record)]
 pub struct MenuSample {
-    pub line: String,
+    pub cpu_usage: f32,
+    pub used_memory: u64,
+    pub total_memory: u64,
     pub temperature: Option<f32>,
 }
 

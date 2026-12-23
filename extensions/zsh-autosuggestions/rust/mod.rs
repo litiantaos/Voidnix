@@ -1,6 +1,11 @@
 mod deployment;
-use crate::runtime::{blocking, ServiceResult};
+use crate::runtime::{blocking, shell_rc::StartupCommand, ServiceResult};
 use std::path::Path;
+
+#[uniffi::export]
+pub fn terminal_startup_command(directory: String) -> StartupCommand {
+    deployment::startup_command(Path::new(&directory))
+}
 
 #[uniffi::export]
 pub async fn terminal_suggestions(

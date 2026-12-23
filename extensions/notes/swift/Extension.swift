@@ -4,17 +4,20 @@ import Launcher
 package typealias Feature = NotesBook
 @MainActor package final class NotesBook: NativeExtension {
   private let draft: Document<String>
-  private var selection: NSRange
+  private var selection: NSRange?
   private var offset = NSPoint.zero
   fileprivate var previewOffset: NSPoint?
 
-  package init(directory: URL) throws {
+  @concurrent nonisolated package init(directory: URL) async throws {
     draft = try Document(text: directory.appendingPathComponent("note.md"))
-    selection = NSRange(location: draft.value.utf16.count, length: 0)
   }
   package func connect(_ panel: Panel, desktop: Desktop) {
-    draft.failure = { [weak panel] reason in
-      panel?.message(localized("保存记事本失败", "Failed to save note") + " · " + reason, error: true)
+    panel.watch(draft) { [weak self, weak panel] in
+      guard let self else { return }
+      selection = nil
+      offset = .zero
+      previewOffset = nil
+      (panel?.activePage as? NotesPage)?.reload()
     }
   }
   package var tool: Tool {
@@ -22,13 +25,13 @@ package typealias Feature = NotesBook
       id: "notes", order: 105, name: localized("记事本", "Notes"),
       description: localized("随手记，自动保存", "Quick notes, auto-saved"), icon: "sticky-note-line",
       aliases: ["note", "notes", "memo", "pad", "记事本", "笔记", "备忘", "暂存"],
-      screens: [.settings],
+      screens: [.settings()],
       shortcut: Shortcut("notes", "Alt+N"),
       page: { [self] panel, _ in NotesPage(panel: panel, book: self) })
   }
   func restore(_ editor: NSTextView) {
     editor.string = draft.value
-    editor.setSelectedRange(selection)
+    editor.setSelectedRange(selection ?? NSRange(location: editor.string.utf16.count, length: 0))
     editor.enclosingScrollView?.contentView.scroll(to: offset)
   }
   func remember(_ editor: NSTextView) {
@@ -39,8 +42,8 @@ package typealias Feature = NotesBook
     remember(editor)
     draft.value = editor.string
   }
+
   func flush() { draft.save() }
-  package func finish() { draft.finish() }
 }
 
 @MainActor package final class NotesPage: NSObject, Page, NSTextViewDelegate {
@@ -57,7 +60,7 @@ package typealias Feature = NotesBook
   private let preview = MarkdownView(usingTextLayoutManager: false)
   private let editScroll = NSScrollView(), previewScroll = NSScrollView()
   private let eye = Button("eye-line", hint: localized("预览 Markdown", "Preview Markdown"))
-  private let gear = Button("settings-3-line", hint: localized("设置", "Settings"))
+  private lazy var gear = panel.settingsButton()
   private var showingPreview = false
   private var settings: SettingsView?
   package let body = NSView()
@@ -125,12 +128,19 @@ package typealias Feature = NotesBook
     text.delegate = self
     if let offset = book.previewOffset { setPreview(true, offset: offset) }
     eye.click = { [weak self] in self?.togglePreview() }
-    gear.click = { [weak panel] in if let panel { panel.settings(!panel.isSettings) } }
   }
   package func textViewDidChangeSelection(_ notification: Notification) { text.updateCaret() }
   package func textDidChange(_ notification: Notification) {
     preview.clear()
     if !text.hasMarkedText() { book.change(text) }
+  }
+
+  fileprivate func reload() {
+    text.stopMotion()
+    book.restore(text)
+    text.undoManager?.removeAllActions()
+    placeholder.follow(text, hidden: showingPreview)
+    if showingPreview { preview.display(text.string) }
   }
   package func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool
   {
@@ -163,9 +173,8 @@ package typealias Feature = NotesBook
     }
   }
   package func configure(_ screen: String?) {
-    let enabled = screen == "config"
+    let enabled = screen == Screen.settingsID
     box.isHidden = enabled
-    gear.symbol = enabled ? "settings-3-fill" : "settings-3-line"
     settings?.removeFromSuperview()
     settings = nil
     if enabled {

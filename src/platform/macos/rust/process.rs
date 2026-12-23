@@ -1,5 +1,4 @@
-//! 进程原语（macOS，零业务语义）：pid → PSN，以及经 LaunchServices 打开路径 / URL
-//! （`open` 派生统一入口，见 `open_command`）。
+//! macOS 进程原语。外部工具用 `command`，经 LaunchServices 打开路径或 URL 用 `open_command`。
 //! ProcessServices（HIServices，deprecated 但稳定，AltTab / yabai 同款）。
 //!
 //! 曾用 `GetProcessInformation.processType == 'XPC!'` 判 XPC 进程（SafariPlatformSupport.Helper
@@ -9,7 +8,69 @@
 
 #![cfg(target_os = "macos")]
 
+use std::ffi::{OsStr, OsString};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+pub const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+/// 只查调用方提供的绝对目录，不让空路径或相对路径指向工作目录。
+pub fn find_executable(name: &str, dirs: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
+    dirs.filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|path| is_executable(path))
+}
+
+pub fn is_executable(path: &Path) -> bool {
+    path.metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// 只读取点名的变量，不枚举或改写宿主环境。
+pub fn inherited(names: &'static [&'static str]) -> impl Iterator<Item = (&'static str, OsString)> {
+    names
+        .iter()
+        .filter_map(|&key| std::env::var_os(key).map(|value| (key, value)))
+}
+
+fn tool_variables() -> impl Iterator<Item = (&'static str, OsString)> {
+    inherited(&[
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "TMPDIR",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "LC_MESSAGES",
+        "__CF_USER_TEXT_ENCODING",
+    ])
+    .chain([("PATH", SYSTEM_PATH.into())])
+}
+
+/// Swift 的 Process 只接受字符串环境。Rust 命令直接使用原始系统值。
+#[uniffi::export]
+pub fn tool_environment() -> std::collections::HashMap<String, String> {
+    tool_variables()
+        .filter_map(|(name, value)| Some((name.into(), value.into_string().ok()?)))
+        .collect()
+}
+
+/// 程序路径由调用方预先确定。子命令只从系统目录查找，工具特有选项由调用方补充。
+pub fn command(program: impl AsRef<OsStr>) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.env_clear().envs(tool_variables());
+    cmd
+}
+
+pub fn ps() -> Command {
+    command("/bin/ps")
+}
+
+pub fn osascript() -> Command {
+    command("/usr/bin/osascript")
+}
 
 /// `ProcessSerialNumber`（C 布局 {high, low}，与 HIServices/Processes.h 一致）。
 #[repr(C)]

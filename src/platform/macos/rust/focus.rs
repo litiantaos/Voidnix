@@ -23,7 +23,7 @@ fn activate_app_by_pid(pid: i32) {
 ///      （跨 Space 自动切到所在 Space）+ 合成 key 事件使其成为 key window
 ///   3. AX `kAXRaiseAction` 在 app 自身窗口栈内置顶
 ///
-/// 每步均为到目标进程 / WindowServer 的 IPC（AX 阻塞上限 = 全局 messaging timeout），
+/// 每步均为到目标进程 / WindowServer 的 IPC（AX 按元素限制单次等待），
 /// 应在非主线程调用。SLS 前置被拒时回退公开 API 激活整个 app。
 pub fn focus_window(pid: i32, wid: u32) {
     if pid <= 0 || wid == 0 {

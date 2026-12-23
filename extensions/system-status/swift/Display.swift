@@ -2,7 +2,22 @@ import AppKit
 import Bindings
 import Launcher
 
+extension MenuSample {
+  @MainActor package var menuLabel: String {
+    var parts = ["CPU " + Display.percent(Double(cpuUsage))]
+    if totalMemory > 0 {
+      parts.append(Display.memory + " " + Display.percent(Display.pct(usedMemory, totalMemory)))
+    }
+    if let temperature { parts.append(Display.celsius(temperature)) }
+    return parts.joined(separator: " · ")
+  }
+}
+
 enum Display {
+  @MainActor static var memory: String { localized("内存", "Memory") }
+  static func percent(_ value: Double) -> String { String(format: "%.0f%%", value) }
+  static func celsius(_ value: Float) -> String { String(format: "%.0f°C", value) }
+
   static func model(_ code: String) -> String {
     models.first { code.hasPrefix($0.0) }?.1 ?? (code.isEmpty ? "Mac" : code)
   }

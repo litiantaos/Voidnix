@@ -1,7 +1,7 @@
 /// 一次 mdfind 拉文件扫描目录下被打开过的文件元数据（path → (use_count, last_used)）。
 /// 返回 None = 子进程失败/超时，调用方保留旧快照。
 fn query_file_usage(tcc_allowed: bool) -> Option<HashMap<String, (u32, Option<String>)>> {
-    let mut command = std::process::Command::new("mdfind");
+    let mut command = super::mdfind::command();
     command.arg("kMDItemUseCount > 0");
     command.arg("-attr").arg("kMDItemUseCount");
     command.arg("-attr").arg("kMDItemLastUsedDate");

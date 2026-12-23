@@ -11,6 +11,7 @@ import Launcher
   private var usage: [String: Meter] = [:]
   private var countdown: Task<Void, Never>?
   private var needsRefresh = true
+  private var canEdit: Bool { !needsRefresh && !feature.busy && panel.activePage === self }
   var body: NSView { root }
   var preferredHeight: CGFloat { max(Style.height, list.preferredHeight) }
   var accessory: NSView {
@@ -48,8 +49,20 @@ import Launcher
       ))
   }
   func input(_ query: String) {
-    guard needsRefresh else { return }
-    fetchUsage()
+    guard needsRefresh, queries.isEmpty else { return }
+    guard feature.needsReload || feature.busy else { return fetchUsage() }
+    queries.append(
+      Task { [weak self, feature] in
+        do {
+          try await feature.reloadIfNeeded()
+          guard !Task.isCancelled, let self, panel.activePage === self else { return }
+          usage.removeAll()
+          fetchUsage()
+        } catch {
+          guard !Task.isCancelled, let self, panel.activePage === self else { return }
+          panel.message(error.localizedDescription, error: true)
+        }
+      })
   }
   private func refresh() {
     if feature.providers.isEmpty {
@@ -69,7 +82,7 @@ import Launcher
         name.sizeToFit()
         let w = min(650, ceil(name.frame.width) + 2)
         header.place(name, 0, 5, w, 18)
-        let edit = Button("settings-3-line", hint: localized("编辑提供商", "Edit Provider")) {
+        let edit = Button(Screen.settingsIcon(), hint: localized("编辑提供商", "Edit Provider")) {
           [weak self] in
           self?.provider(p)
         }
@@ -143,7 +156,9 @@ import Launcher
     for task in queries { task.cancel() }
     queries.removeAll()
   }
-  private func commit(_ p: ProviderDefinition, remove: Bool = false) -> String? {
+  private func commit(_ p: ProviderDefinition, remove: Bool = false, reveal index: Int? = nil)
+    async -> String?
+  {
     var rows = feature.providers
     if let i = rows.firstIndex(where: { $0.id == p.id }) {
       if remove { rows.remove(at: i) } else { rows[i] = p }
@@ -151,15 +166,35 @@ import Launcher
       rows.append(p)
     }
     do {
-      try feature.save(rows)
-      usage.removeAll()
-      fetchUsage()
+      try await feature.save(rows) { [weak self] in
+        guard let self, !needsRefresh, panel.activePage === self else { return }
+        usage.removeAll()
+        fetchUsage()
+        if let index {
+          let visible = feature.providers.flatMap(\.keys)
+          if !visible.isEmpty { list.reveal(visible[min(index, visible.count - 1)].id) }
+        }
+      }
       return nil
+    } catch ServiceError.InvalidRecord(let index, let key) {
+      if let key {
+        return localized(
+          "第 \(index + 1) 个提供商的第 \(key + 1) 把密钥标识为空或重复。",
+          "Provider \(index + 1) has a missing or duplicate ID for key \(key + 1).")
+      }
+      return localized(
+        "第 \(index + 1) 个提供商的标识为空或重复，或未配置密钥。",
+        "Provider \(index + 1) needs a unique ID and at least one key.")
+    } catch ServiceError.ConfigChanged {
+      return localized(
+        "提供商配置已在外部更改，请重新打开 AI 提供商。",
+        "Settings changed on disk. Reopen AI Providers.")
     } catch {
       return error.localizedDescription
     }
   }
   private func provider(_ original: ProviderDefinition? = nil) {
+    guard canEdit else { return }
     var fields = [
       Field(localized("名称", "Name"), original?.name ?? "", placeholder: "EXAMPLE"),
       Field(
@@ -184,7 +219,7 @@ import Launcher
     let title =
       original == nil ? localized("添加提供商", "Add Provider") : localized("编辑提供商", "Edit Provider")
     panel.form(
-      title, fields: fields, delete: original.map { p in { [weak self] in self?.remove(p) } },
+      title, fields: fields, remove: original.map { deleteAction($0) },
       submit: { [weak self] values in
         let v = values.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard !v[1].isEmpty else {
@@ -202,7 +237,7 @@ import Launcher
               id: UUID().uuidString, label: v[5].isEmpty ? localized("默认", "Default") : v[5],
               apiKey: v[6])
           ]
-        return self?.commit(
+        return await self?.commit(
           ProviderDefinition(
             id: original?.id ?? UUID().uuidString,
             name: v[0].isEmpty ? ProviderDefinition.label(v[1]) : v[0], chatEndpoint: v[1],
@@ -212,18 +247,17 @@ import Launcher
       })
   }
   private func edit(_ p: ProviderDefinition, _ old: ProviderKey? = nil) {
+    guard canEdit else { return }
     let fields = [
       Field(
         localized("备注", "Note"), old?.label ?? "",
         placeholder: localized("主号 / 备用", "Primary / Backup")),
       Field("API Key", old?.apiKey ?? "", secret: true),
     ]
-    let deletion: (() -> Void)? =
-      p.keys.count > 1 ? old.map { key in { [weak self] in self?.remove(p, key) } } : nil
     panel.form(
       old == nil ? localized("添加 Key", "Add Key") : localized("编辑 Key", "Edit Key"), fields: fields,
       size: .small,
-      delete: deletion,
+      remove: p.keys.count > 1 ? old.map { deleteAction(p, $0) } : nil,
       submit: { [weak self] values in
         let label = values[0].trimmingCharacters(in: .whitespacesAndNewlines)
         let apiKey = values[1].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -235,37 +269,42 @@ import Launcher
         } else {
           updated.keys.append(slot)
         }
-        return self?.commit(updated)
+        return await self?.commit(updated)
       })
   }
 
-  private func remove(_ provider: ProviderDefinition, _ key: ProviderKey? = nil) {
+  private func deleteAction(_ provider: ProviderDefinition, _ key: ProviderKey? = nil)
+    -> @MainActor () async -> String?
+  {
+    { [weak self] in await self?.remove(provider, key) }
+  }
+  private func remove(_ provider: ProviderDefinition, _ key: ProviderKey?) async -> String? {
     let order = feature.providers.flatMap(\.keys).map(\.id)
     let index = order.firstIndex { $0 == list.selection } ?? 0
     var changed = provider
     if let key { changed.keys.removeAll { $0.id == key.id } }
-    if let error = commit(changed, remove: key == nil) {
-      panel.message(error, error: true)
-    } else {
-      let visible = feature.providers.flatMap(\.keys)
-      if !visible.isEmpty { list.reveal(visible[min(index, visible.count - 1)].id) }
-      if key != nil { panel.message(localized("已删除 Key", "Key deleted")) }
-    }
+    if let error = await commit(changed, remove: key == nil, reveal: index) { return error }
+    if canEdit, key != nil { panel.message(localized("已删除 Key", "Key deleted")) }
+    return nil
   }
   private func actions(_ id: String) {
+    guard canEdit else { return }
     for p in feature.providers {
       guard let slot = p.keys.first(where: { $0.id == id }) else { continue }
       let models = p.models.filter { !$0.isEmpty }
-      func paste(_ name: String, _ value: String, _ icon: String = "links-line") -> Choice {
+      func paste(
+        _ name: String, _ value: String, _ icon: String = "links-line", concealed: Bool = false
+      ) -> Choice {
         Choice(localized("粘贴 ", "Paste ") + name, icon, disabled: value.isEmpty) { [weak panel] in
           guard let panel, let target = panel.pasteTarget() else { return }
           Task { [weak panel] in
-            await panel?.paste([value as NSString], to: target, text: true)
+            await panel?.paste(.text(value, concealed: concealed), to: target)
           }
         }
       }
       var items = [
-        paste("Key", slot.apiKey, "key-2-line"), paste("Chat Completions URL", p.chatEndpoint),
+        paste("Key", slot.apiKey, "key-2-line", concealed: true),
+        paste("Chat Completions URL", p.chatEndpoint),
       ]
       if !p.responsesEndpoint.isEmpty {
         items.append(paste("Responses URL", p.responsesEndpoint))
@@ -282,8 +321,11 @@ import Launcher
         items.append(
           Choice(
             localized("删除 Key", "Delete Key"), "delete-bin-line", danger: true, separated: true
-          ) {
-            [weak self] in self?.remove(p, slot)
+          ) { [weak self] in
+            Task.immediate { @MainActor in
+              guard let self, let error = await self.remove(p, slot), self.canEdit else { return }
+              self.panel.message(error, error: true)
+            }
           })
       }
       panel.menu(items)

@@ -6,7 +6,7 @@
   extension Feature {
     package var offset: CGFloat? { conversation.page?.offset }
     package var chosen: String { conversation.selectedModel?.label ?? "" }
-    package var prompt: String { conversation.document.value.prompt }
+    package var prompt: String { conversation.document.value.systemPrompt }
     package var searchKey: String { conversation.document.value.searchKey }
     package var count: Int { conversation.messages.count }
     package func sample(_ repeats: Int = 1) {
@@ -36,6 +36,43 @@
       }
       conversation.page?.render()
     }
+    package func exercisePolicy(_ check: (Bool, String) -> Void) throws {
+      let encoder = JSONEncoder()
+      let decoder = JSONDecoder()
+      var chat = Chat()
+      let standard = chat.systemPrompt
+      check(chat.requireApproval && standard.contains("包括只读命令"), "默认逐条审批所有命令")
+      chat.requireApproval = false
+      check(chat.systemPrompt.contains("审批已关闭"), "免审批的内置提示与程序一致")
+      let legacy: [String: Any] = [
+        "model": "local", "messages": [], "searchKey": "", "requireApproval": false,
+        "prompt": Chat.previousPrompt, "maxTurns": 50, "maxCpuSeconds": 30, "maxMemoryMb": 512,
+        "maxOpenFiles": 64, "executionTimeout": 30, "maxOutputBytes": 1_048_576,
+      ]
+      func read(_ values: [String: Any]) throws -> Chat {
+        try decoder.decode(Chat.self, from: JSONSerialization.data(withJSONObject: values))
+      }
+      let restored = try read(legacy)
+      check(restored.systemPrompt == chat.systemPrompt && restored.model == "local", "旧内置提示跟随审批开关")
+      let saved = try JSONSerialization.jsonObject(with: encoder.encode(restored)) as? [String: Any]
+      check(saved?.count == 4 && restored.limits == agentDefaultLimits(), "只保存资源覆盖值和自定义提示")
+      var edited = legacy
+      edited["prompt"] = Chat.previousPrompt + " 补充"
+      edited["maxCpuSeconds"] = 27
+      edited["maxTurns"] = 77
+      chat = try read(edited)
+      chat.requireApproval = true
+      chat = try decoder.decode(Chat.self, from: encoder.encode(chat))
+      check(chat.systemPrompt == Chat.previousPrompt + " 补充", "审批开关不覆盖自定义提示")
+      check(chat.limits.maxTurns == 77 && chat.limits.maxCpuSeconds == 27, "保留旧资源覆盖值")
+      chat.systemPrompt = ""
+      chat = try decoder.decode(Chat.self, from: encoder.encode(chat))
+      check(chat.systemPrompt.isEmpty, "主动清空提示不会恢复默认值")
+      chat.systemPrompt = chat.defaultPrompt
+      chat.requireApproval = false
+      check(chat.systemPrompt == restored.systemPrompt, "重置后内置提示继续跟随开关")
+    }
+
     private func exerciseHistory(_ check: (Bool, String) -> Void) {
       let view = Transcript()
       var chat = Chat()

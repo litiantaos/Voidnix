@@ -6,7 +6,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 fn tar() -> Command {
-    let mut cmd = Command::new("/usr/bin/tar");
+    let mut cmd = crate::platform::process::command("/usr/bin/tar");
     cmd.stdin(Stdio::null());
     cmd
 }

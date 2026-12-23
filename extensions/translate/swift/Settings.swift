@@ -35,7 +35,10 @@ extension TranslationPage {
       Item(localized("有道翻译", "Youdao Translate"), status, id: "service-youdao", group: service) {
         [weak self] in self?.youdao()
       },
-      Item(localized("AI 翻译", "AI Translation"), shortModels, id: "service-ai", group: service) {
+      Item.models(
+        feature.models, localized("AI 翻译", "AI Translation"), shortModels, id: "service-ai",
+        group: service
+      ) {
         [weak self] in
         if let self { ModelDialog(self).show() }
       },
@@ -99,7 +102,7 @@ extension TranslationPage {
       root.place(button, x, y, button.frame.width, Style.controlHeight)
       y += Style.controlHeight
     } else {
-      let manage = Button("settings-3-line", hint: localized("管理提供商", "Manage Providers")) {
+      let manage = Button(Screen.settingsIcon(), hint: localized("管理提供商", "Manage Providers")) {
         [weak self] in
         self?.openProviders()
       }

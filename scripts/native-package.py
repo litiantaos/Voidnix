@@ -20,7 +20,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-from signing import sign_archive, test_keys
+from signing import bundle_ids, sign_archive, test_keys
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / ".native"
@@ -32,6 +32,7 @@ PARTS = {"NativeLauncher", "VisionReader", "Foreground", "Updater", "zsh-autosug
 ARCH = {"arm64": "aarch64", "x86_64": "x86_64"}[platform.machine()]
 TARGET = f"darwin-{ARCH}-native"
 CONFIG = json.loads((ROOT / "assets/release.json").read_bytes())
+IDS = bundle_ids()
 VERSION = json.loads((ROOT / "package.json").read_bytes())["version"]
 NAME = f"Voidnix-{VERSION}-{TARGET}"
 ENV = {name: value for name, value in os.environ.items()
@@ -62,6 +63,7 @@ def verify_codesign(app: Path, trial: bool):
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
     mac = app / "Contents/MacOS"
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    ensure(info["CFBundleIdentifier"] == IDS["trial" if trial else "release"], "签名应用标识不匹配")
     minimum = info["LSMinimumSystemVersion"]
     ensure(info.get("NSMicrophoneUsageDescription") and info.get("NSAppleEventsUsageDescription"),
            "缺少麦克风或访达用途说明")
@@ -90,13 +92,13 @@ def verify_codesign(app: Path, trial: bool):
                    f"{target.name} 不能在应用声明的 macOS {minimum} 上运行")
 
 
-def sign(app: Path, trial: bool, identifier: str, profile: str | None):
+def sign(app: Path, trial: bool, profile: str | None):
     identity = "-" if trial else os.environ["APPLE_SIGNING_IDENTITY"]
     plist = app / "Contents/Info.plist"
     info = plistlib.loads(plist.read_bytes())
-    ensure(info["CFBundleIdentifier"] == "com.litiantao.voidnix.native.candidate"
+    ensure(info["CFBundleIdentifier"] == IDS["candidate"]
            and info["CFBundleShortVersionString"] == VERSION, "来源并非当前版本的原生候选包")
-    info["CFBundleIdentifier"] = identifier
+    info["CFBundleIdentifier"] = IDS["trial" if trial else "release"]
     info["CFBundleVersion"] = VERSION
     plist.write_bytes(plistlib.dumps(info))
     mac = app / "Contents/MacOS"
@@ -130,7 +132,7 @@ def image(app: Path, output: Path, trial: bool):
     dmgbuild.build_dmg(str(output), "Voidnix Trial" if trial else "Voidnix", settings={
         "format": "UDZO", "files": [str(app)], "symlinks": {"Applications": "/Applications"},
         "window_rect": bounds, "background": str(art), "icon_locations": locations,
-        "icon_size": 128, "show_status_bar": False, "show_pathbar": False, "show_toolbar": False,
+        "icon_size": cfg["iconSize"], "show_status_bar": False, "show_pathbar": False, "show_toolbar": False,
         "show_sidebar": False, "default_view": "icon-view",
     })
     run("/usr/bin/hdiutil", "verify", output)
@@ -147,7 +149,8 @@ def image(app: Path, output: Path, trial: bool):
             frame = tuple(int(x) for x in re.findall(r"\d+", db["."]["bwsp"]["WindowBounds"]))
             ensure(frame == bounds[0] + bounds[1], "安装窗口位置不一致")
             icons = db["."]["icvp"]
-            ensure(icons["backgroundType"] == 2 and icons["iconSize"] == 128, "安装背景或图标尺寸异常")
+            ensure(icons["backgroundType"] == 2 and icons["iconSize"] == cfg["iconSize"],
+                   "安装背景或图标尺寸异常")
             for key, pos in locations.items():
                 ensure(db[key]["Iloc"] == pos, "安装图标位置不一致")
     finally:
@@ -255,7 +258,9 @@ def main():
                "缺少更新签名材料")
     ensure(re.fullmatch(r"\d+\.\d+\.\d+", VERSION), "版本号无效")
     ensure(VERIFY.is_file() and SOURCE.is_dir(), "请先构建 candidate 与 verify")
-    identifier = CONFIG["identifier"] + (".native.update-trial" if trial else "")
+    ensure(CONFIG["identifier"] == IDS["release"], "发布配置与构建标识不匹配")
+    verify_info = plistlib.loads((VERIFY.parent.parent / "Info.plist").read_bytes())
+    ensure(verify_info["CFBundleIdentifier"] == IDS["verify"], "回放必须使用验证应用")
     notes = args.notes.read_text(encoding="utf8") if args.notes else ""
     ensure(len(notes.encode()) < 512 * 1024, "发布说明过长")
     packages = OUT / "packages"
@@ -270,7 +275,7 @@ def main():
             binary = (app / "Contents/MacOS" / name).read_bytes()
             for root in (ROOT, Path.home()):
                 ensure(os.fsencode(root) + b"/" not in binary, f"{name} 含本机构建路径")
-        sign(app, trial, identifier, args.notary_profile)
+        sign(app, trial, args.notary_profile)
         print("通过 应用与五个可执行文件校验", flush=True)
         artifact(app, trial, notes)
         image(app, output / (NAME + ".dmg"), trial)

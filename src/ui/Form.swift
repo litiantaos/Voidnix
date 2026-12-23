@@ -19,7 +19,7 @@ package struct Field {
   }
 }
 
-private final class FormFields: NSView, NSTextFieldDelegate {
+final class FormFields: NSView, NSTextFieldDelegate {
   let fields: [Field]
   private var rows: [[NSTextField]] = []
   private weak var active: NSTextField?
@@ -53,6 +53,10 @@ private final class FormFields: NSView, NSTextFieldDelegate {
     }
   }
   override var isFlipped: Bool { true }
+  var submitting = false
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    submitting ? nil : super.hitTest(point)
+  }
   var first: NSView? { rows.first?.first }
   var values: [String] { rows.map { $0.map(\.stringValue).joined(separator: "\n") } }
 
@@ -146,69 +150,5 @@ private final class FormFields: NSView, NSTextFieldDelegate {
     needsDisplay = true
     let all = rows.flatMap { $0 }
     for (n, field) in all.enumerated() { field.nextKeyView = all[(n + 1) % all.count] }
-  }
-}
-
-extension Panel {
-  /// 校验通过后才移除草稿。失败保持编辑位置与焦点。
-  package func form(
-    _ title: String, fields: [Field], size: DialogSize = .medium, confirm: String? = nil,
-    delete: (() -> Void)? = nil, footnote: String? = nil,
-    onCancel: (() -> Void)? = nil, submit: @escaping ([String]) -> String?
-  ) {
-    guard !fields.isEmpty, let root = contentView else { return }
-    let view = Overlay(frame: root.bounds)
-    let content = FormFields(fields, width: size.contentWidth)
-    let hint = NSTextField(wrappingLabelWithString: footnote ?? "")
-    hint.font = Style.font(12)
-    hint.textColor = Style.muted
-    func hintHeight() -> CGFloat {
-      guard !hint.stringValue.isEmpty, let cell = hint.cell else { return 0 }
-      let measure = NSRect(
-        x: 0, y: 0, width: size.contentWidth + 4, height: .greatestFiniteMagnitude)
-      return ceil(cell.cellSize(forBounds: measure).height) + Style.gap
-    }
-    let h = min(
-      floor(root.bounds.height * 0.8), content.frame.height + DialogLayout.chrome + hintHeight())
-    let layout = view.layoutDialog(title, width: size.width, height: h)
-    let scroll = NSScrollView.plain(content)
-    view.addSubview(scroll)
-    view.addSubview(hint)
-    func arrange() {
-      let area = layout.body
-      let height = min(max(0, area.height - Style.controlHeight), hintHeight())
-      hint.isHidden = height == 0
-      hint.frame = NSRect(
-        x: area.minX - 2, y: area.maxY - height + Style.gap, width: area.width + 4,
-        height: max(0, height - Style.gap))
-      scroll.frame = NSRect(
-        x: area.minX, y: area.minY, width: area.width, height: area.height - height)
-    }
-    arrange()
-    view.initialFocus = content.first
-    view.cancel = onCancel
-    view.submitForm = { [weak self, weak view] in
-      if let issue = submit(content.values) {
-        hint.stringValue = issue
-        hint.toolTip = issue
-        hint.textColor = Style.danger
-        arrange()
-        return
-      }
-      view?.cancel = nil
-      self?.closeOverlay()
-    }
-    let remove = delete.map { action in
-      Button.action(localized("删除", "Delete"), danger: true) { [weak self] in
-        self?.closeOverlay()
-        action()
-      }
-    }
-    let ok = Button.action(confirm ?? localized("保存", "Save"), primary: true) { [weak view] in
-      view?.commit()
-    }
-    let cancel = Button.action(localized("取消", "Cancel")) { [weak self] in self?.closeOverlay() }
-    layout.buttons(in: view, confirm: ok, cancel: cancel, leading: remove)
-    mount(view)
   }
 }

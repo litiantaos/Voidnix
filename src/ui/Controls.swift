@@ -178,6 +178,7 @@ package final class Button: NSView {
       return (fill, focused ? .white.withAlphaComponent(0.72) : nil)
     }
     if color == Style.danger {
+      if active { return (Style.dangerDown, Style.danger) }
       let line = Style.danger.withAlphaComponent(down ? 0.56 : hover ? 0.48 : 0.22)
       return (down ? Style.dangerDown : Style.dangerFill, line)
     }
@@ -321,7 +322,7 @@ extension NSWindow {
 /// 浮层统一使用主题的进退场曲线。退场开始即交还命中测试和键盘焦点。
 final class Overlay: View {
   var card = NSRect.zero
-  fileprivate var modal = false
+  var modal = false
   var entryShift: CGFloat = 0
   private(set) var leaving = false
   func disappear() { transition(true) }
@@ -349,10 +350,10 @@ final class Overlay: View {
   var coverKey: ((NSEvent) -> Bool)?
   var contentKey: ((NSEvent) -> Bool)?
   var editor: NSTextView?
-  private var panel: Panel? { window as? Panel }
+  var onClose: (() -> Void)?
   func close() {
-    if let panel {
-      panel.closeOverlay()
+    if let onClose {
+      onClose()
     } else {
       trigger?.expanded = false
       window?.makeFirstResponder(nil)
@@ -406,61 +407,5 @@ final class Overlay: View {
   }
   override func draw(_ dirtyRect: NSRect) {
     shadow(card, .panel)
-  }
-}
-
-extension Panel {
-  package func closeOverlay() {
-    guard let overlay else { return }
-    overlay.trigger?.expanded = false
-    overlay.disappear()
-    self.overlay = nil
-    focus()
-    overlay.cancel?()
-    overlay.cancel = nil
-  }
-  func mount(_ layer: Overlay) {
-    closeOverlay()
-    overlay = layer
-    layer.modal = layer.dropdown == nil && layer.card != layer.bounds
-    if let contentView { layer.appear(in: contentView) }
-    layer.focus()
-  }
-}
-
-extension Panel {
-  /// 整窗视图沿用模态的焦点和退出机制，保留下面的搜索现场。
-  package func cover(
-    _ view: NSView, key: @escaping (NSEvent) -> Bool, finished: @escaping () -> Void
-  ) {
-    let layer = Overlay(frame: contentView!.bounds)
-    layer.card = layer.bounds
-    layer.coverKey = key
-    layer.cancel = { [weak self] in
-      self?.chrome.isHidden = false
-      self?.activePage?.body.isHidden = false
-      self?.results.isHidden = self?.activePage != nil
-      self?.focus()
-      finished()
-    }
-    view.frame = layer.bounds
-    view.autoresizingMask = [.width, .height]
-    layer.addSubview(view)
-    mount(layer)
-    chrome.isHidden = true
-    activePage?.body.isHidden = true
-    results.isHidden = true
-  }
-  package func preview(_ view: NSView) {
-    let overlay = Overlay(frame: contentView!.bounds)
-    overlay.card = overlay.bounds
-    view.frame = overlay.bounds.insetBy(dx: Style.inset, dy: Style.inset)
-    overlay.addSubview(view)
-    mount(overlay)
-  }
-  package func message(_ text: String, error: Bool = false, seconds: Double = 2) {
-    notices.display(
-      text, error: error, seconds: seconds,
-      screen: NSScreen.atPointer ?? screen)
   }
 }

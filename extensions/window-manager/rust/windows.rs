@@ -1,8 +1,8 @@
 use crate::platform::ax::focused_window_id;
-use crate::platform::skylight::{
-    query_windows, space_window_ids, stage_app_ids, visible_space_window_ids, WindowFacts,
+use crate::platform::skylight::{query_windows, spaces, Spaces, WindowFacts};
+use crate::platform::window_list::{
+    copy_all_windows, copy_on_screen_windows, dict_lookup, window_id,
 };
-use crate::platform::window_list::{copy_all_windows, copy_on_screen_windows, dict_lookup};
 use core_foundation::array::CFArray;
 use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::CFDictionary;
@@ -10,10 +10,7 @@ use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
 use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication};
 use std::collections::{HashMap, HashSet};
-use std::ffi::c_void;
-/// 缩略图输出像素上限（`platform::image::scaled_jpeg_cover_top` 顶部裁剪后缩进此尺寸）。
-/// 前端 5 列瓦片在 1600px 面板内约 302 CSS px 宽，2x 屏需要 ~605 物理像素；
-/// 640×400 覆盖并留余量，避免 440×275 被上采样导致文字发糊。
+/// 窗口切换器的缩略图像素上限。先按目标宽高比从顶部居中裁剪，再缩小。
 const THUMB_MAX_W: usize = 640;
 const THUMB_MAX_H: usize = 400;
 /// 窗口最小边长（px）：过滤退化的辅助窗口（与 find_topmost_window_pid 同阈值）
@@ -111,24 +108,23 @@ fn in_stage_set(bundle: Option<&str>, stage_ids: &HashSet<String>) -> bool {
 /// 台前调度收起）只在 `All` 里有，追加在在屏窗口之后（其相对次序不可靠，只保证全部
 /// 入列）。两次 IPC 都是 WindowServer 内存读取，亚毫秒。
 pub(super) fn cg_windows() -> Vec<CgWindow> {
-    fn parse(list: &CFArray<CFDictionary<*const c_void, *const c_void>>) -> Vec<CgWindow> {
+    fn parse(list: &CFArray<CFDictionary>) -> Vec<CgWindow> {
         let key = |k: &'static str| CFString::from_static_string(k);
-        let num =
-            |dict: &CFDictionary<*const c_void, *const c_void>, k: &'static str| -> Option<f64> {
-                dict_lookup(dict, &key(k))
-                    .and_then(|v| v.downcast::<CFNumber>())
-                    .and_then(|n| n.to_f64())
-            };
+        let num = |dict: &CFDictionary, k: &'static str| -> Option<f64> {
+            dict_lookup(dict, &key(k))
+                .and_then(|v| v.downcast::<CFNumber>())
+                .and_then(|n| n.to_f64())
+        };
         let self_pid = std::process::id() as i32;
         let mut out = Vec::new();
         for i in 0..list.len() {
             let Some(dict) = list.get(i) else { continue };
-            let Some(wid) = num(&dict, "kCGWindowNumber").map(|v| v as u32) else {
+            let Some(wid) = window_id(&dict) else {
                 continue;
             };
             let pid = num(&dict, "kCGWindowOwnerPID").unwrap_or(0.0) as i32;
             let (w, h) = dict_lookup(&dict, &key("kCGWindowBounds"))
-                .and_then(|b| b.downcast::<CFDictionary<*const c_void, *const c_void>>())
+                .and_then(|b| b.downcast::<CFDictionary>())
                 .map(|b| {
                     (
                         num(&b, "Width").unwrap_or(0.0),
@@ -162,9 +158,9 @@ pub(super) fn cg_windows() -> Vec<CgWindow> {
     }
     match (copy_all_windows(), copy_on_screen_windows()) {
         (Some(all), Some(on_screen)) => merge_z_order(parse(&on_screen), parse(&all)),
-        // OnScreenOnly 极少见地返回空：退回 All 序，功能不中断
-        (Some(all), None) => parse(&all),
-        (None, _) => Vec::new(),
+        // 其中一份列表不可用时，保留另一份能确认的窗口。
+        (Some(list), None) | (None, Some(list)) => parse(&list),
+        (None, None) => Vec::new(),
     }
 }
 
@@ -179,63 +175,61 @@ fn merge_z_order(on_screen: Vec<CgWindow>, all: Vec<CgWindow>) -> Vec<CgWindow> 
     out
 }
 
-/// 进程准入结果缓存（每 pid 一次）：bundle id + 是否在台前调度舞台集合。
-struct AppCtx {
-    staged: bool,
-}
-
-fn app_ctx<'a>(
-    pid: i32,
-    apps: &'a mut HashMap<i32, Option<AppCtx>>,
-    stage_ids: &HashSet<String>,
-) -> Option<&'a AppCtx> {
-    apps.entry(pid)
-        .or_insert_with(|| {
-            let (admitted, bundle) = app_admission(pid);
-            admitted.then(|| AppCtx {
-                staged: in_stage_set(bundle.as_deref(), stage_ids),
-            })
-        })
-        .as_ref()
-}
-
-/// 合并 CG 顺序、WindowServer 事实与 Space / 舞台归属（见 `is_real_window`）。
-/// 标题取 WindowServer（跨 Space / 收起窗口都有，不经 app），回退 CG 名。
-/// 非主线程调用：WindowServer 批量 IPC；AX 仅用于前台 app 的聚焦窗口。
+/// 进程准入和台前调度归属每个 pid 只查一次。AX 仅用于判断前台应用的焦点。
 pub(super) fn enumerate(front_pid: Option<i32>) -> Vec<RawWindow> {
-    let stage_ids = stage_app_ids();
-    let mut apps: HashMap<i32, Option<AppCtx>> = HashMap::new();
-    let cgs: Vec<CgWindow> = cg_windows()
+    let spaces = spaces().unwrap_or_default();
+    let mut apps = HashMap::new();
+    let candidates: Vec<_> = cg_windows()
         .into_iter()
-        .filter(|c| app_ctx(c.pid, &mut apps, &stage_ids).is_some())
-        .collect();
-    let facts: HashMap<u32, WindowFacts> =
-        query_windows(&cgs.iter().map(|c| c.wid).collect::<Vec<_>>())
-            .into_iter()
-            .map(|f| (f.wid, f))
-            .collect();
-    let spaces = space_window_ids();
-    let visible_spaces = visible_space_window_ids();
-    let focused_wid = front_pid.and_then(focused_window_id);
-
-    cgs.into_iter()
         .filter_map(|cg| {
-            let facts = facts.get(&cg.wid)?;
-            let staged = app_ctx(cg.pid, &mut apps, &stage_ids)?.staged;
-            let in_space = spaces.contains(&cg.wid);
-            let in_visible_space = visible_spaces.contains(&cg.wid);
-            if !is_real_window(facts, in_space, in_visible_space, staged) {
-                return None;
-            }
+            let staged = *apps.entry(cg.pid).or_insert_with(|| {
+                let (admitted, bundle) = app_admission(cg.pid);
+                admitted.then(|| in_stage_set(bundle.as_deref(), &spaces.staged_apps))
+            });
+            Some((cg, staged?))
+        })
+        .collect();
+    let ids: Vec<_> = candidates.iter().map(|(cg, _)| cg.wid).collect();
+    let facts = query_windows(&ids);
+    let focused = front_pid.and_then(focused_window_id);
+    switcher_rows(candidates, facts, &spaces, focused)
+}
+
+fn switcher_rows(
+    candidates: Vec<(CgWindow, bool)>,
+    mut facts: Option<HashMap<u32, WindowFacts>>,
+    spaces: &Spaces,
+    focused: Option<u32>,
+) -> Vec<RawWindow> {
+    candidates
+        .into_iter()
+        .filter_map(|(cg, staged)| {
+            // 快照中缺席的窗口可能已经关闭。只有快照本身不可用时才回退到 CG 在屏列表。
+            let title = match &mut facts {
+                Some(rows) => {
+                    let row = rows.remove(&cg.wid)?;
+                    if !is_real_window(
+                        &row,
+                        spaces.all.contains(&cg.wid),
+                        spaces.visible.contains(&cg.wid),
+                        staged,
+                    ) {
+                        return None;
+                    }
+                    if row.title.is_empty() {
+                        cg.name
+                    } else {
+                        row.title
+                    }
+                }
+                None if cg.on_screen => cg.name,
+                None => return None,
+            };
             Some(RawWindow {
                 wid: cg.wid,
                 pid: cg.pid,
-                title: if facts.title.is_empty() {
-                    cg.name
-                } else {
-                    facts.title.clone()
-                },
-                focused: focused_wid == Some(cg.wid),
+                title,
+                focused: focused == Some(cg.wid),
             })
         })
         .collect()
@@ -366,12 +360,9 @@ mod tests {
         title: &str,
     ) -> WindowFacts {
         WindowFacts {
-            wid: 1,
-            pid: 1,
             ordered_in,
             minimized,
             app_hidden: hidden,
-            fullscreen: false,
             parent,
             alpha,
             title: title.to_string(),
@@ -609,6 +600,35 @@ mod tests {
         // 只有一项时没有「上一窗口」
         assert_eq!(initial_flat_index(1, false, true), 0);
         assert_eq!(initial_flat_index(0, false, false), 0);
+    }
+
+    #[test]
+    fn missing_snapshot_uses_only_visible_candidates_but_empty_result_stays_empty() {
+        let candidates = || {
+            let mut finder = cg(1, 20, true);
+            finder.name = "Finder".into();
+            vec![
+                (finder, true),
+                (cg(2, 20, false), true),
+                (cg(3, 20, true), false),
+            ]
+        };
+        let spaces = Spaces::default();
+        let rows = switcher_rows(candidates(), None, &spaces, Some(3));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].title, "Finder");
+        assert_eq!(rows[1], win(3, 20, true));
+        assert!(switcher_rows(candidates(), Some(HashMap::new()), &spaces, None).is_empty());
+
+        let snapshot = HashMap::from([
+            (1, facts(true, false, false, 1.0, 0, "")),
+            (2, facts(false, true, false, 1.0, 0, "Minimized")),
+        ]);
+        let rows = switcher_rows(candidates(), Some(snapshot), &spaces, None);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].title, "Finder");
+        assert_eq!(rows[1].title, "Minimized");
+        assert!(rows.iter().all(|row| !row.focused));
     }
 
     fn cg(wid: u32, pid: i32, on_screen: bool) -> CgWindow {

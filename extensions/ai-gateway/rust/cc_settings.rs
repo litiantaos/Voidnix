@@ -1,53 +1,162 @@
-//! Claude Code settings.json 自有键接管:读-合-写 + 首次触碰备份 + Rust 侧持有还原快照。
-//!
-//! 只动 `OWNED_POINTERS` 列出的键,用户自有配置(`CLAUDE_CODE_EFFORT_LEVEL` 等)不碰;
-//! 首次触碰前写 `settings.json.voidnix-bak` 原文兜底 + `cc-backup.json` 精确还原快照,
-//! 关闭接管时按快照逐键还原。serde_json `preserve_order` 特性保证用户键序不变。
-
-use serde_json::{Map, Value};
+//! Claude Code 接管只修改白名单内的字段。原值缺失时记录中不含该键，显式 null 原样保留。
+use crate::runtime::storage::{commit, FileEdit};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
-/// 只备份和修改网关接管的字段。
-const OWNED_POINTERS: &[&str] = &[
+const BASE_URL: &str = "/env/ANTHROPIC_BASE_URL";
+const TOKEN: &str = "/env/ANTHROPIC_AUTH_TOKEN";
+const SONNET: &str = "/env/ANTHROPIC_DEFAULT_SONNET_MODEL";
+const OPUS: &str = "/env/ANTHROPIC_DEFAULT_OPUS_MODEL";
+const HAIKU: &str = "/env/ANTHROPIC_DEFAULT_HAIKU_MODEL";
+const AUTO_MODE: &str = "/env/CLAUDE_CODE_AUTO_MODE_SERVER";
+const PICKER: &str = "/modelPicker";
+const OWNED: &[&str] = &[
     "/apiKeyHelper",
-    "/env/ANTHROPIC_BASE_URL",
-    "/env/ANTHROPIC_AUTH_TOKEN",
     "/env/ANTHROPIC_API_KEY",
-    "/env/ANTHROPIC_DEFAULT_SONNET_MODEL",
-    "/env/ANTHROPIC_DEFAULT_OPUS_MODEL",
-    "/env/ANTHROPIC_DEFAULT_HAIKU_MODEL",
-    "/env/CLAUDE_CODE_AUTO_MODE_SERVER",
-    "/modelPicker",
+    BASE_URL,
+    TOKEN,
+    SONNET,
+    OPUS,
+    HAIKU,
+    AUTO_MODE,
+    PICKER,
 ];
-
-/// 占位凭证:网关注入真实 Key,客户端凭证仅为满足 CC 非空校验
 const PLACEHOLDER_TOKEN: &str = "voidnix-claude-code";
+const LOCAL: &str = "http://127.0.0.1:";
 
-#[derive(Debug, Clone)]
-pub struct CcPickerRow {
+#[derive(Serialize)]
+pub(super) struct CcPickerRow {
     pub model: String,
     pub label: String,
 }
 
-#[derive(Debug, Clone)]
-pub struct CcApplyPayload {
+pub(super) struct CcApplyPayload {
     pub port: u16,
-    /// 新会话默认模型(sonnet 档别名;空 = 移除该键)
     pub sonnet_model: String,
-    /// 旗舰档模型(opus 档别名;空 = 移除该键)
     pub opus_model: String,
-    /// 后台任务模型(haiku 档别名;空 = 移除该键,后台流量走主模型)
     pub haiku_model: String,
     pub picker_rows: Vec<CcPickerRow>,
+}
+
+type Fields = Map<String, Value>;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Takeover {
+    had_env: bool,
+    original: Fields,
+    applied: Fields,
 }
 
 fn backup_file(dir: &Path) -> PathBuf {
     dir.join("cc-backup.json")
 }
 
-/// CC 接管标记(状态查询用):还原快照存在 = 处于接管态
-pub fn backup_exists(dir: &Path) -> bool {
-    backup_file(dir).exists()
+pub(super) fn backup_exists(dir: &Path) -> bool {
+    backup_file(dir).symlink_metadata().is_ok()
+}
+
+fn settings_json(raw: Option<&str>) -> Result<Value, String> {
+    let Some(text) = raw else {
+        return Ok(json!({}));
+    };
+    let root: Value =
+        serde_json::from_str(text).map_err(|e| format!("settings.json 非合法 JSON: {e}"))?;
+    if !root.is_object() || root.get("env").is_some_and(|v| !v.is_object()) {
+        return Err("settings.json 顶层和 env 必须是对象，未改写配置".into());
+    }
+    Ok(root)
+}
+
+fn owned(root: &Value) -> Fields {
+    OWNED
+        .iter()
+        .filter_map(|&path| Some((path.to_owned(), root.pointer(path)?.clone())))
+        .collect()
+}
+
+fn managed_port(root: &Value) -> Option<u16> {
+    if root.pointer(TOKEN)?.as_str()? != PLACEHOLDER_TOKEN {
+        return None;
+    }
+    root.pointer(BASE_URL)?
+        .as_str()?
+        .strip_prefix(LOCAL)?
+        .parse()
+        .ok()
+}
+
+fn build_picker(rows: &[CcPickerRow]) -> Value {
+    json!({"options": rows, "replaceBuiltInOptions": true})
+}
+
+fn connection(port: u16) -> Fields {
+    Fields::from_iter([
+        (BASE_URL.into(), json!(format!("{LOCAL}{port}"))),
+        (TOKEN.into(), json!(PLACEHOLDER_TOKEN)),
+        // 网关处理本地分类，不请求客户端的服务端分类器。
+        (AUTO_MODE.into(), json!("0")),
+    ])
+}
+
+fn desired(payload: &CcApplyPayload) -> Fields {
+    let mut fields = connection(payload.port);
+    for (path, model) in [
+        (SONNET, &payload.sonnet_model),
+        (OPUS, &payload.opus_model),
+        (HAIKU, &payload.haiku_model),
+    ] {
+        let model = model.trim();
+        if !model.is_empty() {
+            fields.insert(path.into(), json!(model));
+        }
+    }
+    if !payload.picker_rows.is_empty() {
+        fields.insert(PICKER.into(), build_picker(&payload.picker_rows));
+    }
+    fields
+}
+
+fn encode(value: &impl Serialize) -> Result<String, String> {
+    serde_json::to_string_pretty(value)
+        .map(|s| s + "\n")
+        .map_err(|e| e.to_string())
+}
+
+impl Takeover {
+    fn decode(raw: &str, port: u16) -> Result<Self, String> {
+        const INVALID: &str = "Claude Code 接管记录无效，已保留原文件";
+        let record: Self = serde_json::from_str(raw).map_err(|_| INVALID)?;
+        if connection(port)
+            .iter()
+            .any(|(key, value)| record.applied.get(key) != Some(value))
+            || record
+                .original
+                .keys()
+                .chain(record.applied.keys())
+                .any(|key| !OWNED.contains(&key.as_str()))
+        {
+            return Err(INVALID.into());
+        }
+        Ok(record)
+    }
+}
+
+// 只改动仍与上次写入一致的键，未托管字段留在原对象内。
+fn patch(root: &mut Value, expected: &Fields, target: &Fields) {
+    for &path in OWNED {
+        if root.pointer(path) != expected.get(path) || expected.get(path) == target.get(path) {
+            continue;
+        }
+        let (parent, key) = path.rsplit_once('/').unwrap();
+        let object = root.pointer_mut(parent).unwrap().as_object_mut().unwrap();
+        if let Some(value) = target.get(path) {
+            object.insert(key.into(), value.clone());
+        } else {
+            object.remove(key);
+        }
+    }
 }
 
 pub(super) fn apply_at(
@@ -55,238 +164,85 @@ pub(super) fn apply_at(
     dir: &Path,
     payload: &CcApplyPayload,
 ) -> Result<(), String> {
-    let mut root = read_settings(settings)?;
-
-    // 只有明确属于本地网关的设置才可接管。用户自配的回环地址也要原样备份。
-    let managed = managed_port(&root);
-    if managed.is_some_and(|port| port != payload.port) {
+    let mut file = FileEdit::open(settings)?;
+    let mut root = settings_json(file.before.as_deref())?;
+    let port = managed_port(&root);
+    if port.is_some_and(|p| p != payload.port) {
         return Err("Claude Code 已连接到另一个 Voidnix 网关，请先解除接管".into());
     }
 
-    let backup = backup_file(dir);
-    if !backup.exists() {
-        let snapshot = if managed.is_some() {
-            null_owned()
-        } else {
-            if settings.exists() {
-                let raw = crate::runtime::storage::read_private(settings)
-                    .map_err(|e| format!("读取 {} 失败: {e}", settings.display()))?;
-                let bak = settings.with_extension("json.voidnix-bak");
-                if !bak.exists() {
-                    crate::runtime::storage::atomic_write(&bak, &raw)
-                        .map_err(|e| format!("写备份失败: {e}"))?;
-                }
-            }
-            collect_owned(&root)
-        };
-        let text = serde_json::to_string_pretty(&snapshot).map_err(|e| e.to_string())?;
-        crate::runtime::storage::atomic_write(&backup, &(text + "\n"))?;
-    }
-
-    remove_pointer(&mut root, "/apiKeyHelper");
-    remove_pointer(&mut root, "/env/ANTHROPIC_API_KEY");
-    set_pointer(
-        &mut root,
-        "/env/ANTHROPIC_BASE_URL",
-        Value::String(format!("http://127.0.0.1:{}", payload.port)),
-    );
-    set_pointer(
-        &mut root,
-        "/env/ANTHROPIC_AUTH_TOKEN",
-        Value::String(PLACEHOLDER_TOKEN.to_string()),
-    );
-    // 关闭 auto mode 服务端分类器检查:应答(响应流 safeguard_results)只有 Anthropic
-    // 端点会返回,网关上游是第三方时永不 eligible,CC 每会话 fallback 成立即弹计费变更
-    // 提示(Enter 仅抑制 24h)。设 0 让 CC 不再请求服务端检查,分类器请求照旧自发走网关
-    // 由归一特判兜底
-    set_pointer(
-        &mut root,
-        "/env/CLAUDE_CODE_AUTO_MODE_SERVER",
-        Value::String("0".to_string()),
-    );
-    let aliases = [
-        ("/env/ANTHROPIC_DEFAULT_SONNET_MODEL", &payload.sonnet_model),
-        ("/env/ANTHROPIC_DEFAULT_OPUS_MODEL", &payload.opus_model),
-        ("/env/ANTHROPIC_DEFAULT_HAIKU_MODEL", &payload.haiku_model),
-    ];
-    for (pointer, model) in aliases {
-        if model.trim().is_empty() {
-            remove_pointer(&mut root, pointer);
-        } else {
-            set_pointer(&mut root, pointer, Value::String(model.trim().to_string()));
+    let mut record = FileEdit::open(backup_file(dir))?;
+    let mut changes = Vec::new();
+    let current = owned(&root);
+    let applied = desired(payload);
+    let (had_env, original) = if let Some(text) = &record.before {
+        let active = Takeover::decode(text, payload.port)?;
+        if current != active.applied {
+            return Err("托管字段已在外部更改，本次未同步客户端配置".into());
         }
-    }
-    if payload.picker_rows.is_empty() {
-        remove_pointer(&mut root, "/modelPicker");
+        if current == applied {
+            return Ok(());
+        }
+        (active.had_env, active.original)
     } else {
-        set_pointer(
-            &mut root,
-            "/modelPicker",
-            build_picker(&payload.picker_rows),
-        );
+        let mut original = current.clone();
+        let mut had_env = root.get("env").is_some();
+        if port.is_some() {
+            // 只有端点与占位凭证能确认是本网关的残留，其他值不推测。
+            original.remove(BASE_URL);
+            original.remove(TOKEN);
+            had_env = false;
+        } else if file.before.is_some() {
+            let mut raw = FileEdit::open(settings.with_extension("json.voidnix-bak"))?;
+            if raw.before.is_none() {
+                raw.after = file.before.clone();
+                changes.push(raw);
+            }
+        }
+        (had_env, original)
+    };
+    if current != applied {
+        if root.get("env").is_none() {
+            root["env"] = json!({});
+        }
+        patch(&mut root, &current, &applied);
+        file.after = Some(encode(&root)?);
     }
-
-    write_settings(settings, &root)
+    record.after = Some(encode(&Takeover {
+        had_env,
+        original,
+        applied,
+    })?);
+    changes.extend([record, file]);
+    commit(&changes)
 }
 
 pub(super) fn remove_at(settings: &Path, dir: &Path, my_port: u16) -> Result<(), String> {
-    let backup = backup_file(dir);
-    let snapshot: Value = if backup.exists() {
-        let text = crate::runtime::storage::read_private(&backup).map_err(|e| e.to_string())?;
-        serde_json::from_str(&text).map_err(|e| e.to_string())?
-    } else {
-        Value::Null
+    let mut record = FileEdit::open(backup_file(dir))?;
+    let Some(text) = record.before.as_deref() else {
+        return Ok(());
     };
-
-    let discard = || match std::fs::remove_file(&backup) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("无法清理客户端备份文件 {e}")),
-    };
-    // settings.json 不存在(用户手删):只清快照
-    if !settings.exists() {
-        return discard();
-    }
-    let mut root = read_settings(settings)?;
-    // 用户已改用其他端点时，不能用之前的快照覆盖其新配置。
-    if managed_port(&root) != Some(my_port) {
-        return discard();
-    }
-
-    for pointer in OWNED_POINTERS {
-        let restored = snapshot.get(pointer.trim_start_matches('/'));
-        match restored {
-            Some(v) if !v.is_null() => set_pointer(&mut root, pointer, v.clone()),
-            _ => remove_pointer(&mut root, pointer),
+    let takeover = Takeover::decode(text, my_port)?;
+    let mut file = FileEdit::open(settings)?;
+    let mut root = settings_json(file.before.as_deref())?;
+    // 端点和占位凭证必须同时匹配，不能把原密钥恢复到用户换用的地址。
+    if root.pointer(BASE_URL) == takeover.applied.get(BASE_URL)
+        && root.pointer(TOKEN) == takeover.applied.get(TOKEN)
+    {
+        patch(&mut root, &takeover.applied, &takeover.original);
+        if !takeover.had_env && root["env"].as_object().is_some_and(Map::is_empty) {
+            root.as_object_mut().unwrap().remove("env");
         }
+        file.after = Some(encode(&root)?);
     }
-    // env 被清空且快照里原本无 env:整体摘除
-    if let Some(env) = root.get("env") {
-        if env.as_object().is_some_and(Map::is_empty) && snapshot.get("env").is_none() {
-            remove_pointer(&mut root, "/env");
-        }
-    }
-
-    write_settings(settings, &root)?;
-    discard()
+    record.after = None;
+    commit(&[file, record])
 }
-
-/// modelPicker(v2.1.242+;旧版本 CC 忽略未知键):注入网关全部可路由模型进 /model 选择器,
-/// replaceBuiltInOptions 收敛为纯网关阵容
-fn build_picker(rows: &[CcPickerRow]) -> Value {
-    let options: Vec<Value> = rows
-        .iter()
-        .map(|r| serde_json::json!({ "model": r.model, "label": r.label }))
-        .collect();
-    serde_json::json!({ "options": options, "replaceBuiltInOptions": true })
-}
-
-/// 自有键快照:pointer(去首斜杠)→ 原值(null = 原本不存在)
-fn collect_owned(root: &Value) -> Value {
-    let mut map = Map::new();
-    for pointer in OWNED_POINTERS {
-        map.insert(
-            pointer.trim_start_matches('/').to_string(),
-            root.pointer(pointer).cloned().unwrap_or(Value::Null),
-        );
-    }
-    Value::Object(map)
-}
-
-fn read_settings(path: &Path) -> Result<Value, String> {
-    if !path.exists() {
-        return Ok(Value::Object(Map::new()));
-    }
-    let text = crate::runtime::storage::read_private(path).map_err(|e| format!("读取失败: {e}"))?;
-    if text.trim().is_empty() {
-        return Ok(Value::Object(Map::new()));
-    }
-    let v: Value =
-        serde_json::from_str(&text).map_err(|e| format!("settings.json 非合法 JSON: {e}"))?;
-    if !v.is_object() {
-        return Err("settings.json 顶层不是对象,拒绝改写".to_string());
-    }
-    Ok(v)
-}
-
-fn managed_port(root: &Value) -> Option<u16> {
-    let token = root.pointer("/env/ANTHROPIC_AUTH_TOKEN")?.as_str()?;
-    if token != PLACEHOLDER_TOKEN {
-        return None;
-    }
-    root.pointer("/env/ANTHROPIC_BASE_URL")?
-        .as_str()?
-        .strip_prefix("http://127.0.0.1:")?
-        .parse()
-        .ok()
-}
-
-/// 全摘除快照:所有自有键记为「原本不存在」,还原时整体摘除(接管态覆盖自愈场景的原始态不可考)
-fn null_owned() -> Value {
-    let mut map = Map::new();
-    for pointer in OWNED_POINTERS {
-        map.insert(pointer.trim_start_matches('/').to_string(), Value::Null);
-    }
-    Value::Object(map)
-}
-
-fn write_settings(path: &Path, root: &Value) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(root).map_err(|e| e.to_string())?;
-    crate::runtime::storage::atomic_write(path, &(text + "\n"))
-}
-
-// ─── json pointer 原语(serde_json 无 set/remove pointer,自实现中间层创建)──
-
-fn set_pointer(root: &mut Value, pointer: &str, v: Value) {
-    let segments: Vec<&str> = pointer.split('/').filter(|s| !s.is_empty()).collect();
-    if segments.is_empty() {
-        return;
-    }
-    let mut cur = root;
-    for seg in &segments[..segments.len() - 1] {
-        if !cur.is_object() {
-            *cur = Value::Object(Map::new());
-        }
-        cur = cur
-            .as_object_mut()
-            .unwrap()
-            .entry(seg.to_string())
-            .or_insert_with(|| Value::Object(Map::new()));
-    }
-    if !cur.is_object() {
-        *cur = Value::Object(Map::new());
-    }
-    cur.as_object_mut()
-        .unwrap()
-        .insert(segments.last().unwrap().to_string(), v);
-}
-
-fn remove_pointer(root: &mut Value, pointer: &str) {
-    let segments: Vec<&str> = pointer.split('/').filter(|s| !s.is_empty()).collect();
-    if segments.is_empty() {
-        return;
-    }
-    let mut cur = root;
-    for seg in &segments[..segments.len() - 1] {
-        if !cur.is_object() {
-            return;
-        }
-        match cur.as_object_mut().unwrap().get_mut(*seg) {
-            Some(v) => cur = v,
-            None => return,
-        }
-    }
-    if let Some(map) = cur.as_object_mut() {
-        map.remove(*segments.last().unwrap());
-    }
-}
-
-// ─── 单元测试 ─────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use std::fs;
 
     fn payload() -> CcApplyPayload {
         CcApplyPayload {
@@ -307,33 +263,31 @@ mod tests {
         }
     }
 
-    fn setup(dir: &Path, settings: &Path) {
-        let _ = std::fs::remove_dir_all(dir);
-        let _ = std::fs::remove_file(settings);
-        let _ = std::fs::remove_file(settings.with_extension("json.voidnix-bak"));
-        std::fs::create_dir_all(dir).unwrap();
-        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fn fixture() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("cc/settings.json");
+        fs::create_dir(settings.parent().unwrap()).unwrap();
+        (dir, settings)
     }
 
     #[test]
     fn apply_writes_owned_keys_and_preserves_foreign() {
-        let dir = std::env::temp_dir().join("voidnix-cc-1");
-        let settings = dir.join("cc").join("settings.json");
-        setup(&dir, &settings);
-        std::fs::write(
+        let (root, settings) = fixture();
+        let dir = root.path();
+        fs::write(
             &settings,
             r#"{
-  "apiKeyHelper": "echo $OLD",
-  "env": { "ANTHROPIC_BASE_URL": "http://old", "ANTHROPIC_DEFAULT_OPUS_MODEL": "old-opus", "CLAUDE_CODE_EFFORT_LEVEL": "max" },
-  "tui": "fullscreen"
-}"#,
+      "apiKeyHelper": "echo $OLD",
+      "env": { "ANTHROPIC_BASE_URL": "http://old", "ANTHROPIC_DEFAULT_OPUS_MODEL": "old-opus", "CLAUDE_CODE_EFFORT_LEVEL": "max" },
+      "tui": "fullscreen"
+    }"#,
         )
         .unwrap();
 
-        apply_at(&settings, &dir, &payload()).unwrap();
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        apply_at(&settings, dir, &payload()).unwrap();
+        let v: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
 
-        assert_eq!(v["apiKeyHelper"], Value::Null);
+        assert!(v.get("apiKeyHelper").is_none());
         assert_eq!(v["env"]["ANTHROPIC_BASE_URL"], "http://127.0.0.1:8788");
         assert_eq!(v["env"]["ANTHROPIC_AUTH_TOKEN"], "voidnix-claude-code");
         assert_eq!(v["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"], "glm-5.3");
@@ -348,74 +302,63 @@ mod tests {
         assert_eq!(v["modelPicker"]["options"][1]["model"], "deepseek-chat");
 
         // 快照与原文兜底已写
-        assert!(backup_file(&dir).exists());
+        assert!(backup_file(dir).exists());
         assert!(settings.with_extension("json.voidnix-bak").exists());
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn remove_restores_original_exactly() {
-        let dir = std::env::temp_dir().join("voidnix-cc-2");
-        let settings = dir.join("cc").join("settings.json");
-        setup(&dir, &settings);
+        let (root, settings) = fixture();
+        let dir = root.path();
         let original = r#"{"apiKeyHelper":"echo $OLD","env":{"ANTHROPIC_BASE_URL":"http://old","CLAUDE_CODE_AUTO_MODE_SERVER":"1","CLAUDE_CODE_EFFORT_LEVEL":"max"},"tui":"fullscreen"}"#;
-        std::fs::write(&settings, original).unwrap();
+        fs::write(&settings, original).unwrap();
 
-        apply_at(&settings, &dir, &payload()).unwrap();
-        apply_at(&settings, &dir, &payload()).unwrap(); // 幂等:快照仍是首次原貌
+        apply_at(&settings, dir, &payload()).unwrap();
+        apply_at(&settings, dir, &payload()).unwrap(); // 幂等:快照仍是首次原貌
 
         // 用户原设 1 被接管值覆写为 0
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        let v: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
         assert_eq!(v["env"]["CLAUDE_CODE_AUTO_MODE_SERVER"], "0");
-        remove_at(&settings, &dir, 8788).unwrap();
+        remove_at(&settings, dir, 8788).unwrap();
 
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        let v: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
         assert_eq!(v["apiKeyHelper"], "echo $OLD");
         assert_eq!(v["env"]["ANTHROPIC_BASE_URL"], "http://old");
-        assert_eq!(v["env"]["ANTHROPIC_AUTH_TOKEN"], Value::Null);
+        assert!(v.pointer(TOKEN).is_none());
         // 用户原设的自有键:还原恢复原值(非自有键不动)
         assert_eq!(v["env"]["CLAUDE_CODE_AUTO_MODE_SERVER"], "1");
         assert_eq!(v["env"]["CLAUDE_CODE_EFFORT_LEVEL"], "max");
-        assert_eq!(v["modelPicker"], Value::Null);
-        assert!(!backup_file(&dir).exists());
-
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(v.pointer(PICKER).is_none());
+        assert!(!backup_file(dir).exists());
     }
 
     #[test]
     fn apply_on_missing_settings_creates_minimal() {
-        let dir = std::env::temp_dir().join("voidnix-cc-3");
-        let settings = dir.join("cc").join("settings.json");
-        setup(&dir, &settings);
+        let (root, settings) = fixture();
+        let dir = root.path();
 
-        apply_at(&settings, &dir, &payload()).unwrap();
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        apply_at(&settings, dir, &payload()).unwrap();
+        let v: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
         assert_eq!(v["env"]["ANTHROPIC_BASE_URL"], "http://127.0.0.1:8788");
 
         // 无原文:还原后 env 清空被整体摘除,settings 回到空对象
-        remove_at(&settings, &dir, 8788).unwrap();
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        remove_at(&settings, dir, 8788).unwrap();
+        let v: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
         assert_eq!(v.as_object().map(Map::len), Some(0));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn empty_alias_omits_env_key() {
-        let dir = std::env::temp_dir().join("voidnix-cc-4");
-        let settings = dir.join("cc").join("settings.json");
-        setup(&dir, &settings);
+        let (root, settings) = fixture();
+        let dir = root.path();
         let p = CcApplyPayload {
             haiku_model: String::new(),
             ..payload()
         };
-        apply_at(&settings, &dir, &p).unwrap();
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        apply_at(&settings, dir, &p).unwrap();
+        let v: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
         assert_eq!(v["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"], "glm-5.3");
-        assert_eq!(v["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"], Value::Null);
-
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(v.pointer(HAIKU).is_none());
     }
 
     #[test]
@@ -443,55 +386,238 @@ mod tests {
     }
 
     #[test]
-    fn apply_on_managed_state_writes_null_snapshot_for_self_heal() {
-        // 死残留(接管态,占位凭证)上自愈接管:原始态不可考,快照记全摘除、无原文兜底副本;
-        // 还原 = 摘除全部自有键(用户自有键不动)
-        let dir = std::env::temp_dir().join("voidnix-cc-5");
-        let settings = dir.join("cc").join("settings.json");
-        setup(&dir, &settings);
-        std::fs::write(
+    fn orphaned_marker_does_not_claim_other_user_settings() {
+        let (root, settings) = fixture();
+        let dir = root.path();
+        fs::write(
             &settings,
             r#"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:8788","ANTHROPIC_AUTH_TOKEN":"voidnix-claude-code"},"tui":"fullscreen"}"#,
         )
         .unwrap();
 
-        apply_at(&settings, &dir, &payload()).unwrap();
+        apply_at(&settings, dir, &payload()).unwrap();
         assert!(!settings.with_extension("json.voidnix-bak").exists());
         let snap: Value =
-            serde_json::from_str(&std::fs::read_to_string(backup_file(&dir)).unwrap()).unwrap();
-        assert_eq!(snap.get("env/ANTHROPIC_BASE_URL"), Some(&Value::Null));
+            serde_json::from_str(&fs::read_to_string(backup_file(dir)).unwrap()).unwrap();
+        assert_eq!(snap["original"], json!({}));
+        assert_eq!(snap["applied"][BASE_URL], "http://127.0.0.1:8788");
 
-        remove_at(&settings, &dir, 8788).unwrap();
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        remove_at(&settings, dir, 8788).unwrap();
+        let v: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
         assert_eq!(v.pointer("/env/ANTHROPIC_BASE_URL"), None);
         assert_eq!(v.pointer("/env"), None);
         assert_eq!(v["tui"], "fullscreen");
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn remove_skips_foreign_takeover() {
-        let dir = std::env::temp_dir().join("voidnix-cc-6");
-        let settings = dir.join("cc").join("settings.json");
-        setup(&dir, &settings);
-        std::fs::write(
+        let (root, settings) = fixture();
+        let dir = root.path();
+        apply_at(&settings, dir, &payload()).unwrap();
+        fs::write(
             &settings,
             r#"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:18788","ANTHROPIC_AUTH_TOKEN":"voidnix-claude-code"}}"#,
         )
         .unwrap();
-        std::fs::write(
-            backup_file(&dir),
-            r#"{"env/ANTHROPIC_BASE_URL":"http://mine"}"#,
-        )
-        .unwrap();
 
-        let before = std::fs::read_to_string(&settings).unwrap();
-        assert!(apply_at(&settings, &dir, &payload()).is_err());
-        remove_at(&settings, &dir, 8788).unwrap();
-        assert_eq!(std::fs::read_to_string(&settings).unwrap(), before);
-        assert!(!backup_file(&dir).exists());
+        let before = fs::read_to_string(&settings).unwrap();
+        assert!(apply_at(&settings, dir, &payload()).is_err());
+        remove_at(&settings, dir, 8788).unwrap();
+        assert_eq!(fs::read_to_string(&settings).unwrap(), before);
+        assert!(!backup_file(dir).exists());
+    }
 
-        let _ = std::fs::remove_dir_all(&dir);
+    fn read(path: &Path) -> Value {
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn restores_absence_null_and_empty_env_independently() {
+        for original in [
+            json!({}),
+            json!({"env": {}, "modelPicker": null}),
+            json!({"apiKeyHelper": null, "modelPicker": {"options": []},
+                "env": {"ANTHROPIC_BASE_URL": null, "ANTHROPIC_API_KEY": null,
+                "ANTHROPIC_DEFAULT_OPUS_MODEL": null, "unrelated": 42}}),
+        ] {
+            let (root, settings) = fixture();
+            let dir = root.path();
+            let text = format!("  {original}\n");
+            fs::write(&settings, &text).unwrap();
+            apply_at(&settings, dir, &payload()).unwrap();
+            let raw = settings.with_extension("json.voidnix-bak");
+            assert_eq!(fs::read_to_string(&raw).unwrap(), text);
+            remove_at(&settings, dir, 8788).unwrap();
+            assert_eq!(read(&settings), original);
+            remove_at(&settings, dir, 8788).unwrap();
+            assert_eq!(read(&settings), original);
+            assert_eq!(fs::read_to_string(&raw).unwrap(), text);
+            assert!(!backup_exists(dir));
+        }
+    }
+
+    #[test]
+    fn invalid_settings_never_start_takeover_or_destroy_a_pending_restore() {
+        for invalid in [
+            "{",
+            "[]",
+            "null",
+            r#"{"env":null}"#,
+            r#"{"env":"mine"}"#,
+            r#"{"env":[1]}"#,
+        ] {
+            let (root, settings) = fixture();
+            let dir = root.path();
+            fs::write(&settings, invalid).unwrap();
+            assert!(apply_at(&settings, dir, &payload()).is_err());
+            assert_eq!(fs::read_to_string(&settings).unwrap(), invalid);
+            assert!(!backup_exists(dir) && !settings.with_extension("json.voidnix-bak").exists());
+            fs::write(&settings, "{}").unwrap();
+            apply_at(&settings, dir, &payload()).unwrap();
+            let saved = fs::read(backup_file(dir)).unwrap();
+            fs::write(&settings, invalid).unwrap();
+            assert!(remove_at(&settings, dir, 8788).is_err());
+            assert_eq!(fs::read_to_string(&settings).unwrap(), invalid);
+            assert_eq!(fs::read(backup_file(dir)).unwrap(), saved);
+        }
+    }
+
+    #[test]
+    fn restore_only_reverts_values_still_owned_after_a_refresh() {
+        let (root, settings) = fixture();
+        let dir = root.path();
+        let original = json!({"apiKeyHelper":"before","env":{"ANTHROPIC_DEFAULT_OPUS_MODEL":"old","ANTHROPIC_DEFAULT_HAIKU_MODEL":null}});
+        fs::write(&settings, original.to_string()).unwrap();
+        apply_at(&settings, dir, &payload()).unwrap();
+        let next = CcApplyPayload {
+            opus_model: "next".into(),
+            haiku_model: String::new(),
+            ..payload()
+        };
+        apply_at(&settings, dir, &next).unwrap();
+        let mut external = read(&settings);
+        assert_eq!(external.pointer(OPUS).unwrap(), "next");
+        assert!(external.pointer(HAIKU).is_none());
+        external["apiKeyHelper"] = json!("external");
+        external["modelPicker"] = Value::Null;
+        external["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"] = json!("manual");
+        external["env"]["other"] = json!(true);
+        external["env"]
+            .as_object_mut()
+            .unwrap()
+            .remove("CLAUDE_CODE_AUTO_MODE_SERVER");
+        fs::write(&settings, external.to_string()).unwrap();
+        remove_at(&settings, dir, 8788).unwrap();
+        assert_eq!(
+            read(&settings),
+            json!({"apiKeyHelper":"external","modelPicker":null,"env":{
+            "ANTHROPIC_DEFAULT_SONNET_MODEL":"manual","ANTHROPIC_DEFAULT_OPUS_MODEL":"old",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL":null,"other":true}})
+        );
+        assert!(!backup_exists(dir));
+    }
+
+    #[test]
+    fn same_payload_keeps_both_files_and_the_first_raw_backup() {
+        use std::os::unix::fs::MetadataExt;
+        let (root, settings) = fixture();
+        let dir = root.path();
+        let raw = settings.with_extension("json.voidnix-bak");
+        fs::write(&raw, "first").unwrap();
+        fs::write(&settings, "{}").unwrap();
+        apply_at(&settings, dir, &payload()).unwrap();
+        let mut external = read(&settings);
+        external["other"] = json!(true);
+        let formatted = format!(" {external}\n");
+        fs::write(&settings, &formatted).unwrap();
+        let identities =
+            || [&settings, &backup_file(dir), &raw].map(|p| p.metadata().unwrap().ino());
+        let before = identities();
+        apply_at(&settings, dir, &payload()).unwrap();
+        assert_eq!(before, identities());
+        assert_eq!(fs::read_to_string(&settings).unwrap(), formatted);
+        remove_at(&settings, dir, 8788).unwrap();
+        assert_eq!(read(&settings), json!({"other":true}));
+        assert_eq!(fs::read_to_string(raw).unwrap(), "first");
+    }
+
+    #[test]
+    fn an_unreadable_record_never_authorizes_replacement_or_cleanup() {
+        let (root, settings) = fixture();
+        let dir = root.path();
+        apply_at(&settings, dir, &payload()).unwrap();
+        let live = fs::read(&settings).unwrap();
+        let file = backup_file(dir);
+        for invalid in [
+            "{",
+            "{}",
+            "null",
+            r#"{"original":{},"applied":{},"had_env":false}"#,
+        ] {
+            fs::write(&file, invalid).unwrap();
+            assert!(apply_at(&settings, dir, &payload()).is_err());
+            assert!(remove_at(&settings, dir, 8788).is_err());
+            assert_eq!(fs::read(&settings).unwrap(), live);
+            assert_eq!(fs::read_to_string(&file).unwrap(), invalid);
+        }
+    }
+
+    #[test]
+    fn no_restore_or_reapply_to_an_external_endpoint() {
+        let (root, settings) = fixture();
+        let dir = root.path();
+        fs::write(&settings, r#"{"env":{"ANTHROPIC_API_KEY":"fixture"}}"#).unwrap();
+        apply_at(&settings, dir, &payload()).unwrap();
+        let mut external = read(&settings);
+        external["env"]["ANTHROPIC_BASE_URL"] = json!("https://other.invalid");
+        let bytes = serde_json::to_vec(&external).unwrap();
+        fs::write(&settings, &bytes).unwrap();
+        assert!(apply_at(&settings, dir, &payload()).is_err());
+        remove_at(&settings, dir, 8788).unwrap();
+        assert_eq!(fs::read(&settings).unwrap(), bytes);
+        assert!(settings.with_extension("json.voidnix-bak").exists());
+    }
+
+    #[test]
+    fn no_recreation_after_an_external_deletion() {
+        let (root, settings) = fixture();
+        let dir = root.path();
+        apply_at(&settings, dir, &payload()).unwrap();
+        fs::remove_file(&settings).unwrap();
+        assert!(apply_at(&settings, dir, &payload()).is_err());
+        remove_at(&settings, dir, 8788).unwrap();
+        assert!(!settings.exists() && !backup_exists(dir));
+    }
+
+    #[test]
+    fn unsafe_backup_paths_preserve_the_client_file() {
+        use std::os::unix::fs::symlink;
+        let (root, settings) = fixture();
+        let dir = root.path();
+        let other = dir.join("other");
+        fs::write(&other, "unrelated").unwrap();
+        fs::write(&settings, "{}").unwrap();
+        for path in [
+            settings.with_extension("json.voidnix-bak"),
+            backup_file(dir),
+        ] {
+            symlink(&other, &path).unwrap();
+            assert!(apply_at(&settings, dir, &payload()).is_err());
+            assert!(path.is_symlink());
+            assert_eq!(fs::read_to_string(&settings).unwrap(), "{}");
+            assert_eq!(fs::read_to_string(&other).unwrap(), "unrelated");
+            fs::remove_file(path).unwrap();
+        }
+        assert!(!backup_exists(dir));
+    }
+
+    #[test]
+    fn failed_client_write_leaves_no_false_takeover() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let settings = dir.join("a".repeat(255));
+        assert!(apply_at(&settings, dir, &payload()).is_err());
+        assert!(!settings.exists() && !backup_exists(dir));
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
     }
 }

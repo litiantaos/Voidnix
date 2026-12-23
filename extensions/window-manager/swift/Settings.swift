@@ -6,14 +6,15 @@ import Launcher
   private unowned let panel: Panel
   private let feature: Feature
   private let size = Canvas(frame: NSRect(x: 0, y: 0, width: 148, height: 28))
+  private let dimensions = [\Options.customWidth, \.customHeight]
   private var fields = [InlineField]()
   var body: NSView { list }
 
   init(_ panel: Panel, _ feature: Feature) {
     self.panel = panel
     self.feature = feature
-    for (i, key) in [\Options.customWidth, \.customHeight].enumerated() {
-      let input = InlineField(String(feature.document.value[keyPath: key]), width: 64) { value in
+    for (i, key) in dimensions.enumerated() {
+      let input = InlineField("", width: 64) { value in
         if let n = Int(
           value.trimmingCharacters(in: .whitespacesAndNewlines).split(
             separator: ".", omittingEmptySubsequences: false
@@ -34,10 +35,13 @@ import Launcher
       NSTextField.caption("×", size: 12, color: Style.secondary, alignment: .center), 64, 6, 20, 16)
     render()
   }
-  private func render() {
+  func render() {
     let layout = localized("窗口布局", "Window Layout")
     let switcher = localized("窗口切换", "Window Switcher")
     let options = feature.document.value
+    for (field, key) in zip(fields, dimensions) where !field.editing {
+      field.field.stringValue = String(options[keyPath: key])
+    }
     list.update(
       [
         Item(

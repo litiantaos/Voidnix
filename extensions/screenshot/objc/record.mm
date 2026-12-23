@@ -1,13 +1,6 @@
-// 录屏桥：ScreenCaptureKit 采集 + SCRecordingOutput 直写 MP4（macOS 15+）。
-//
-// 为什么用 SCRecordingOutput 而不是自己拼 SCStreamOutput + AVAssetWriter：
-// Apple 在 15.0 引入 RecordingOutput，一路负责帧调度、编码、音频混流与文件收尾，
-// 免去帧时间戳/关键帧/音轨 mux 的全部手工纪律；本项目的录屏是「选区 → 文件 →
-// 剪辑台」的轻量闭环，不需要逐帧处理（暂停/标注水印等留待后续版本）。
-//
-// 线程模型：voidnix_record_start 在 Rust spawn_blocking 线程同步等待 SCK 的
-// completionHandler（两段信号量），绝不占用主线程；finish 回调可能来自任意
-// dispatch queue，由 Rust 侧的 C 回调自行切回事件总线（app.emit 线程安全）。
+// SCRecordingOutput 直接将选区画面和音频写入 MP4，供剪辑台使用。
+// Swift 的 Recording 在 Task.detached 中等待可共享内容和采集启动。
+// 收尾回调可能来自不同队列。Swift 在回调返回前复制错误文本，再交给 MainActor。
 
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
@@ -43,8 +36,7 @@ static void VNSetError(char *buffer, size_t length, NSString *message) {
 @end
 
 static VNRecorder *g_recorder = nil;
-/// 保护 g_recorder：start/stop 在 Rust 工作线程与主线程，finish 在 SCK 的
-/// dispatch queue——裸全局强指针的 retain/release 跨线程并发是未定义行为。
+/// 启动任务、主线程和采集回调均需在锁内读取或替换当前实例。
 static std::mutex g_recorder_mutex;
 
 /// 取当前实例（调用方持有 strong 引用，使用期间不会被 finish 释放）。
@@ -106,8 +98,7 @@ static void VNClearRecorderIfCurrent(VNRecorder *recorder) {
   (void)recordingOutput;
 }
 
-/// 启动失败时彻底弃用本实例：置 finished 后停流，delegate 的 finish 回调会被
-/// 守卫拦住，不向 Rust 补发一个与命令错误重复的失败事件。
+/// 启动失败或取消时停流。标记已结束，防止迟到的委托回调重复通知 Swift。
 - (void)abandon {
   @synchronized(self) {
     self.finished = YES;
@@ -209,8 +200,7 @@ bool voidnix_record_start(uint32_t display_id,
     }
     NSURL *output_url = [NSURL fileURLWithPath:file_path];
 
-    // ① 可共享内容（含显示器与运行中应用）——SCK 的异步入口，用信号量同步成
-    //    调用方语义，便于 Rust 侧把「启动成功/失败」作为命令结果返回。
+    // ① 等待可共享内容，失败时通过启动函数的错误缓冲区返回。
     dispatch_semaphore_t content_sem = dispatch_semaphore_create(0);
     __block SCShareableContent *content = nil;
     __block NSError *content_error = nil;
@@ -335,8 +325,7 @@ bool voidnix_record_start(uint32_t display_id,
                  start_error.localizedDescription ?: @"开始录屏失败");
       return false;
     }
-    // 启动期间流若已失败并 finish（g_recorder 被清），不能报成功——否则 Rust
-    // 会进入「Recording 但无原生实例」的悬挂态。
+    // 若收尾回调已清除实例，Swift 不能再进入录制状态。
     {
       std::lock_guard<std::mutex> lock(g_recorder_mutex);
       if (g_recorder != recorder) {
@@ -362,9 +351,7 @@ void voidnix_record_stop(void) {
     }
     // 正常路径等 recordingOutputDidFinishRecording（文件 moov 落盘）再收尾
   }];
-  // 看门狗：文件收尾卡死时保证 UI 状态能收束（Rust 侧另有同量级兜底）。
-  // 弱持有：正常收尾后让 recorder/SCStream 立刻释放（系统录屏指示器随采集会话结束），
-  // 不因看门狗强引用多挂 15s；对象已释放时消息 nil 是 no-op。
+  // 文件收尾超时也要通知 Swift。弱引用让正常结束的采集会话立即释放。
   __weak VNRecorder *weak_recorder = recorder;
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15 * NSEC_PER_SEC)),
                  dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -372,7 +359,7 @@ void voidnix_record_stop(void) {
                  });
 }
 
-/// 强制拆除原生录屏实例（Rust 侧极端超时兜底）：停流、清单例，不触发 finish 回调。
+/// 启动期间收到取消请求时，Swift 等启动返回后调用此入口并清理临时文件。
 void voidnix_record_abort(void) {
   VNRecorder *recorder = VNRecorderRef();
   VNClearRecorderIfCurrent(recorder);

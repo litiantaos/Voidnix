@@ -28,3 +28,19 @@ package struct Credentials: Sendable {
   var choices: [ModelChoice] { get }
   func credentials(for selection: String) -> Credentials?
 }
+
+@MainActor package var modelSourceUnavailable: String {
+  localized("AI 提供商未载入", "AI Providers unavailable")
+}
+
+extension Item {
+  /// 未载入的提供商不能当成空列表，否则保存时会清掉已有选择。
+  package static func models(
+    _ source: (any ModelSource)?, _ title: String, _ detail: String, id: String? = nil,
+    group: String, action: @escaping () -> Void
+  ) -> Item {
+    Item(
+      title, source == nil ? modelSourceUnavailable : detail, id: id, group: group,
+      action: source == nil ? nil : action)
+  }
+}

@@ -2,6 +2,7 @@ pub mod ax;
 pub mod bitmap;
 pub mod elevate;
 pub mod focus;
+mod framework;
 pub mod image;
 pub mod path_guard;
 pub mod process;
@@ -13,7 +14,12 @@ pub mod sleep;
 pub mod speech;
 pub mod window_list;
 
-#[uniffi::export]
-pub fn focused_text_input(pid: i32) -> Option<bool> {
-    selection::focused_element_editable(pid)
+include!("../../../../.native/identifiers.rs");
+
+pub fn app_id(production: bool) -> &'static str {
+    if production {
+        RELEASE_ID
+    } else {
+        PREVIEW_ID
+    }
 }

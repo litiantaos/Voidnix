@@ -1,34 +1,4 @@
 import AppKit
-import UniformTypeIdentifiers
-
-extension Panel {
-  /// 选取期间保持原面板和焦点目标。系统文件面板由调用者显式触发。
-  package func chooseFiles(
-    types: [UTType] = [], directory: Bool = false, multiple: Bool = true,
-    includeDirectories: Bool = false,
-    receive: @escaping ([URL]) -> Void
-  ) {
-    guard attachedSheet == nil, !choosing else { return }
-    let picker = NSOpenPanel()
-    picker.canChooseDirectories = directory || includeDirectories
-    picker.canChooseFiles = !directory
-    picker.allowsMultipleSelection = multiple && !directory
-    picker.canCreateDirectories = directory
-    if !types.isEmpty { picker.allowedContentTypes = types }
-    choosing = true
-    picker.beginSheetModal(for: self) { [weak self] result in
-      self?.choosing = false
-      if result == .OK { receive(picker.urls) }
-    }
-  }
-  package func directoryButton(_ current: String, update: @escaping (String) -> Void) -> NSView {
-    let select = Button.action(localized("选择", "Select")) { [weak self] in
-      self?.chooseFiles(directory: true) { if let url = $0.first { update(url.path) } }
-    }
-    guard !current.isEmpty else { return select }
-    return .toolbar(Button("refresh-line", hint: localized("恢复默认", "Reset")) { update("") }, select)
-  }
-}
 
 package final class DropArea: NSView {
   package override var isFlipped: Bool { true }

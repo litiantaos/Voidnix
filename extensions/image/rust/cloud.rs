@@ -2,8 +2,7 @@
 use base64::Engine;
 use serde::Deserialize;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
-pub(super) const ENDPOINT: &str =
-    "https://engine.prod.bria-api.com/v2/image/edit/remove_background";
+const ENDPOINT: &str = "https://engine.prod.bria-api.com/v2/image/edit/remove_background";
 
 /// 云端输入像素上限（保守值，Bria 大图上限随套餐；超出缩小以免 406）。
 pub(super) const MAX_INPUT_PIXELS: u64 = 20_000_000;
@@ -21,14 +20,29 @@ struct BriaResult {
     image_url: Option<String>,
 }
 
+fn route(raw: &str) -> Result<reqwest::Url, String> {
+    let url = crate::http::validate_url(raw)?;
+    if url.scheme() != "https" {
+        return Err("Bria 返回的图片地址不安全（非 HTTPS）".into());
+    }
+    #[cfg(feature = "fixtures")]
+    let url = {
+        let path = if raw == ENDPOINT {
+            "bria"
+        } else {
+            "result.png"
+        };
+        reqwest::Url::parse(&crate::http::fixture_url(path)?).map_err(|e| e.to_string())?
+    };
+    Ok(url)
+}
+
 pub async fn transfer(
     token: &str,
     prepared: Vec<u8>,
     out: &mut (impl AsyncWrite + Unpin),
     stage: impl Fn(&str),
 ) -> Result<(), String> {
-    let route = super::route;
-
     // Base64 字母表不含 JSON 转义符。避免把长图再经过一棵 JSON 树。
     let mut body = String::with_capacity(prepared.len().div_ceil(3) * 4 + 64);
     body.push_str(r#"{"image":""#);
@@ -59,17 +73,10 @@ pub async fn transfer(
         .and_then(|r| r.image_url)
         .ok_or_else(|| "Bria 未返回图片地址".to_string())?;
 
-    // 结果 URL 由外部服务返回：仅接受 https + 公网 host（防 SSRF 链式跳转）
-    let is_https = url
-        .get(..8)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"));
-    if !is_https {
-        return Err("Bria 返回的图片地址不安全（非 HTTPS）".into());
-    }
-    crate::http::validate_url(&url)?;
+    let url = route(&url)?;
     stage("downloading");
     let mut image = crate::http::stream_client()
-        .get(route(&url)?)
+        .get(url)
         .send()
         .await
         .map_err(|e| format!("下载 Bria 结果失败: {}", e.without_url()))?;

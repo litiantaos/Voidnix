@@ -1,10 +1,13 @@
 import AppKit
+import ExtHomebrew
 import Launcher
 
 @main @MainActor
 final class App: NSObject, NSApplicationDelegate {
   private var lock: InstanceLock?
   private var workspace: Workspace!
+  private var startup: Task<Void, Never>?
+  private var pendingReopen = false
   private var panel: Panel { workspace.panel }
   private var item: NSStatusItem!
   private var commands: [Shortcut] { workspace.shortcuts }
@@ -12,11 +15,14 @@ final class App: NSObject, NSApplicationDelegate {
   private var upgrade: Upgrade?
   private var quitting = false
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-    guard let workspace else { return .terminateNow }
+    guard let workspace else {
+      startup?.cancel()
+      return .terminateNow
+    }
     guard !quitting else { return .terminateLater }
     quitting = true
     Task {
-      guard await flush(canCancel: true) else {
+      guard await flush(canCancel: true), await waitForWrites() else {
         if let upgrade {
           upgrade.cancel()
           self.upgrade = nil
@@ -26,8 +32,7 @@ final class App: NSObject, NSApplicationDelegate {
         sender.reply(toApplicationShouldTerminate: false)
         return
       }
-      workspace.finish()
-      while workspace.finishing { try? await Task.sleep(for: .milliseconds(40)) }
+      await workspace.finish()?.value
       // 录制和对话等服务收尾也可能产生最后一次配置变更。
       let saved = await flush(canCancel: false)
       if !saved { upgrade?.cancel() }
@@ -41,6 +46,30 @@ final class App: NSObject, NSApplicationDelegate {
     }
     return .terminateLater
   }
+  /// 保持窗口可响应，写操作结束时自动收起提示。此时尚未关闭任何服务。
+  private func waitForWrites() async -> Bool {
+    guard let brew = workspace.installed.homebrew, brew.finishing else { return true }
+    let alert = NSAlert()
+    alert.messageText = localized("正在等待 Homebrew 完成", "Waiting for Homebrew to finish")
+    alert.informativeText = localized(
+      "任务完成后会自动退出。取消退出不会中断 Homebrew。",
+      "Voidnix will quit automatically when the task finishes. Canceling quit won't stop Homebrew.")
+    let cancel = alert.addButton(withTitle: localized("取消退出", "Cancel Quit"))
+    cancel.target = self
+    cancel.action = #selector(cancelQuit)
+    defer { alert.window.orderOut(nil) }
+    while brew.finishing {
+      let finished = await brew.waitForWrite {
+        alert.layout()
+        alert.window.center()
+        alert.window.makeKeyAndOrderFront(nil)
+      }
+      if !finished { return false }
+    }
+    return true
+  }
+  @objc private func cancelQuit() { workspace.installed.homebrew?.cancelQuit() }
+
   private func flush(canCancel: Bool) async -> Bool {
     while true {
       do {
@@ -49,14 +78,31 @@ final class App: NSObject, NSApplicationDelegate {
       } catch {
         let alert = NSAlert()
         alert.alertStyle = .critical
-        alert.messageText = localized("有更改未保存", "Unsaved changes")
-        alert.informativeText = error.localizedDescription
-        alert.addButton(withTitle: localized("重试", "Retry"))
+        let conflict = error as? DocumentConflict
+        alert.messageText = conflict?.title ?? localized("有更改未保存", "Unsaved changes")
+        alert.informativeText = conflict?.detail ?? error.localizedDescription
+        if conflict == nil { alert.addButton(withTitle: localized("重试", "Retry")) }
         let button = alert.addButton(
           withTitle: canCancel ? localized("取消退出", "Cancel Quit") : localized("仍然退出", "Quit Anyway")
         )
         button.hasDestructiveAction = !canCancel
-        if alert.runModal() != .alertFirstButtonReturn { return false }
+        guard let conflict else {
+          if alert.runModal() != .alertFirstButtonReturn { return false }
+          continue
+        }
+        if !canCancel { button.keyEquivalent = "" }
+        alert.addButton(withTitle: conflict.reloadTitle).hasDestructiveAction = true
+        alert.addButton(withTitle: conflict.overwriteTitle).hasDestructiveAction = true
+        let choice: DocumentConflict.Choice
+        switch alert.runModal() {
+        case .alertSecondButtonReturn: choice = .reload
+        case .alertThirdButtonReturn: choice = .overwrite
+        default: return false
+        }
+        do { try await conflict.resolve(choice) } catch is DocumentConflict { continue } catch {
+          NSAlert(error: error).runModal()
+          if canCancel { return false }
+        }
       }
     }
   }
@@ -140,11 +186,42 @@ final class App: NSObject, NSApplicationDelegate {
       if Desktop.release {
         try Self.checkData(root, initialize: true)
       }
-      workspace = try Workspace(root: root, board: .general, live: true)
       center.addObserver(self, selector: #selector(reopen), name: name, object: nil)
+      startup = Task { await launch(root) }
+    } catch { failStartup(error) }
+  }
+
+  private func failStartup(_ error: Error) {
+    if getenv("VOIDNIX_LAUNCH_ACK") == nil { NSAlert(error: error).runModal() }
+    NSApp.terminate(nil)
+  }
+
+  private func launch(_ root: URL) async {
+    defer { startup = nil }
+    let updating = getenv("VOIDNIX_LAUNCH_ACK") != nil
+    var paused = [String]()
+    do {
+      workspace = try await Workspace(root: root, board: .general, live: true) { id, error in
+        let issue = ExtensionLoader.issue(id, error)
+        // 更新器等候就绪信号时不能停在模态提示里。
+        if updating {
+          paused.append(issue)
+          return false
+        }
+        let alert = NSAlert()
+        alert.messageText = localized("无法载入「\(id)」", "Couldn’t load “\(id)”")
+        alert.informativeText =
+          issue + "\n\n"
+          + localized(
+            "修复后可重试。选择本次跳过会保留原文件，下次启动时自动重试。",
+            "Retry after fixing the file. If you skip this tool, Voidnix keeps the file and retries at the next launch."
+          )
+        alert.addButton(withTitle: localized("重试", "Retry"))
+        alert.addButton(withTitle: localized("本次跳过", "Skip for Now"))
+        return alert.runModal() == .alertFirstButtonReturn
+      }
     } catch {
-      if getenv("VOIDNIX_LAUNCH_ACK") == nil { NSAlert(error: error).runModal() }
-      NSApp.terminate(nil)
+      if !Task.isCancelled { failStartup(error) }
       return
     }
     item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -175,25 +252,30 @@ final class App: NSObject, NSApplicationDelegate {
         upgrade = stage
         NSApp.terminate(nil)
       }
-      let previous = panel.onShow
-      panel.onShow = { [weak updates] in
-        previous?()
-        updates?.poll()
-      }
       updates.start()
     }
-    if workspace.begin() { panel.present() }
+    if workspace.begin() || pendingReopen { panel.present() }
     Upgrade.ready()
+    if !paused.isEmpty {
+      let alert = NSAlert()
+      alert.messageText = localized("部分工具已暂停，下次启动时重试", "Some tools will retry at the next launch")
+      alert.informativeText = paused.joined(separator: "\n\n")
+      alert.runModal()
+    }
   }
-  @objc private func reopen(_ notice: Notification) {
-    workspace?.panel.present(workspace?.panel.currentTool)
+  @objc private func reopen(_ notice: Notification?) {
+    guard let workspace else {
+      pendingReopen = true
+      return
+    }
+    workspace.panel.present(workspace.panel.currentTool)
   }
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
-    workspace?.panel.present(workspace?.panel.currentTool)
+    reopen(nil)
     return true
   }
-  func applicationWillTerminate(_ notification: Notification) { workspace?.finish() }
+  func applicationWillTerminate(_ notification: Notification) { _ = workspace?.finish() }
   private func applyPreferences() {
     let index = workspace.settings.theme
     item.isVisible = workspace.settings.menuVisible

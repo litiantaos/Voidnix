@@ -189,7 +189,7 @@ pub(super) fn parse_mdfind_attr_output(stdout: &str) -> Vec<(String, String, Opt
 /// 轻量探测：Spotlight 是否已就绪（mdfind 能否返回应用条目）。
 /// 冷启动自愈重试消费（见 cache.rs retry_mdfind_rebuild），不解析属性、只数命中数。
 pub(super) fn mdfind_app_count() -> usize {
-    let mut command = std::process::Command::new("mdfind");
+    let mut command = super::mdfind::command();
     command.arg("kMDItemContentType == 'com.apple.application-bundle'");
     command.arg("-onlyin").arg("/Applications");
     super::mdfind::run(command, Duration::from_secs(5))
@@ -204,7 +204,7 @@ pub(super) type AppMeta = (String, String);
 /// 表示 Spotlight 未就绪（开机后首次查询等），条目为 fs 兜底扫描产出（含系统
 /// CoreServices 组件），调用方据此调度自愈重试。
 pub(super) fn collect_apps_with_metadata() -> (Vec<AppMeta>, usize) {
-    let mut command = std::process::Command::new("mdfind");
+    let mut command = super::mdfind::command();
     command.arg("kMDItemContentType == 'com.apple.application-bundle'");
     command.arg("-attr").arg("kMDItemDisplayName");
     for dir in app_query_dirs() {
@@ -256,7 +256,7 @@ pub(super) fn collect_apps_with_metadata() -> (Vec<AppMeta>, usize) {
 /// 与 `collect_apps_with_metadata` 共用同一批根目录；只取使用属性，不拉名称/图标。
 /// 返回 None 表示 mdfind 失败/超时，调用方保留旧快照（不把临时故障当成「全部零使用」）。
 pub(super) fn query_app_usage() -> Option<HashMap<String, (u32, Option<String>)>> {
-    let mut command = std::process::Command::new("mdfind");
+    let mut command = super::mdfind::command();
     command.arg("kMDItemContentType == 'com.apple.application-bundle'");
     command.arg("-attr").arg("kMDItemUseCount");
     command.arg("-attr").arg("kMDItemLastUsedDate");

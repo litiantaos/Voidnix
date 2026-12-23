@@ -16,8 +16,8 @@ struct Options: Codable, Sendable {
   weak var panel: Panel?
   private var live = false
 
-  package init(directory: URL) throws {
-    document = try Document(directory.appendingPathComponent("config.json"), initial: Options())
+  package init(directory: URL) async throws {
+    document = try await Document(preferences: directory, initial: Options())
   }
 
   package var tool: Tool {
@@ -36,6 +36,12 @@ struct Options: Codable, Sendable {
   }
 
   package func connect(_ panel: Panel, desktop: Desktop) {
+    panel.watch(document) { [weak self, weak panel] in
+      guard let self else { return }
+      update()
+      if self.live { panel?.keys.enable(Self.shortcutID, document.value.switcherEnabled) }
+      (panel?.activePage as? WindowSettings)?.render()
+    }
     self.panel = panel
     self.live = desktop.production
     overlays.panel = panel
@@ -53,8 +59,8 @@ struct Options: Codable, Sendable {
         localized("快捷键已被占用，请更换快捷键", "Shortcut is in use. Choose another."), error: true)
     }
   }
-  package func finish() {
+  package func finish() -> Task<Void, Never>? {
     overlays.stop()
-    document.finish()
+    return nil
   }
 }

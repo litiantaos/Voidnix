@@ -41,7 +41,6 @@ import Launcher
     task?.cancel()
     task = nil
     preview = nil
-    Task { await ImageReader.shared.finish() }
   }
 }
 

@@ -1,6 +1,6 @@
 //! 唤醒标志和双向心跳。宿主只提供扩展目录与明确授权的系统安装入口。
 use super::policy;
-use crate::platform::elevate::{shell_quote, ElevateError};
+use crate::platform::elevate::{self, shell_quote, ElevateError};
 use crate::runtime::storage::atomic_write;
 use std::fs::OpenOptions;
 use std::future::Future;
@@ -53,26 +53,21 @@ impl Daemon {
         &self,
         authorize: impl FnOnce(String) -> F,
     ) -> Result<(), String> {
-        if !self
-            .label
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-')
-        {
+        if !elevate::valid_daemon_label(&self.label) {
             return Err("应用标识无效".into());
         }
-        let installed =
-            PathBuf::from("/Library/LaunchDaemons").join(format!("{}.plist", self.label));
-        let current = std::fs::read_to_string(&installed).unwrap_or_default();
+        let installed = elevate::plist_install_path(&self.label);
         let daemon_beat = self.directory.join("awake.daemon-beat");
         let script = policy::daemon_loop_script(
             &self.directory.join("awake.flag").to_string_lossy(),
             &self.directory.join("awake.beat").to_string_lossy(),
             &daemon_beat.to_string_lossy(),
         );
-        let plist = policy::awake_daemon_plist(&self.label, &script);
-        if matches_installation(&current, &plist) && self.alive() {
+        let job = policy::awake_daemon_plist(&self.label, &script);
+        if elevate::matches_installation(&installed, &job) && self.alive() {
             return Ok(());
         }
+        let plist = elevate::plist_xml(job)?;
         let draft = self.directory.join("awake-daemon.plist");
         atomic_write(&draft, &plist)?;
         let cmd = install_command(&self.label, &draft, &installed, &plist);
@@ -95,20 +90,6 @@ impl Daemon {
         }
         Err("睡眠守护已安装但未检测到运行心跳".into())
     }
-}
-
-/// 只比较完整配置。排版、键顺序不影响复用，换用户或数据目录后不可误用旧守护。
-fn matches_installation(installed: &str, expected: &str) -> bool {
-    if installed.is_empty() {
-        return false;
-    }
-    let (Ok(current), Ok(target)) = (
-        plist::Value::from_reader_xml(installed.as_bytes()),
-        plist::Value::from_reader_xml(expected.as_bytes()),
-    ) else {
-        return false;
-    };
-    current == target
 }
 
 /// macOS 的 touch -h 不会创建新文件。用普通用户的过期文件替换旧心跳，
@@ -178,13 +159,19 @@ mod tests {
     }
     #[test]
     fn same_service_survives_formatting_but_requires_the_correct_directory() {
-        let plist = policy::awake_daemon_plist("io.test", "echo '/a & b/awake.flag'");
-        assert!(matches_installation(&plist.replace("    <", "  <"), &plist));
-        assert!(!matches_installation(
-            &plist.replace("/a ", "/other "),
-            &plist
-        ));
-        assert!(!matches_installation("invalid", "invalid"));
+        let root = tempfile::tempdir().unwrap();
+        let installed = root.path().join("awake.plist");
+        let expected = policy::awake_daemon_plist("io.test", "echo '/a & b/awake.flag'");
+        let xml = elevate::plist_xml(expected.clone()).unwrap();
+        let matches = |text: &str| {
+            std::fs::write(&installed, text).unwrap();
+            elevate::matches_installation(&installed, &expected)
+        };
+        assert!(!elevate::matches_installation(&installed, &expected));
+        assert!(matches(&xml.replace("    <", "  <")));
+        assert!(!matches(&xml.replace("/a ", "/other ")));
+        assert!(!matches(&xml.replace(policy::DAEMON_LOOP_VERSION, "other")));
+        assert!(!matches("invalid"));
     }
     #[test]
     fn heartbeat_never_follows_a_link() {

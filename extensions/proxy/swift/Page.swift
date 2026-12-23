@@ -60,11 +60,7 @@ import Launcher
     ] {
       buttons.append(.action(name, primary: screen == id) { [weak self] in self?.toggle(id) })
     }
-    buttons.append(
-      Button(
-        screen == "config" ? "settings-3-fill" : "settings-3-line",
-        hint: localized("代理设置", "Proxy Settings")
-      ) { [weak self] in self?.toggle("config") })
+    buttons.append(panel.settingsButton(hint: localized("代理设置", "Proxy Settings")))
     return Button.toolbar(buttons)
   }
   func toggle(_ id: String) { panel.showScreen(screen == id ? nil : id) }
@@ -249,7 +245,7 @@ import Launcher
       return
     }
     switch screen {
-    case "config":
+    case Screen.settingsID:
       list.update(settings())
       list.filter(query)
       if panel.activePage === self { panel.resizeForContent() }

@@ -3,8 +3,7 @@ uniffi::setup_scaffolding!();
 mod extensions {
     include!("../../../../.native/modules.rs");
 }
-use extensions::{calculator, clipboard, search};
-#[path = "../../../ai/contracts.rs"]
+#[path = "../../../ai/rust/mod.rs"]
 mod ai;
 #[path = "../../../launcher/rust/mod.rs"]
 mod launcher;
@@ -12,17 +11,16 @@ mod launcher;
 mod platform;
 #[path = "../../../runtime/mod.rs"]
 mod runtime;
-use calculator::Calculator;
-use clipboard::ClipboardStore;
-use extensions::currency::CurrencyBook;
+use extensions::{
+    calculator::Calculator, clipboard::ClipboardStore, currency::CurrencyBook, search::FileIndex,
+};
 use launcher::{Category, Entry, Hit, SearchBatch, Ticket};
 #[cfg(not(feature = "fixtures"))]
 use runtime::http;
-use runtime::storage;
 #[cfg(feature = "fixtures")]
-#[path = "fixtures.rs"]
-mod http;
-use search::FileIndex;
+mod fixtures;
+#[cfg(feature = "fixtures")]
+use fixtures as http;
 use std::sync::Arc;
 
 #[derive(uniffi::Object)]

@@ -1,7 +1,8 @@
 //! FFmpeg / ffprobe 解析与按需下载（对齐 proxy ensure_bin 模式）。
 
+use crate::platform::process::{command, find_executable, is_executable};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
 /// 静态构建版本标签（eugeneware/ffmpeg-static）。
@@ -30,9 +31,9 @@ pub struct VideoCoreStatus {
 /// 已解析的 ffmpeg / ffprobe 可执行路径。
 #[derive(Clone, Debug)]
 pub struct FfmpegBins {
-    pub ffmpeg: PathBuf,
-    pub ffprobe: PathBuf,
-    pub source: &'static str,
+    ffmpeg: PathBuf,
+    ffprobe: PathBuf,
+    source: &'static str,
 }
 
 /// ffmpeg-static asset 架构名（arm64 / x64）。
@@ -44,80 +45,54 @@ fn ffmpeg_arch_slug() -> &'static str {
     }
 }
 
-/// 是否为可执行文件（存在 + Unix 可执行位）。
-fn is_executable_file(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
+impl FfmpegBins {
+    pub fn ffmpeg(&self) -> Command {
+        command(&self.ffmpeg).into()
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        path.metadata()
-            .map(|m| m.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
 
-/// 在 PATH 中查找可执行文件。
-fn find_on_path(name: &str) -> Option<PathBuf> {
-    let Ok(path_var) = std::env::var("PATH") else {
-        return None;
-    };
-    for dir in path_var.split(':') {
-        if dir.is_empty() {
-            continue;
-        }
-        let candidate = Path::new(dir).join(name);
-        if is_executable_file(&candidate) {
-            return Some(candidate);
-        }
+    pub fn ffprobe(&self) -> Command {
+        command(&self.ffprobe).into()
     }
-    // Homebrew 常见路径兜底（GUI app PATH 常缺）
-    for prefix in ["/opt/homebrew/bin", "/usr/local/bin"] {
-        let candidate = Path::new(prefix).join(name);
-        if is_executable_file(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
-}
 
-fn version_of(bin: &Path) -> String {
-    let out = Command::new(bin).arg("-version").output();
-    match out {
-        Ok(o) if o.status.success() => {
-            let text = String::from_utf8_lossy(&o.stdout);
-            // "ffmpeg version N.M.P ..." / "ffprobe version ..."
-            text.lines()
-                .next()
-                .and_then(|l| {
-                    l.split_whitespace()
-                        .nth(2)
-                        .map(|v| v.trim_end_matches(',').to_string())
-                })
-                .unwrap_or_default()
-        }
-        _ => String::new(),
+    async fn version(&self) -> String {
+        let out = super::process::query(self.ffmpeg().arg("-version"), &CancellationToken::new())
+            .await
+            .unwrap_or_default();
+        // "ffmpeg version N.M.P ..."
+        String::from_utf8_lossy(&out)
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(2))
+            .unwrap_or_default()
+            .trim_end_matches(',')
+            .to_owned()
     }
 }
 
 /// 解析可用的 ffmpeg/ffprobe（不触发下载）。
 pub fn resolve_bins(directory: Option<&Path>) -> Option<FfmpegBins> {
-    if let (Some(ffmpeg), Some(ffprobe)) = (find_on_path("ffmpeg"), find_on_path("ffprobe")) {
+    locate(&std::env::var_os("PATH").unwrap_or_default(), directory)
+}
+
+fn locate(path: &std::ffi::OsStr, directory: Option<&Path>) -> Option<FfmpegBins> {
+    let find = |name| {
+        find_executable(
+            name,
+            std::env::split_paths(path)
+                .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from)),
+        )
+    };
+    if let (Some(ffmpeg), Some(ffprobe)) = (find("ffmpeg"), find("ffprobe")) {
         return Some(FfmpegBins {
             ffmpeg,
             ffprobe,
             source: "path",
         });
     }
-    let dir = directory?;
+    let dir = directory.filter(|dir| dir.is_absolute())?;
     let ffmpeg = dir.join("ffmpeg");
     let ffprobe = dir.join("ffprobe");
-    if is_executable_file(&ffmpeg) && is_executable_file(&ffprobe) {
+    if is_executable(&ffmpeg) && is_executable(&ffprobe) {
         return Some(FfmpegBins {
             ffmpeg,
             ffprobe,
@@ -127,12 +102,12 @@ pub fn resolve_bins(directory: Option<&Path>) -> Option<FfmpegBins> {
     None
 }
 
-pub fn core_status(directory: Option<&Path>, downloading: bool) -> VideoCoreStatus {
+pub async fn core_status(directory: Option<&Path>, downloading: bool) -> VideoCoreStatus {
     match resolve_bins(directory) {
         Some(bins) => VideoCoreStatus {
             available: true,
             source: bins.source.into(),
-            version: version_of(&bins.ffmpeg),
+            version: bins.version().await,
             downloading,
         },
         None => VideoCoreStatus {
@@ -199,92 +174,36 @@ pub async fn download(
     let _ = std::fs::write(dir.join("ffmpeg.version"), FFMPEG_STATIC_TAG);
     Ok(())
 }
-/// ffprobe 结构化元数据。
-#[derive(uniffi::Record, Debug)]
-pub struct VideoMeta {
-    pub path: String,
-    pub duration_secs: f64,
-    pub width: u32,
-    pub height: u32,
-    pub video_codec: String,
-    pub audio_codec: String,
-    pub size_bytes: u64,
-    pub container: String,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::process::SYSTEM_PATH;
+    use std::os::unix::fs::PermissionsExt;
 
-pub fn probe(bins: &FfmpegBins, path: &str) -> Result<VideoMeta, String> {
-    let p = Path::new(path);
-    if !crate::platform::path_guard::validate(p) {
-        return Err("路径不安全或不存在".into());
-    }
-    let size_bytes = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-
-    let out = Command::new(&bins.ffprobe)
-        .args([
-            "-v",
-            "quiet",
-            "-print_format",
-            "json",
-            "-show_format",
-            "-show_streams",
-            path,
-        ])
-        .output()
-        .map_err(|e| format!("ffprobe 调用失败: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("ffprobe 失败: {err}"));
-    }
-    let json: serde_json::Value =
-        serde_json::from_slice(&out.stdout).map_err(|e| format!("ffprobe JSON 解析失败: {e}"))?;
-
-    let duration_secs = json
-        .pointer("/format/duration")
-        .and_then(|v| v.as_str())
-        .and_then(|s| s.parse().ok())
-        .or_else(|| json.pointer("/format/duration").and_then(|v| v.as_f64()))
-        .unwrap_or(0.0);
-
-    let container = json
-        .pointer("/format/format_name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-
-    let streams = json
-        .get("streams")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-
-    let mut width = 0u32;
-    let mut height = 0u32;
-    let mut video_codec = String::new();
-    let mut audio_codec = String::new();
-    for s in &streams {
-        let codec_type = s.get("codec_type").and_then(|v| v.as_str()).unwrap_or("");
-        let codec = s
-            .get("codec_name")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        if codec_type == "video" && video_codec.is_empty() {
-            video_codec = codec;
-            width = s.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-            height = s.get("height").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-        } else if codec_type == "audio" && audio_codec.is_empty() {
-            audio_codec = codec;
+    #[tokio::test]
+    async fn resolved_tools_share_the_same_environment() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("custom tools");
+        std::fs::create_dir(&bin).unwrap();
+        for name in ["ffmpeg", "ffprobe"] {
+            let file = bin.join(name);
+            std::fs::write(
+                &file,
+                r#"#!/bin/sh
+test "$PATH" = "$1" || test "$1" = -version || exit 1
+test -z "${CARGO_MANIFEST_DIR+x}${FFREPORT+x}${HTTPS_PROXY+x}" || exit 2
+printf '%s version 6.1,\n' "${0##*/}"
+"#,
+            )
+            .unwrap();
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
+        let path = std::env::join_paths([Path::new(""), Path::new("."), &bin]).unwrap();
+        let tools = locate(&path, None).unwrap();
+        assert_eq!(tools.version().await, "6.1");
+        let probe = tools.ffprobe().arg(SYSTEM_PATH).output().await.unwrap();
+        assert_eq!(probe.stdout, b"ffprobe version 6.1,\n");
+        let encode = tools.ffmpeg().arg(SYSTEM_PATH).output().await.unwrap();
+        assert_eq!(encode.stdout, b"ffmpeg version 6.1,\n");
     }
-
-    Ok(VideoMeta {
-        path: path.to_string(),
-        duration_secs,
-        width,
-        height,
-        video_codec,
-        audio_codec,
-        size_bytes,
-        container,
-    })
 }

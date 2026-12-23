@@ -4,6 +4,13 @@ const ALPHABET: &[u8; 64] = b"useandom-26T198340PX75pxJACKVERYMINDBUSHWOLF_GQZbf
 
 #[uniffi::export]
 pub fn uuid_answers() -> SearchBatch {
+    #[cfg(feature = "fixtures")]
+    if *crate::fixtures::VISUAL {
+        return answers(
+            "8516f5bc-1c5b-4b12-bb09-da594fb6abfe".into(),
+            "zB9r2dA_sEx96Hl-1gKqP".into(),
+        );
+    }
     let mut bytes = [0u8; 21];
     if getrandom::fill(&mut bytes).is_err() {
         return SearchBatch::default();
@@ -12,14 +19,12 @@ pub fn uuid_answers() -> SearchBatch {
         .iter()
         .map(|b| ALPHABET[(b & 63) as usize] as char)
         .collect();
+    answers(::uuid::Uuid::new_v4().to_string(), nano)
+}
+
+fn answers(uuid: String, nano: String) -> SearchBatch {
     vec![
-        Hit::answer(
-            "uuid",
-            "uuid-v4",
-            "fingerprint-line",
-            ::uuid::Uuid::new_v4().to_string(),
-            "UUID v4",
-        ),
+        Hit::answer("uuid", "uuid-v4", "fingerprint-line", uuid, "UUID v4"),
         Hit::answer("uuid", "nanoid", "shield-keyhole-line", nano, "NanoID"),
     ]
     .into()

@@ -13,9 +13,8 @@ import Launcher
   weak var panel: Panel?
   private var leaving = false
 
-  package init(directory: URL) throws {
-    config = try Document(
-      directory.appendingPathComponent("config.json"), initial: CaptureOptions())
+  package init(directory: URL) async throws {
+    config = try await Document(preferences: directory, initial: CaptureOptions())
   }
 
   private var menu: MenuSection {
@@ -50,6 +49,10 @@ import Launcher
   }
 
   package func connect(_ panel: Panel, desktop: Desktop) {
+    panel.watch(config) { [weak panel] in
+      guard let panel, panel.currentScreen == nil else { return }
+      (panel.activePage as? CapturePage)?.configure(nil)
+    }
     self.panel = panel
     recorder.changed = { [weak self] in
       guard let self else { return }
@@ -194,11 +197,15 @@ import Launcher
     cancel()
   }
   package var finishing: Bool { recorder.busy || saving != nil }
-  package func finish() {
+  package func finish() -> Task<Void, Never>? {
     prepareToQuit()
     recognition.finish()
     pins.finish()
-    config.finish()
+    return Task { [recorder, saving] in
+      await ImageReader.shared.finish()
+      await recorder.waitUntilIdle()
+      await saving?.value
+    }
   }
 }
 

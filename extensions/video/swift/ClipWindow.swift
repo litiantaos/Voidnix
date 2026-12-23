@@ -77,7 +77,7 @@ private final class EditorWindow: NSWindow {
   private(set) var output: URL?
   private(set) var model = CutList([])
   private(set) var ready = false
-  var closed: (() -> Void)?
+  var closed: ((WorkTask?) -> Void)?
   var hasFilm: Bool { track.film[0]?.isEmpty == false }
   var exporting: Bool { job != nil }
   var analyzing: Bool { analysis != nil }
@@ -482,25 +482,23 @@ private final class EditorWindow: NSWindow {
     job = task
     refresh()
     observer = Task { [weak self] in
-      while let event = await task.next(), let self, !Task.isCancelled {
-        progress.fraction = event.fraction
-        if event.state == .running {
-          stage.stringValue = event.fraction == 0 ? "" : event.detail
-          continue
-        }
-        if event.state == .cancelled { notify(localized("已取消导出", "Export canceled"), false) }
-        if event.state == .failed {
-          notify(localized("导出失败：", "Export failed: ") + event.detail, true)
-        }
-        if event.state == .completed, let first = event.outputs.first {
-          output = URL(fileURLWithPath: first)
-          notify(localized("已导出", "Exported"), false)
-        }
-        job = nil
-        observer = nil
-        refresh()
-        break
+      let result = await task.wait { event in
+        guard let self, self.job === task else { return }
+        self.progress.fraction = event.fraction
+        self.stage.stringValue = event.fraction == 0 ? "" : event.detail
       }
+      guard let self, job === task, !Task.isCancelled else { return }
+      do {
+        output = try result.outputURL
+        notify(localized("已导出", "Exported"), false)
+      } catch is CancellationError {
+        notify(localized("已取消导出", "Export canceled"), false)
+      } catch {
+        notify(localized("导出失败：", "Export failed: ") + error.localizedDescription, true)
+      }
+      job = nil
+      observer = nil
+      refresh()
     }
   }
   func command(_ event: NSEvent) -> Bool {
@@ -570,8 +568,6 @@ private final class EditorWindow: NSWindow {
     rows.reset()
     loadingIndicator.stopAnimation(nil)
     player.finish()
-    job?.shutdown()
-    job = nil
     shell.delegate = nil
     shell.orderOut(nil)
     #if !VERIFY
@@ -581,7 +577,8 @@ private final class EditorWindow: NSWindow {
       }
     #endif
     track.film.removeAll()
-    closed?()
+    closed?(job)
+    job = nil
     closed = nil
   }
 }

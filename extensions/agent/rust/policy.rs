@@ -1,58 +1,37 @@
-//! Agent 命令执行资源约束。
-//!
-//! 收到请求时统一限制资源上限。
-//! 命令无白名单/黑名单拦截——所有命令直接放行，仅 run_command 的断路器
-//! （`rm -rf /` 等灾难性操作）兜底。
+//! 工具轮数和命令资源上限。Swift 只保存用户覆盖值，执行前始终在此校验。
 
-// ── 数值上限 floor/cap（用户值 clamp 到此区间）──
-pub const MAX_TURNS: (usize, usize) = (1, 100);
-pub const MAX_CPU_SECS: (u64, u64) = (1, 300);
-pub const MAX_MEMORY_MB: (u64, u64) = (64, 4096);
-pub const MAX_OPEN_FILES: (u64, u64) = (8, 1024);
-pub const EXECUTION_TIMEOUT_SECS: (u64, u64) = (1, 300);
-pub const MAX_OUTPUT_BYTES: (usize, usize) = (1024, 10_485_760);
-
-fn clamp_u64(v: u64, (floor, cap): (u64, u64)) -> u64 {
-    v.clamp(floor, cap)
-}
-fn clamp_usize(v: usize, (floor, cap): (usize, usize)) -> usize {
-    v.clamp(floor, cap)
-}
-
-/// run_command 执行策略。
-/// 仅含资源上限（数值已 clamp 到 [floor, cap]）；命令无白/黑名单拦截。
-#[derive(Clone)]
-pub struct ExecPolicy {
-    pub max_cpu_secs: u64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AgentLimits {
+    pub max_turns: u32,
+    pub max_cpu_seconds: u64,
     pub max_memory_mb: u64,
     pub max_open_files: u64,
-    pub execution_timeout_secs: u64,
-    pub max_output_bytes: usize,
+    pub execution_timeout: u64,
+    pub max_output_bytes: u32,
 }
 
-impl ExecPolicy {
-    /// 按允许范围限制所有用户配置的数值。
-    pub fn resolve(
-        max_cpu_secs: u64,
-        max_memory_mb: u64,
-        max_open_files: u64,
-        execution_timeout_secs: u64,
-        max_output_bytes: usize,
-    ) -> Self {
-        Self {
-            max_cpu_secs: clamp_u64(max_cpu_secs, MAX_CPU_SECS),
-            max_memory_mb: clamp_u64(max_memory_mb, MAX_MEMORY_MB),
-            max_open_files: clamp_u64(max_open_files, MAX_OPEN_FILES),
-            execution_timeout_secs: clamp_u64(execution_timeout_secs, EXECUTION_TIMEOUT_SECS),
-            max_output_bytes: clamp_usize(max_output_bytes, MAX_OUTPUT_BYTES),
-        }
+#[uniffi::export]
+pub fn agent_default_limits() -> AgentLimits {
+    AgentLimits {
+        max_turns: 50,
+        max_cpu_seconds: 30,
+        max_memory_mb: 512,
+        max_open_files: 64,
+        execution_timeout: 30,
+        max_output_bytes: 1024 * 1024,
     }
 }
 
-#[cfg(test)]
-impl Default for ExecPolicy {
-    fn default() -> Self {
-        Self::resolve(30, 512, 64, 30, 1024 * 1024)
+impl AgentLimits {
+    pub fn bounded(self) -> Self {
+        Self {
+            max_turns: self.max_turns.clamp(1, 100),
+            max_cpu_seconds: self.max_cpu_seconds.clamp(1, 300),
+            max_memory_mb: self.max_memory_mb.clamp(64, 4096),
+            max_open_files: self.max_open_files.clamp(8, 1024),
+            execution_timeout: self.execution_timeout.clamp(1, 300),
+            max_output_bytes: self.max_output_bytes.clamp(1024, 10 * 1024 * 1024),
+        }
     }
 }
 
@@ -62,22 +41,54 @@ mod tests {
 
     #[test]
     fn resolve_clamps_values() {
-        // 超 cap → clamp 到 cap；低于 floor → clamp 到 floor
-        let p = ExecPolicy::resolve(9999, 1, 1, 9999, 1);
-        assert_eq!(p.max_cpu_secs, MAX_CPU_SECS.1);
-        assert_eq!(p.max_memory_mb, MAX_MEMORY_MB.0);
-        assert_eq!(p.max_open_files, MAX_OPEN_FILES.0);
-        assert_eq!(p.execution_timeout_secs, EXECUTION_TIMEOUT_SECS.1);
-        assert_eq!(p.max_output_bytes, MAX_OUTPUT_BYTES.0);
+        let limits = AgentLimits {
+            max_turns: 0,
+            max_cpu_seconds: 9999,
+            max_memory_mb: 1,
+            max_open_files: 1,
+            execution_timeout: 9999,
+            max_output_bytes: 1,
+        }
+        .bounded();
+        assert_eq!(limits.max_turns, 1);
+        assert_eq!(limits.max_cpu_seconds, 300);
+        assert_eq!(limits.max_memory_mb, 64);
+        assert_eq!(limits.max_open_files, 8);
+        assert_eq!(limits.execution_timeout, 300);
+        assert_eq!(limits.max_output_bytes, 1024);
+
+        let opposite = AgentLimits {
+            max_turns: u32::MAX,
+            max_cpu_seconds: 0,
+            max_memory_mb: u64::MAX,
+            max_open_files: u64::MAX,
+            execution_timeout: 0,
+            max_output_bytes: u32::MAX,
+        }
+        .bounded();
+        assert_eq!(opposite.max_turns, 100);
+        assert_eq!(opposite.max_cpu_seconds, 1);
+        assert_eq!(opposite.max_memory_mb, 4096);
+        assert_eq!(opposite.max_open_files, 1024);
+        assert_eq!(opposite.execution_timeout, 1);
+        assert_eq!(opposite.max_output_bytes, 10_485_760);
     }
 
     #[test]
     fn resolve_keeps_in_range() {
-        let p = ExecPolicy::resolve(30, 512, 64, 30, 1024);
-        assert_eq!(p.max_cpu_secs, 30);
+        let defaults = agent_default_limits();
+        assert_eq!(defaults.bounded(), defaults);
+        assert_eq!(defaults.max_turns, 50);
+        assert_eq!(defaults.max_output_bytes, 1_048_576);
+        let p = AgentLimits {
+            max_output_bytes: 1024,
+            ..defaults
+        }
+        .bounded();
+        assert_eq!(p.max_cpu_seconds, 30);
         assert_eq!(p.max_memory_mb, 512);
         assert_eq!(p.max_open_files, 64);
-        assert_eq!(p.execution_timeout_secs, 30);
+        assert_eq!(p.execution_timeout, 30);
         assert_eq!(p.max_output_bytes, 1024);
     }
 }

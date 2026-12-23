@@ -1,11 +1,14 @@
 //! 匹配现版的连续拼音前缀。索引范围和覆盖率以 UTF-16 计，ASCII 空格可跨越。
 use std::sync::LazyLock;
 
-static READINGS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
-    include_str!("../../../.native/pinyin.txt")
-        .split('\n')
-        .collect()
-});
+include!("../../../.native/pinyin.rs");
+static READINGS: LazyLock<Vec<&'static str>> = LazyLock::new(|| PINYIN.split('\n').collect());
+
+/// 范围内没有读音的字保留空串，范围外返回 None。
+pub(crate) fn pinyin_readings(c: char) -> Option<&'static str> {
+    let code = c as usize;
+    CJK.contains(&code).then(|| READINGS[code - CJK.start])
+}
 
 #[derive(Clone, Copy)]
 struct Span {
@@ -13,9 +16,9 @@ struct Span {
     count: usize,
 }
 
-pub(super) fn score(text: &str, q: &str) -> i32 {
+pub(super) fn score(text: &str, q: &str, minimum: i32) -> i32 {
     if !q.bytes().all(|b| b.is_ascii_lowercase() || b == b' ')
-        || !text.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
+        || !text.chars().any(|c| CJK.contains(&(c as usize)))
     {
         return 0;
     }
@@ -45,8 +48,7 @@ pub(super) fn score(text: &str, q: &str) -> i32 {
         let mut utf8 = [0; 4];
         let readings = match c {
             'a'..='z' => c.encode_utf8(&mut utf8) as &str,
-            '\u{3400}'..='\u{9fff}' => READINGS[c as usize - 0x3400],
-            _ => "",
+            _ => pinyin_readings(c).unwrap_or_default(),
         };
         if readings.is_empty() {
             active.clear();
@@ -69,7 +71,7 @@ pub(super) fn score(text: &str, q: &str) -> i32 {
                         let covered = (200.0 * span.count as f64 / length as f64).round() as i32;
                         return (400 + covered + if span.start == 0 { 80 } else { 0 }
                             - 12 * gaps as i32)
-                            .max(0);
+                            .max(minimum);
                     }
                     if seen[end] != pos {
                         seen[end] = pos;

@@ -1,6 +1,6 @@
 //! macOS 的交互式管理员授权。调用方负责窗口与取消策略。
-use std::path::Path;
-use std::process::Command;
+use plist::{Dictionary, Value, XmlWriteOptions};
+use std::path::{Path, PathBuf};
 
 /// 提权执行失败分类。
 pub enum ElevateError {
@@ -24,6 +24,49 @@ impl ElevateError {
 /// 单引号内唯一无法出现的字符是单引号本身，以 `'\''` 断开重开转义。
 pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+pub fn valid_daemon_label(label: &str) -> bool {
+    !label.is_empty()
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+}
+
+pub fn plist_install_path(label: &str) -> PathBuf {
+    PathBuf::from("/Library/LaunchDaemons").join(format!("{label}.plist"))
+}
+
+/// 两个常驻守护进程共用的 launchd 字段。扩展补充各自的版本或日志路径。
+pub fn daemon_plist(label: &str, arguments: &[&str], throttle_secs: u64) -> Dictionary {
+    [
+        ("Label", Value::from(label)),
+        (
+            "ProgramArguments",
+            Value::Array(arguments.iter().copied().map(Value::from).collect()),
+        ),
+        ("RunAtLoad", true.into()),
+        ("KeepAlive", true.into()),
+        ("ThrottleInterval", throttle_secs.into()),
+    ]
+    .into_iter()
+    .collect()
+}
+
+/// 复用取决于完整配置，安装时仍校验草稿的原始字节。
+pub fn matches_installation(installed: &Path, expected: &Dictionary) -> bool {
+    std::fs::read(installed).is_ok_and(|bytes| {
+        Value::from_reader_xml(bytes.as_slice())
+            .is_ok_and(|value| value.as_dictionary() == Some(expected))
+    })
+}
+
+pub fn plist_xml(fields: Dictionary) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    Value::Dictionary(fields)
+        .to_writer_xml_with_options(&mut bytes, &XmlWriteOptions::default().indent(b' ', 4))
+        .map_err(|e| e.to_string())?;
+    String::from_utf8(bytes).map_err(|e| e.to_string())
 }
 
 /// 目标必须是由应用身份决定的系统路径。安装前在目标旁验证副本，
@@ -104,7 +147,7 @@ fn classify_osascript_failure(stderr: &str, fallback: &str) -> ElevateError {
 pub(crate) async fn execute(cmd: &str) -> Result<String, ElevateError> {
     let script = do_shell_script(cmd);
     tokio::task::spawn_blocking(move || {
-        let out = Command::new("/usr/bin/osascript")
+        let out = super::process::osascript()
             .args(["-e", &script])
             .output()
             .map_err(|e| ElevateError::Failed(format!("osascript 调用失败: {e}")))?;
@@ -147,7 +190,7 @@ mod tests {
             ]);
             // 只在此临时目录内操作，省去管理员属主参数。样本从不执行。
             let trial = cmd.replace("-o root -g wheel ", "");
-            let result = Command::new("/bin/sh")
+            let result = crate::platform::process::command("/bin/sh")
                 .arg("-c")
                 .arg(trial)
                 .output()

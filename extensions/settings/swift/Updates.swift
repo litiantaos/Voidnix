@@ -127,23 +127,23 @@ import Launcher
       self.job = work
       render()
       token = Task { [weak self] in
-        while let state = await work.next(), let self, !Task.isCancelled {
-          if state.state == .running {
-            if let count = Int64(state.detail) { transfer(state.fraction, bytes: count) }
-            continue
-          }
-          job = nil
-          if state.state == .completed, let path = state.outputs.first {
-            packageURL = URL(fileURLWithPath: path)
-            let attributes = try? FileManager.default.attributesOfItem(atPath: path)
-            if let n = attributes?[.size] as? NSNumber { transfer(1, bytes: n.int64Value) }
-          } else {
-            cleanup()
-            failure = state.detail
-          }
-          render()
-          break
+        let result = await work.wait { state in
+          guard let self, self.job === work, let count = Int64(state.detail) else { return }
+          self.transfer(state.fraction, bytes: count)
         }
+        guard let self, job === work, !Task.isCancelled else { return }
+        job = nil
+        token = nil
+        do {
+          let url = try result.outputURL
+          packageURL = url
+          let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+          if let n = attributes?[.size] as? NSNumber { transfer(1, bytes: n.int64Value) }
+        } catch {
+          cleanup()
+          failure = error.localizedDescription
+        }
+        render()
       }
     } catch {
       failure = error.localizedDescription
@@ -172,11 +172,13 @@ import Launcher
     directory = nil
     packageURL = nil
   }
-  func stop() {
+  func stop() -> Task<Void, Never> {
     startup?.cancel()
     token?.cancel()
-    job?.shutdown()
-    cleanup()
+    return Task { [job] in
+      await job?.shutdown()
+      cleanup()
+    }
   }
   private func transfer(_ fraction: Double?, bytes: Int64) {
     progress.fraction = fraction

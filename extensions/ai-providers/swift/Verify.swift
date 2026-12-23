@@ -34,8 +34,10 @@
     }
   }
   extension Feature {
+    package var idle: Bool { !busy }
+
     package func installExample() throws {
-      try save([
+      let rows = [
         ProviderDefinition(
           id: "z", name: "智谱", chatEndpoint: "https://open.bigmodel.cn/api/coding/paas/v4",
           responsesEndpoint: "https://open.bigmodel.cn/api/v1",
@@ -48,7 +50,9 @@
           id: "d", name: "DeepSeek", chatEndpoint: "https://api.deepseek.com/v1",
           responsesEndpoint: "", anthropicEndpoint: "", models: ["deepseek-chat"],
           keys: [.init(id: "c", label: "默认", apiKey: "token1-123456")], usageKind: ""),
-      ])
+      ]
+      try credentialsStore.save(rows, persist: store.save)
+      publish(rows)
     }
   }
 

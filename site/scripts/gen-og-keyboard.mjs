@@ -1,6 +1,5 @@
-// 首启引导三维键盘图纸（WelcomeView 等距态）→ 静态 SVG，作 OG 分享图右侧背景。
-// 几何逐函数移植自 src/ui/Guide.swift 的 f=0 等距终态、
-// 默认键位（Alt 基）；改动键盘几何或默认键位时同步此脚本。
+// 将首启引导键盘绘制为静态 SVG，用作 OG 分享图右侧背景。
+// 几何对应 extensions/settings/swift/Keyboard.swift 的 Projection(0)，使用默认键位。
 // 颜色取自官网的 src/styles/tokens.css。
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -22,7 +21,7 @@ const BORDER = token('color-border')
 const INK = token('color-text-primary')
 const MONO = token('font-mono')
 
-// ── 等距几何（轴 u=(2,KU)/v=(-2,KV)，机位反解系数与 WelcomeView 一致）──
+// ── 等距几何（轴 u=(2,KU)/v=(-2,KV)）──
 const KU = 0.5995
 const KV = 2.7569
 const A = { u1: 1, ku: KU / 2, kx: -1, kxr: -1, kv: KV / 2, kvr: KV / 2, ox: 230, oy: 119, t: 8 }
@@ -169,7 +168,7 @@ function gridPath(specs) {
   return out.join(' ')
 }
 
-// ── 组装 SVG（样式为 WelcomeView 浅色轨的烘焙版）──
+// ── 组装 SVG（引导页浅色样式）──
 const style = `text{pointer-events:none}
 .w-grid{fill:none;stroke:${BORDER};stroke-width:1;stroke-dasharray:6 8;stroke-linecap:round}
 .w-wall-l,.w-wall-r{stroke:${ACCENT};stroke-opacity:.5;stroke-width:1.25;stroke-linejoin:round}

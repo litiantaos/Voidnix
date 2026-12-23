@@ -94,23 +94,27 @@ extension FileHandle {
     }
   }
 #else
-  #if VERIFY
-    import Launcher
-  #endif
+  import Launcher
 
   /// 同时至多一次识别，已过期的请求在排队时取消。退出和错误路径均关闭管道并等到进程回收。
   actor ImageReader {
     static let shared = ImageReader()
     private final class Worker {
-      let child = Process(), input = Pipe(), output = Pipe()
+      let child: Process
+      let input = Pipe(), output = Pipe()
       let boxes: Bool
+      #if VERIFY
+        let run: WorkerRun
+      #endif
       init(boxes: Bool) throws {
         self.boxes = boxes
-        guard let app = Bundle.main.executableURL else { throw CocoaError(.executableNotLoadable) }
-        child.executableURL = app.deletingLastPathComponent().appendingPathComponent("VisionReader")
+        child = try Process(helper: "VisionReader")
         child.standardInput = input
         child.standardOutput = output
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        #if VERIFY
+          run = WorkerRun()
+        #endif
         try child.run()
         #if VERIFY
           Task.detached { [child] in await measureFootprint(child, name: "Vision") }
@@ -120,6 +124,9 @@ extension FileHandle {
         try? input.fileHandleForWriting.close()
         try? output.fileHandleForReading.close()
         child.waitUntilExit()
+        #if VERIFY
+          run.report(child)
+        #endif
       }
       func result(_ pixels: CGImage, _ data: CFData) throws -> Readout {
         let out = input.fileHandleForWriting
@@ -188,7 +195,7 @@ extension FileHandle {
         if let peak = result.peak, let duration = result.elapsed {
           print(
             String(
-              format: "Vision 辅助进程峰值 %.2f MiB，处理 %.2f ms，pid %d", peak, duration,
+              format: "Vision 辅助进程峰值 %.2f MiB，处理 %.2f ms，pid=%d", peak, duration,
               channel.child.processIdentifier))
         }
       #endif

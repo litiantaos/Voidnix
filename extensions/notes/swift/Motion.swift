@@ -28,7 +28,7 @@ private func basic(_ key: String, from: Any, to: Any) -> CABasicAnimation {
   }
   func pop(id: Int, delay: Double) {
     let angle = CGFloat((id &* 37) % 9 - 4) * 1.4 * .pi / 180
-    // 多个非叠加的 transform 子属性会相互覆盖，按 CSS 顺序合成一个矩阵。
+    // 按平移、缩放、旋转的顺序合成矩阵，避免多个 transform 动画相互覆盖。
     func frame(_ remaining: CGFloat) -> CATransform3D {
       let scale = 1 - 0.82 * remaining
       let move = CATransform3DMakeTranslation(0, 7 * remaining, 0)

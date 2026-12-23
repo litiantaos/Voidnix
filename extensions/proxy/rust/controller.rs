@@ -112,6 +112,13 @@ pub async fn set_mode(base: &str, secret: &str, mode: &str) -> Result<(), String
     Ok(())
 }
 
+/// 请求已发出但没有收到答复时，不能断言核心仍在用原配置。
+#[derive(Debug)]
+pub(super) struct ReloadError {
+    pub message: String,
+    pub uncertain: bool,
+}
+
 /// PUT /configs {path} → 从磁盘 config.yaml 热重载（用于 root 运行时切换 tun，免重启免提权）。
 ///
 /// **重试**（attempts > 1）：install 路径中 mihomo 刚 bootstrap，providers/geo 初始化期间首次
@@ -125,10 +132,11 @@ pub async fn reload_config(
     config_path: &str,
     timeout: Duration,
     attempts: u32,
-) -> Result<(), String> {
+) -> Result<(), ReloadError> {
     let url = format!("{base}/configs");
     let body = serde_json::json!({ "path": config_path });
     let mut last_err: Option<reqwest::Error> = None;
+    let mut uncertain = false;
     for attempt in 0..attempts {
         match CONTROLLER
             .put(&url)
@@ -142,9 +150,13 @@ pub async fn reload_config(
             Ok(resp) => {
                 let status = resp.status();
                 let text = resp.text().await.unwrap_or_default();
-                return Err(format!("重载配置错误: {status} {text}"));
+                return Err(ReloadError {
+                    message: format!("重载配置错误: {status} {text}"),
+                    uncertain,
+                });
             }
             Err(e) => {
+                uncertain |= !e.is_connect();
                 last_err = Some(e);
                 if attempt + 1 < attempts {
                     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -163,7 +175,10 @@ pub async fn reload_config(
     } else if e.is_timeout() {
         msg += " [超时]";
     }
-    Err(msg)
+    Err(ReloadError {
+        message: msg,
+        uncertain,
+    })
 }
 
 /// GET /version 验证 secret 是否匹配运行中的 mihomo（true=200 匹配，false=401 不匹配）。

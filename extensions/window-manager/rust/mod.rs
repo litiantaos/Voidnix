@@ -3,7 +3,7 @@ mod geometry;
 mod layout;
 mod windows;
 
-use crate::platform::{ax, focus};
+use crate::platform::{ax, focus, skylight};
 use crate::runtime::{blocking, lock_or_recover, ServiceResult};
 use core_graphics::access::ScreenCaptureAccess;
 use std::collections::{HashMap, HashSet};
@@ -117,7 +117,7 @@ impl WindowLedger {
     ) -> ServiceResult<Vec<u32>> {
         let state = self.state.clone();
         blocking(move || {
-            if !ScreenCaptureAccess.preflight() {
+            if !skylight::can_capture() || !ScreenCaptureAccess.preflight() {
                 return Ok(Vec::new());
             }
             let on_screen: Vec<_> = objc2::rc::autoreleasepool(|_| {

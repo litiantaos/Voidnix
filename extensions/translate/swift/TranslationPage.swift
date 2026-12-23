@@ -7,7 +7,6 @@ import Launcher
   private let root = Canvas(frame: NSRect(origin: .zero, size: Style.size))
   private let results = SettingsView()
   let preferences = SettingsView()
-  private let gear = Button("settings-3-line", hint: localized("设置", "Settings"))
   private let field = TextArea(
     width: Style.contentWidth, placeholder: localized("输入文本", "Enter text"),
     radius: Style.panelRadius)
@@ -17,7 +16,7 @@ import Launcher
   private var typing = true
   private var configured = false
   var body: NSView { root }
-  var accessory: NSView { gear }
+  lazy var accessory: NSView = panel.settingsButton()
   var editor: NSView? { !inSettings && configured && typing ? field.editor : nil }
   var summary: String {
     feature.text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
@@ -26,7 +25,6 @@ import Launcher
   init(_ panel: Panel, _ feature: Feature) {
     self.panel = panel
     self.feature = feature
-    gear.click = { [weak panel] in if let panel { panel.settings(!panel.isSettings) } }
     field.value = feature.text
     field.change = { [weak self] text in
       guard let self else { return }
@@ -42,8 +40,7 @@ import Launcher
   func configure(_ screen: String?) {
     feature.stopSpeaking()
     let returning = inSettings
-    inSettings = screen == "config"
-    gear.symbol = inSettings ? "settings-3-fill" : "settings-3-line"
+    inSettings = screen == Screen.settingsID
     for child in root.subviews { child.removeFromSuperview() }
     if inSettings {
       root.cover(preferences)

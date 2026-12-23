@@ -121,6 +121,23 @@ eval "$("$ZB" init)" 2>/dev/null
 # exit 捕获，只断言注册存在
 [[ -n "${precmd_functions[(r)_zsh_autosuggestions_precmd]}" ]] && ok "precmd 钩子已注册" || bad "precmd 钩子已注册" "missing" "registered"
 
+# -- 未设置时由 CLI 提供默认值，每次重建读取当时的覆盖值 --
+() {
+  local ZSH_AS_BIN=capture_rebuild ZSH_AS_HALF_LIFE_DAYS="" ZSH_AS_FAIL_PENALTY=""
+  local -a captured
+  capture_rebuild() { captured=("$@") }
+  _zsh_autosuggestions_rebuild "$ZD/hist file"
+  check "未指定参数时只传文件" "$#captured" "7"
+  check "历史路径完整" "$captured[5]" "$ZD/hist file"
+  ZSH_AS_HALF_LIFE_DAYS=2.5
+  _zsh_autosuggestions_rebuild "$HISTFILE"
+  check "只覆盖衰减时间" "${(j: :)captured[8,-1]}" "--half-life-days 2.5"
+  ZSH_AS_FAIL_PENALTY=0
+  _zsh_autosuggestions_rebuild "$HISTFILE"
+  check "零惩罚也应传递" "${(j: :)captured[8,-1]}" "--half-life-days 2.5 --fail-penalty 0"
+  unfunction capture_rebuild
+}
+
 # -- 目录优先（精确命中）--
 cd "$ZD/proj"
 _zsh_autosuggestions_match ""

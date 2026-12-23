@@ -51,13 +51,8 @@ impl AwakeService {
     pub fn new(directory: String, system: bool) -> Self {
         let directory = PathBuf::from(directory);
         let system = system && !cfg!(feature = "fixtures");
-        let id = if system {
-            "com.litiantao.voidnix"
-        } else {
-            "com.litiantao.voidnix.native"
-        };
         Self {
-            daemon: Daemon::new(directory.clone(), id),
+            daemon: Daemon::new(directory.clone(), crate::platform::app_id(system)),
             directory,
             system,
             session: Mutex::default(),

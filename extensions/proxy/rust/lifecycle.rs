@@ -1,12 +1,18 @@
 //! 代理核心生命周期：ProxyState + root mihomo 启停/热重载/健康监测/启动复用。
-//! 命令入口见 mod.rs；菜单栏见 menu.rs。
+//! 菜单和页面均通过 mod.rs 进入同一串行操作。
 
 use super::controller;
 use super::core::{self, RunParams};
 use super::host::{self, Host};
 use super::subscription;
 use super::tun;
+use super::{ProxySelection, ProxySubscriptionEdit, ProxySubscriptionResult};
+use crate::runtime::{
+    lock_or_recover,
+    storage::{commit, FileEdit},
+};
 use serde_json::Value;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -34,7 +40,6 @@ pub struct ProxyState {
     pub log_verify_window: AtomicBool,
 }
 
-/// 健康事件 payload（emit "proxy-status"，前端 showStatus 反馈）。
 impl Default for ProxyState {
     fn default() -> Self {
         Self {
@@ -47,13 +52,6 @@ impl Default for ProxyState {
             log_verify_window: AtomicBool::new(false),
         }
     }
-}
-
-#[derive(Clone)]
-pub(crate) struct ProxyStatus {
-    /// "success" | "error"：对齐 StatusBar kind 语义，错误必须 error 避免绿色对勾错位。
-    pub kind: String,
-    pub msg: String,
 }
 
 /// netstat 路由表中是否已有 TUN auto-route 路由。
@@ -74,7 +72,7 @@ fn has_tun_routes(routes: &str) -> bool {
 
 /// 只检查路由冲突，不修改其他服务。netstat 不可用时由启动后的 TUN 检查确认。
 fn check_tun_routes() -> Result<(), String> {
-    if let Ok(out) = std::process::Command::new("/usr/sbin/netstat")
+    if let Ok(out) = crate::platform::process::command("/usr/sbin/netstat")
         .arg("-rn")
         .output()
     {
@@ -89,11 +87,7 @@ fn check_tun_routes() -> Result<(), String> {
 /// verify_tun_active 失败时调用——即使热重载失败（controller 卡住），磁盘已是 idle config，
 /// mihomo 下次重启（launchd KeepAlive / 崩溃自愈）时自动加载 idle → 不再崩溃循环 → controller 恢复。
 pub(crate) async fn rollback_to_idle(app: &Host, params: &RunParams) {
-    let idle = RunParams {
-        mode: "direct".into(),
-        tun: false,
-        ..params.clone()
-    };
+    let idle = params.clone().into_idle();
     if let Ok(path) = write_run_config(app, &idle) {
         let base = format!("http://127.0.0.1:{}", params.controller_port);
         let _ = controller::reload_config(
@@ -107,15 +101,19 @@ pub(crate) async fn rollback_to_idle(app: &Host, params: &RunParams) {
     }
 }
 
+fn config_path(app: &Host, params: &RunParams) -> Result<PathBuf, String> {
+    if params.tun {
+        core::active_config_path(app)
+    } else {
+        core::run_config_path(app)
+    }
+}
+
 /// 写 config 到磁盘，返回路径。active→config-active.yaml（热重载专用），
 /// idle→config.yaml（mihomo 启动配置，永不含 TUN 段——崩溃后 launchd 重启只加载 idle）。
 fn write_run_config(app: &Host, params: &RunParams) -> Result<PathBuf, String> {
     let yaml = subscription::build_run_config(app, params)?;
-    let path = if params.tun {
-        core::active_config_path(app)?
-    } else {
-        core::run_config_path(app)?
-    };
+    let path = config_path(app, params)?;
     crate::runtime::storage::atomic_write(&path, &yaml)?;
     Ok(path)
 }
@@ -125,6 +123,10 @@ fn write_run_config(app: &Host, params: &RunParams) -> Result<PathBuf, String> {
 /// TUN 模式下 root mihomo 常驻，代理开关 = 热重载 active/idle config，免 spawn 免提权。
 pub(crate) async fn reload_config_yaml(app: &Host, params: &RunParams) -> Result<(), String> {
     let path = write_run_config(app, params)?;
+    reload_path(params, &path).await.map_err(|e| e.message)
+}
+
+async fn reload_path(params: &RunParams, path: &Path) -> Result<(), controller::ReloadError> {
     let base = format!("http://127.0.0.1:{}", params.controller_port);
     controller::reload_config(
         &base,
@@ -176,7 +178,7 @@ impl Drop for LogVerifyWindow<'_> {
 
 /// 启用尾部（start_core / restart_core / proxy_reconnect 共用）：verify 窗口守卫 → 写盘
 /// 热重载 active → 同步 TUN 验证（失败回滚 idle）→ run_params 落栈 → enabled 置位 →
-/// 启动健康监测。emit `proxy-enabled` 与失败时的状态复位由调用方按各自语义收尾。
+/// 启动健康监测。状态发布与失败复位由调用方收尾。
 pub(crate) async fn enable_active(
     app: &Host,
     state: &ProxyState,
@@ -354,16 +356,14 @@ pub(crate) async fn start_core(
 /// 4. 失败 + mihomo 在跑 → 乐观返回 Ok，后台异步重试释放 TUN，全部失败才通知用户
 pub(crate) async fn stop_core(app: &Host, state: &ProxyState) -> Result<(), String> {
     invalidate_monitor(state);
-    host::streams(app).cancel_all();
+    app.streams.cancel_all();
     if state.tun_active.load(Ordering::Relaxed) {
         // 日志超限截断（低频点：用户主动关代理；mihomo 继续跑，O_APPEND 追加到新 EOF）
         if let Some(path) = tun::log_path(app) {
             truncate_log_if_large(&path);
         }
         let idle = state.run_params.lock().map_err(|e| e.to_string())?.clone();
-        if let Some(mut p) = idle {
-            p.mode = "direct".into();
-            p.tun = false;
+        if let Some(p) = idle.map(RunParams::into_idle) {
             match write_run_config(app, &p) {
                 Ok(path) => {
                     let base = format!("http://127.0.0.1:{}", p.controller_port);
@@ -394,9 +394,11 @@ pub(crate) async fn stop_core(app: &Host, state: &ProxyState) -> Result<(), Stri
                             // 前的缝隙期竞态由它消灭）
                             let retry_gen = state.release_gen.load(Ordering::Relaxed);
                             tokio::spawn(async move {
-                                let st = host::state(&app2);
+                                let st = &app2.state;
                                 for delay in [3u64, 6, 10, 15] {
                                     tokio::time::sleep(Duration::from_secs(delay)).await;
+                                    // 与订阅试载串行，避免在确认前重新加载旧的直连配置。
+                                    let _guard = app2.gate.lock().await;
                                     // 用户已重新开代理（重开已开始或已完成）则停止释放尝试
                                     if st.release_gen.load(Ordering::Relaxed) != retry_gen
                                         || st.enabled.load(Ordering::Relaxed)
@@ -418,11 +420,7 @@ pub(crate) async fn stop_core(app: &Host, state: &ProxyState) -> Result<(), Stri
                                 }
                                 host::status(
                                     &app2,
-                                    ProxyStatus {
-                                        kind: "error".into(),
-                                        msg: "代理关闭超时，TUN 可能仍占用，建议重新开启后再关闭"
-                                            .into(),
-                                    },
+                                    Err("代理关闭超时，TUN 可能仍占用，建议重新开启后再关闭".into()),
                                 );
                             });
                         }
@@ -445,37 +443,20 @@ pub(crate) async fn stop_core(app: &Host, state: &ProxyState) -> Result<(), Stri
 
 // ── 健康监测 + 自动热重载恢复 ──
 
-/// 硬重启内核（提权 `launchctl kickstart -k`：kill 进程 + 立即拉起，绕过 ThrottleInterval）。
-/// 与 `proxy_reconnect`（免提权热重载软重启）相对：核心假死 / controller 失联时的手动入口。
-/// 重启后 mihomo 加载启动配置（恒 idle）；之前 enabled 则热重载 active 恢复代理 + 重启健康监测。
-///
-/// 状态机要点（对照 start_core 的差异，多项为 review 修复）：
-/// - **可取消提权不预先变更状态**：kickstart 前不 emit / 不停流 / 不动 enabled——用户取消
-///   密码框时进程未动，一切保持原状（旧实现先 emit proxy-enabled:false + 停流，取消后
-///   UI 显示已关而 mihomo 仍在接管流量）。停流移到 kickstart 成功后：连接随进程死，
-///   cancel 只清注册残留，成功路径的 emit true 驱动前端重开。
-/// - **长窗口防插手**：入口作废健康监测（弹框 + wait_ready + reload 期间旧监测 tick 会
-///   reset_dead_state 打掉 enabled，重启成功后监测惰性化）与 stop 释放重试（陈旧重试的
-///   PUT idle 可能落在重启完成后，误释放 + 迟到错误 toast）；取消提权路径 ensure_monitor
-///   恢复看护，成功路径由 enable_active 重建。
-/// - **失败路径 tun_active 如实反映进程死活**：kickstart 后进程常驻跑 idle config——
-///   谎报 false 会让 proxy_update_core 跳过卸载，核心更新静默不生效（版本号已改写、
-///   进程仍是旧的）。
-/// - 核心重启后重新检查路由，避免覆盖其他服务。
-/// - **idle 重启回写 run_params**：reconnect 未复用成功（run_params=None）时经
-///   read_run_params 回退——不回写会让 controller 凭证/订阅切换此后全部 no-op。
+/// 重启前暂停监测与关闭重试。用户取消授权时保持旧状态和诊断流。
+/// 核心始终从直通配置启动，原先开启代理时再恢复路由并重新建立监测。
 pub(crate) async fn restart_core(app: &Host, state: &ProxyState) -> Result<(), String> {
     if !tun::plist_installed(app) {
         return Err("核心未安装，请先开启一次代理".into());
     }
     let was_enabled = state.enabled.load(Ordering::Relaxed);
-    // 参数：内存优先，缺失回退 config.json 并回写（idle 重启路径修复，见函数级注释）
+    // 优先使用正在运行的配置。未接管过的常驻核心需先读取已确认的偏好。
     let params = state
         .run_params
         .lock()
         .map_err(|e| e.to_string())?
         .clone()
-        .or_else(|| read_run_params(app))
+        .or_else(|| RunParams::read(app).ok())
         .ok_or_else(|| "缺少运行参数，请先开启一次代理".to_string())?;
     if let Ok(mut g) = state.run_params.lock() {
         if g.is_none() {
@@ -488,9 +469,7 @@ pub(crate) async fn restart_core(app: &Host, state: &ProxyState) -> Result<(), S
     invalidate_monitor(state);
     // 确保磁盘启动配置 config.yaml（恒 idle）与当前 params 的 controller 端口/secret 一致，
     // 必须在 kickstart -k 之前落盘，避免新进程读到旧 config.yaml 致 wait_ready 401 或超时。
-    let mut idle = params.clone();
-    idle.mode = "direct".into();
-    idle.tun = false;
+    let idle = params.clone().into_idle();
     let _ = write_run_config(app, &idle);
     // 可取消提权：取消即原状返回——进程未动，任何状态/事件均未变更
     if let Err(e) = tun::restart_launchdaemon(app).await {
@@ -498,7 +477,7 @@ pub(crate) async fn restart_core(app: &Host, state: &ProxyState) -> Result<(), S
         return Err(e);
     }
     // kickstart 已提交：WS 连接随进程死，清注册残留（成功后 emit true 驱动前端重开）
-    host::streams(app).cancel_all();
+    app.streams.cancel_all();
     // kickstart 原子 kill+拉起，等 controller 就绪（KeepAlive 即时重启，秒级）
     let base = format!("http://127.0.0.1:{}", params.controller_port);
     if let Err(e) = controller::wait_ready(&base, &params.secret, 15000).await {
@@ -510,8 +489,6 @@ pub(crate) async fn restart_core(app: &Host, state: &ProxyState) -> Result<(), S
     }
     state.tun_active.store(true, Ordering::Relaxed);
     if !was_enabled {
-        // idle 常驻：启动配置即 idle，无需热重载；刷新菜单节点快照与实际对齐
-        host::menu(app);
         return Ok(());
     }
     if let Err(e) = check_tun_routes() {
@@ -525,10 +502,6 @@ pub(crate) async fn restart_core(app: &Host, state: &ProxyState) -> Result<(), S
         reset_state(app, root_mihomo_running(app));
         return Err(e);
     }
-    host::enabled(app, true);
-    // 菜单栏节点快照刷新：node_menu 与重启后实际选择对齐（store-selected 持久化的
-    // 选择或分组默认，均可能与缓存不同）
-    host::menu(app);
     Ok(())
 }
 
@@ -545,7 +518,7 @@ pub(crate) fn invalidate_monitor(state: &ProxyState) {
 
 /// 启动健康监测 task（幂等：当前代际已有 task 则跳过）。start_core 成功后调用。
 pub(crate) fn ensure_monitor(app: &Host) {
-    let state = host::state(app);
+    let state = &app.state;
     let mut slot = crate::runtime::lock_or_recover(&state.monitor);
     if slot.as_ref().is_some_and(|job| !job.is_finished()) {
         return;
@@ -578,7 +551,7 @@ pub(super) async fn tun_disabled(base: &str, secret: &str) -> bool {
 ///
 /// 先确认 TUN 仍在运行，再检测控制器和出站节点。
 async fn health_monitor(app: &Host, gen: u64) {
-    let state = host::state(app);
+    let state = &app.state;
     let mut fail_streak = 0u32;
     let mut notified_error = false;
     while state.monitor_gen.load(Ordering::Relaxed) == gen {
@@ -608,6 +581,9 @@ async fn health_monitor(app: &Host, gen: u64) {
             break;
         }
         if disabled {
+            let Ok(_guard) = app.gate.try_lock() else {
+                continue;
+            };
             reset_dead_state(app, "代理已断开（TUN 未生效），请重新开启");
             break;
         }
@@ -619,13 +595,7 @@ async fn health_monitor(app: &Host, gen: u64) {
         }
         if healthy {
             if notified_error {
-                host::status(
-                    app,
-                    ProxyStatus {
-                        kind: "success".into(),
-                        msg: "代理已恢复".into(),
-                    },
-                );
+                host::status(app, Ok("代理已恢复"));
                 notified_error = false;
             }
             fail_streak = 0;
@@ -643,6 +613,10 @@ async fn health_monitor(app: &Host, gen: u64) {
         if state.monitor_gen.load(Ordering::Relaxed) != gen {
             break;
         }
+        // 不让健康恢复和订阅更新同时重载，也不沿用探测期间可能已经变更的订阅。
+        let Ok(_guard) = app.gate.try_lock() else {
+            continue;
+        };
         let alive = root_mihomo_running(app);
         if !alive || !ctrl_ok {
             reset_dead_state(app, "代理核心异常退出，请重新开启");
@@ -653,17 +627,9 @@ async fn health_monitor(app: &Host, gen: u64) {
         {
             break;
         }
-        let mut active = p;
-        active.tun = true;
-        if let Err(e) = reload_config_yaml(app, &active).await {
+        if let Err(e) = reload_running_config(app, state).await {
             notified_error = true;
-            host::status(
-                app,
-                ProxyStatus {
-                    kind: "error".into(),
-                    msg: format!("代理出站异常，自动恢复失败：{e}"),
-                },
-            );
+            host::status(app, Err(format!("代理出站异常，自动恢复失败：{e}")));
         }
     }
 }
@@ -690,31 +656,19 @@ async fn probe_health(base: &str, secret: &str) -> bool {
     }
 }
 
-/// 进程已退出/不可控：重置内存状态 + 通知前端 + 清理残留 pidfile + 停监测（代际失效）。
+/// 看护异常通过专用通知发布最新状态。用户操作统一在 perform 结束时发布。
 pub(super) fn reset_dead_state(app: &Host, msg: &str) {
     reset_stopped_state(app);
-    host::status(
-        app,
-        ProxyStatus {
-            kind: "error".into(),
-            msg: msg.to_string(),
-        },
-    );
+    host::status(app, Err(msg.into()));
 }
 
-/// 内核停止后的状态复位基元：清 enabled/tun_active + 停监测 + 停流 + 撤菜单 + emit
-/// `proxy-enabled:false` 同步前端。用户主动操作路径共用（不发错误通知，由调用方自行反馈）。
-/// tun_alive：root mihomo 进程是否仍在跑——tun_active 语义 = 进程在跑（非 TUN 设备占用），
-/// restart 失败回滚时进程常驻跑 idle config 须传 true；谎报 false 会让 proxy_update_core
-/// 跳过卸载（tun_active 门控），核心更新静默不生效。
+/// tun_alive 表示常驻核心是否仍存活。即使路由已关闭，直通进程也可能仍在运行。
 pub(crate) fn reset_state(app: &Host, tun_alive: bool) {
-    let state = host::state(app);
+    let state = &app.state;
     state.enabled.store(false, Ordering::Relaxed);
     state.tun_active.store(tun_alive, Ordering::Relaxed);
     invalidate_monitor(state);
-    host::streams(app).cancel_all();
-    host::enabled(app, false);
-    host::refresh(app);
+    app.streams.cancel_all();
 }
 
 /// 内核已停止（bootout / 进程退出）的复位：进程确定不在跑。
@@ -722,41 +676,234 @@ pub(crate) fn reset_stopped_state(app: &Host) {
     reset_state(app, false);
 }
 
-/// 核心运行中时热重载 active config 以应用配置变更（订阅增删）。
-/// 仅 `reload_running_config` 内部调用（enabled 场景委托）。
-async fn reload_if_running(app: &Host, state: &ProxyState) -> Result<(), String> {
-    if !state.enabled.load(Ordering::Relaxed) {
-        return Ok(());
+/// 开启时沿用活动参数，常驻直连时只加载 idle 配置，停止后无需重载。
+fn running_params(state: &ProxyState) -> Result<Option<RunParams>, String> {
+    let enabled = state.enabled.load(Ordering::Relaxed);
+    if !enabled && !state.tun_active.load(Ordering::Relaxed) {
+        return Ok(None);
     }
-    let params = state
-        .run_params
-        .lock()
-        .map_err(|e| e.to_string())?
-        .clone()
-        .ok_or_else(|| "core running but no run params".to_string())?;
+    let params = state.run_params.lock().map_err(|e| e.to_string())?.clone();
+    if enabled && params.is_none() {
+        return Err("core running but no run params".into());
+    }
+    Ok(if enabled {
+        params
+    } else {
+        params.map(RunParams::into_idle)
+    })
+}
 
-    reload_config_yaml(app, &params).await?;
+pub(crate) async fn reload_running_config(app: &Host, state: &ProxyState) -> Result<(), String> {
+    if let Some(params) = running_params(state)? {
+        reload_config_yaml(app, &params).await?;
+    }
     Ok(())
 }
 
-/// 重载当前运行配置（按 enabled/tun_active 自适应 active 或 idle）。
-/// 激活订阅切换等需在任意运行态（含 idle 常驻）刷新节点列表的场景使用：
-/// enabled → active config；idle 常驻（tun_active 但未启用）→ idle config；
-/// 进程未运行 → no-op。run_params.active_sub_id 须在调用前已更新。
-pub(crate) async fn reload_running_config(app: &Host, state: &ProxyState) -> Result<(), String> {
-    if state.enabled.load(Ordering::Relaxed) {
-        return reload_if_running(app, state).await;
+/// 核心通过同目录私有临时文件试载。重载完成前，启动配置和订阅原件保持不变。
+async fn reload_candidate(
+    app: &Host,
+    params: &RunParams,
+    yaml: &str,
+) -> Result<(), controller::ReloadError> {
+    let local_error = |e: std::io::Error| controller::ReloadError {
+        message: e.to_string(),
+        uncertain: false,
+    };
+    let mut file = tempfile::Builder::new()
+        .suffix(".yaml")
+        .tempfile_in(&app.directory)
+        .map_err(local_error)?;
+    file.write_all(yaml.as_bytes()).map_err(local_error)?;
+    reload_path(params, file.path()).await
+}
+
+pub(super) async fn update_subscription(
+    app: &Host,
+    id: &str,
+    mut cache: FileEdit,
+    text: String,
+    edit: Option<(&dyn ProxySubscriptionEdit, &ProxySubscriptionResult)>,
+) -> Result<(), String> {
+    let save = edit.map(|(writer, result)| Save::Edit(writer, result));
+    cache.after = Some(text);
+    let Some(params) = running_params(&app.state)?.filter(|p| p.active_sub_id == id) else {
+        return commit_subscription(&[cache], save.as_ref()).await;
+    };
+    cache.verify()?;
+    apply_subscription(app, params, cache, save).await
+}
+
+pub(super) async fn choose_subscription(
+    app: &Host,
+    id: String,
+    selection: &dyn ProxySelection,
+) -> Result<(), String> {
+    let cache = subscription::available(app, &id)?;
+    let params = running_params(&app.state)?;
+    let previous = params
+        .as_ref()
+        .and_then(|p| subscription::cache(app, &p.active_sub_id).ok());
+    let reload = params.map(|p| (p, cache));
+    switch(app, id, reload, previous.as_ref(), selection).await
+}
+
+pub(super) async fn remove_subscription(
+    app: &Host,
+    id: String,
+    active: String,
+    candidates: Vec<String>,
+    draft: Option<String>,
+    selection: &dyn ProxySelection,
+) -> Result<Option<String>, String> {
+    let params = running_params(&app.state)?;
+    if params.as_ref().is_some_and(|p| p.active_sub_id != active)
+        || (params.is_none() && app.state.tun_active.load(Ordering::Relaxed))
+    {
+        return Err("当前订阅已更改，请重试".into());
     }
-    if !state.tun_active.load(Ordering::Relaxed) {
-        return Ok(()); // 进程未运行，无可重载
+    if (id != active && id.eq_ignore_ascii_case(&active))
+        || candidates
+            .iter()
+            .chain(&draft)
+            .any(|other| id.eq_ignore_ascii_case(other))
+    {
+        return Err("不能删除正在使用的订阅".into());
     }
-    // idle 常驻：run_params 持最近 active 参数，派生 idle（direct + 无 tun）重载
-    let Some(mut p) = state.run_params.lock().map_err(|e| e.to_string())?.clone() else {
+    // 回退和清理只用同一次读取的旧缓存。无法安全读取时保留文件，单独提示。
+    let cache = subscription::cache(app, &id);
+    let (next, reload) = if id != active {
+        (active, None)
+    } else if candidates.is_empty() {
+        if params.is_some() {
+            return Err("没有可用的替代订阅，请停止核心后再删除".into());
+        }
+        (draft.ok_or("请保留至少一个订阅")?, None)
+    } else {
+        let (next, target) = candidates
+            .into_iter()
+            .find_map(|id| {
+                subscription::available(app, &id)
+                    .ok()
+                    .map(|file| (id, file))
+            })
+            .ok_or("没有可用的替代订阅，请先更新订阅")?;
+        (next, params.map(|p| (p, target)))
+    };
+    switch(app, next, reload, cache.as_ref().ok(), selection).await?;
+    Ok(cache
+        .and_then(|mut file| {
+            file.after = None;
+            commit(&[file])
+        })
+        .err())
+}
+
+enum Save<'a> {
+    Selection {
+        id: &'a str,
+        writer: &'a dyn ProxySelection,
+        previous: Option<&'a FileEdit>,
+    },
+    Edit(&'a dyn ProxySubscriptionEdit, &'a ProxySubscriptionResult),
+}
+
+// 偏好由 Swift 单写。未收到成功回执时，按相反顺序撤销本次文件修改。
+async fn commit_subscription(files: &[FileEdit], save: Option<&Save<'_>>) -> Result<(), String> {
+    commit(files)?;
+    let error = match save {
+        None => return Ok(()),
+        Some(Save::Selection { id, writer, .. }) => writer.save_selection((*id).into()).await,
+        Some(Save::Edit(writer, result)) => writer.save((*result).clone()).await,
+    };
+    let Some(mut error) = error else {
         return Ok(());
     };
-    p.mode = "direct".into();
-    p.tun = false;
-    reload_config_yaml(app, &p).await
+    for (i, file) in files.iter().enumerate().rev() {
+        if let Err(reason) = file.rollback() {
+            let name = if i == 0 {
+                "订阅缓存"
+            } else {
+                "运行配置文件"
+            };
+            error.push_str(&format!("，{name}恢复失败：{reason}"));
+        }
+    }
+    Err(error)
+}
+
+async fn switch(
+    app: &Host,
+    id: String,
+    reload: Option<(RunParams, FileEdit)>,
+    previous: Option<&FileEdit>,
+    writer: &dyn ProxySelection,
+) -> Result<(), String> {
+    if let Some((params, cache)) = reload {
+        app.check()?;
+        let change = Save::Selection {
+            id: &id,
+            writer,
+            previous,
+        };
+        apply_subscription(app, params, cache, Some(change)).await?;
+    } else if let Some(error) = writer.save_selection(id.clone()).await {
+        return Err(error);
+    }
+    if let Some(params) = lock_or_recover(&app.state.run_params).as_mut() {
+        params.active_sub_id = id;
+    }
+    Ok(())
+}
+
+/// 更新时提交缓存，切换时只核对目标缓存。两者共用试载、文件提交和核心恢复。
+async fn apply_subscription(
+    app: &Host,
+    params: RunParams,
+    cache: FileEdit,
+    save: Option<Save<'_>>,
+) -> Result<(), String> {
+    let mut config = FileEdit::open(config_path(app, &params)?)?;
+    let yaml = subscription::merge_yaml(cache.after.as_deref(), &params)?;
+    let loaded = reload_candidate(app, &params, &yaml).await;
+    config.after = Some(yaml);
+    let changes = [cache, config];
+    let result = match loaded {
+        Ok(()) => {
+            async {
+                app.check()?;
+                commit_subscription(&changes, save.as_ref()).await
+            }
+            .await
+        }
+        Err(e) if e.uncertain => Err(e.message),
+        Err(e) => return Err(e.message),
+    };
+    let Err(error) = result else {
+        return Ok(());
+    };
+    let [cache, config] = changes;
+    // 回复丢失或提交失败时，使用操作前的订阅和当前模式恢复，不读取可能已被改动的文件。
+    let previous = match save {
+        Some(Save::Selection { previous, .. }) => previous.and_then(|file| file.before.as_ref()),
+        _ => cache.before.as_ref(),
+    };
+    let previous = match previous {
+        Some(old) if subscription::count_proxies(old).is_ok_and(|n| n > 0) => {
+            subscription::merge_yaml(Some(old), &params)
+        }
+        _ => config.before.ok_or_else(|| "缺少上次运行配置".to_owned()),
+    };
+    let restored = match previous {
+        Ok(yaml) => reload_candidate(app, &params, &yaml)
+            .await
+            .map_err(|e| e.message),
+        Err(e) => Err(e),
+    };
+    match restored {
+        Ok(()) => Err(error),
+        Err(reason) => Err(format!("{error}，恢复失败，代理运行状态未确认：{reason}")),
+    }
 }
 
 /// 取 mihomo controller endpoint（base URL + secret），代理未开启时报错。
@@ -830,9 +977,9 @@ pub(crate) async fn reconnect_root_mihomo(app: &Host) {
 
 /// 调用方已确认是自己目录中的进程，仍须核对凭据和实时状态。
 pub(super) async fn resume_owned(app: &Host) {
-    let state = host::state(app);
+    let state = &app.state;
     // 一次读取构造完整 RunParams（含激活订阅 id），供 idle 热重载复用。
-    let Some(p) = read_run_params(app) else {
+    let Ok(p) = RunParams::read(app) else {
         host::refresh(app);
         return;
     };
@@ -859,8 +1006,7 @@ pub(super) async fn resume_owned(app: &Host) {
                 return;
             };
             if tun_on {
-                let mut active = p.clone();
-                active.tun = true;
+                let mut active = p;
                 // mode 以运行 config 为准（权威），读取失败回退 config.json 持久值
                 if let Some(mode) = live
                     .as_ref()
@@ -875,18 +1021,8 @@ pub(super) async fn resume_owned(app: &Host) {
                 state.enabled.store(true, Ordering::Relaxed);
                 state.tun_active.store(true, Ordering::Relaxed);
                 ensure_monitor(app);
-                host::enabled(app, true);
-                // 拉取当前节点名填充菜单节点快照（与 set_proxy_enabled 开启路径对齐）
-                host::menu(app);
             } else {
-                let idle = RunParams {
-                    mixed_port: p.mixed_port,
-                    controller_port: p.controller_port,
-                    secret: p.secret,
-                    mode: "direct".into(),
-                    active_sub_id: p.active_sub_id,
-                    tun: false,
-                };
+                let idle = p.into_idle();
                 match reload_config_yaml(app, &idle).await {
                     Ok(()) => {
                         state.tun_active.store(true, Ordering::Relaxed);
@@ -907,7 +1043,7 @@ pub(super) async fn resume_owned(app: &Host) {
 /// 匹配 = 命令行以 binary 完整路径开头 + 边界（空格/行尾）——launchd 以绝对路径启动，
 /// args 首段即 binary 路径。子串包含会把 `tail -f <dir>/mihomo.log` 等命令行误判为在跑。
 fn mihomo_running(dir: &Path) -> bool {
-    let Ok(out) = std::process::Command::new("/bin/ps")
+    let Ok(out) = crate::platform::process::ps()
         .args(["-axo", "uid=,args="])
         .output()
     else {
@@ -926,55 +1062,6 @@ fn mihomo_running(dir: &Path) -> bool {
 pub(crate) fn root_mihomo_running(app: &Host) -> bool {
     host::directory(app)
         .map(|d| mihomo_running(&d))
-        .unwrap_or(false)
-}
-
-/// 读 extensions/proxy/config.json 构造 RunParams。
-pub(crate) fn read_run_params(app: &Host) -> Option<RunParams> {
-    let path = host::directory(app).ok()?.join("config.json");
-    let text = std::fs::read_to_string(&path).ok()?;
-    let v: Value = serde_json::from_str(&text).ok()?;
-    let mixed_port = u16::try_from(v.get("mixedPort")?.as_u64()?).ok()?;
-    let controller_port = u16::try_from(v.get("controllerPort")?.as_u64()?).ok()?;
-    if !host::production(app)
-        && (matches!(mixed_port, 7890 | 7891) || matches!(controller_port, 9090 | 9091))
-    {
-        return None;
-    }
-    if controller_port == 0
-        || mixed_port == 0
-        || mixed_port == controller_port
-        || v.get("secret")?.as_str()?.is_empty()
-    {
-        return None;
-    }
-    Some(RunParams {
-        mixed_port,
-        controller_port,
-        secret: v.get("secret")?.as_str()?.to_string(),
-        mode: v
-            .get("mode")
-            .and_then(|m| m.as_str())
-            .unwrap_or("rule")
-            .to_string(),
-        active_sub_id: v
-            .get("activeSubscriptionId")
-            .and_then(|s| s.as_str())
-            .unwrap_or("")
-            .to_string(),
-        tun: true,
-    })
-}
-
-/// 读 config.json 的 tunConfirmed（首启 TUN 告知确认标记）。
-/// 菜单栏直连路径的门槛：未确认（前端会在首开时生成 secret 并弹告知弹窗）须回退
-/// 打开扩展走完整流程，不得绕过知情确认直接安装系统组件。
-pub(crate) fn tun_confirmed(app: &Host) -> bool {
-    host::directory(app)
-        .ok()
-        .and_then(|d| std::fs::read_to_string(d.join("config.json")).ok())
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|v| v.get("tunConfirmed").and_then(Value::as_bool))
         .unwrap_or(false)
 }
 

@@ -5,18 +5,15 @@
 //! controller API 热重载 active/idle config 控制，日常零提权。binary 升级/卸载才再次提权。
 
 use super::host::{self, Host};
-use crate::platform::elevate::{shell_quote, verified_files, ElevateError, Install};
+use crate::platform::elevate::{
+    self, plist_install_path, shell_quote, verified_files, ElevateError, Install,
+};
+use crate::platform::process;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// LaunchDaemon label。
 fn daemon_label(app: &Host) -> String {
     format!("{}.mihomo", host::id(app))
-}
-
-/// 已安装的 plist 路径（`/Library/LaunchDaemons/<label>.plist`）。
-fn plist_install_path(label: &str) -> PathBuf {
-    PathBuf::from("/Library/LaunchDaemons").join(format!("{label}.plist"))
 }
 
 /// plist 是否已安装（`/Library/LaunchDaemons` 全局可读，无需 root）。
@@ -79,26 +76,32 @@ impl Deployment {
     }
 
     fn plan(label: String, dir: &Path, bin: &Path) -> Result<Self, String> {
-        if !label
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
-        {
+        if !elevate::valid_daemon_label(&label) {
             return Err("代理服务标识无效".into());
         }
         let helper = helper_path(&label);
         let target = plist_install_path(&label);
         let log = log_file(&label);
+        let log = log.to_string_lossy();
         let draft = dir.join("mihomo-daemon.plist");
         let hash = crate::runtime::storage::sha256_file(bin)?;
-        let plist = generate_plist(&label, &helper.to_string_lossy(), &dir.to_string_lossy());
+        let mut job = elevate::daemon_plist(
+            &label,
+            &[&helper.to_string_lossy(), "-d", &dir.to_string_lossy()],
+            30,
+        );
+        for key in ["StandardOutPath", "StandardErrorPath"] {
+            job.insert(key.into(), log.as_ref().into());
+        }
+        let current = elevate::matches_installation(&target, &job);
+        let plist = elevate::plist_xml(job)?;
         crate::runtime::storage::atomic_write(&draft, &plist)?;
-        let current = std::fs::read_to_string(&target).is_ok_and(|s| s == plist);
         let check = verified_files(&[
             Install::Executable(bin, &helper, &hash),
             Install::Plist(&draft, &target, &plist),
         ]);
         // 日志放在系统目录，避免授权进程跟随用户目录中的日志链接。
-        let log = shell_quote(&log.to_string_lossy());
+        let log = shell_quote(&log);
         let uid = unsafe { libc::getuid() };
         let prepared = format!(
             "umask 077; [ ! -L {log} ] && /usr/bin/touch {log} \
@@ -146,42 +149,6 @@ fn uninstall(label: &str) -> String {
     format!("/bin/launchctl bootout system/{label} 2>/dev/null || ! /bin/launchctl print system/{label} >/dev/null 2>&1 || exit 1; /bin/rm -f {dest} {helper} {log}")
 }
 
-/// 生成 LaunchDaemon plist（绝对路径；mihomo 以 root 跑，读数据目录的 config.yaml）。
-fn generate_plist(label: &str, bin: &str, dir: &str) -> String {
-    let log = log_file(label);
-    let log = log.to_string_lossy();
-    let dir = dir
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>{label}</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>{bin}</string>
-        <string>-d</string>
-        <string>{dir}</string>
-    </array>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <true/>
-    <key>ThrottleInterval</key>
-    <integer>30</integer>
-    <key>StandardOutPath</key>
-    <string>{log}</string>
-    <key>StandardErrorPath</key>
-    <string>{log}</string>
-</dict>
-</plist>"#
-    )
-}
-
 /// 安装 LaunchDaemon 并启动 mihomo（osascript 提权一次）。
 ///
 /// 生成 **idle config**（direct + 无 tun 段）作为 mihomo 启动初始配置——idle 不占 TUN，是安全
@@ -211,11 +178,7 @@ pub async fn install_launchdaemon(
     let bin = super::core::ensure_bin(app).await?;
     super::core::ensure_geo_files(app).await?;
     // idle config：mihomo 启动不代理（start_core 随后热重载 active 开启代理）
-    let idle = super::core::RunParams {
-        mode: "direct".into(),
-        tun: false,
-        ..params.clone()
-    };
+    let idle = params.clone().into_idle();
     let yaml = super::subscription::build_run_config(app, &idle)?;
     crate::runtime::storage::atomic_write(&super::core::run_config_path(app)?, &yaml)?;
 
@@ -266,7 +229,7 @@ pub async fn restart_launchdaemon(app: &Host) -> Result<(), String> {
 /// `process_name` 从 command 提取 basename。
 fn port_occupant(port: u16) -> Option<(u32, String)> {
     let filter = format!("-iTCP:{port}");
-    let out = Command::new("lsof")
+    let out = process::command("/usr/sbin/lsof")
         .args(["-nP", &filter, "-sTCP:LISTEN", "-t"])
         .output()
         .ok()?;
@@ -276,7 +239,7 @@ fn port_occupant(port: u16) -> Option<(u32, String)> {
         return None;
     }
     let pid: u32 = pid_str.parse().ok()?;
-    let cmd_out = Command::new("ps")
+    let cmd_out = process::ps()
         .args(["-p", &pid.to_string(), "-o", "command="])
         .output()
         .ok()?;
@@ -367,7 +330,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dir = root
             .path()
-            .join("Voidnix ' & sample")
+            .join("Voidnix ' & \"<测试>\" sample")
             .join("extensions/proxy");
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("mihomo");
@@ -379,15 +342,38 @@ mod tests {
         assert!(cmd.rfind("/bin/mv").unwrap() < cmd.find("bootout").unwrap());
         assert!(!cmd.contains("kill -9"));
         let document = plist::Value::from_file(dir.join("mihomo-daemon.plist")).unwrap();
-        let args = document.as_dictionary().unwrap()["ProgramArguments"]
-            .as_array()
-            .unwrap();
+        let fields = document.as_dictionary().unwrap();
+        assert_eq!(fields.len(), 7);
+        assert_eq!(fields["Label"].as_string(), Some(job.label.as_str()));
+        assert_eq!(fields["KeepAlive"].as_boolean(), Some(true));
+        assert_eq!(fields["RunAtLoad"].as_boolean(), Some(true));
+        assert_eq!(fields["ThrottleInterval"].as_unsigned_integer(), Some(30));
+        for key in ["StandardOutPath", "StandardErrorPath"] {
+            assert_eq!(
+                fields[key].as_string(),
+                Some("/Library/Logs/com.test.local.mihomo.log")
+            );
+        }
+        let args = fields["ProgramArguments"].as_array().unwrap();
         assert_eq!(
             args[0].as_string(),
             Some("/Library/PrivilegedHelperTools/com.test.local.mihomo")
         );
+        assert_eq!(args.len(), 3);
+        assert_eq!(args[1].as_string(), Some("-d"));
         assert_eq!(args[2].as_string(), dir.to_str());
-        job.current = true;
+        let installed = dir.join("installed.plist");
+        let xml = std::fs::read_to_string(dir.join("mihomo-daemon.plist")).unwrap();
+        // 之前的手写 XML 只转义 &、<、>，引号保留原样。
+        std::fs::write(
+            &installed,
+            xml.replace("&apos;", "'").replace("&quot;", "\""),
+        )
+        .unwrap();
+        job.current = elevate::matches_installation(&installed, fields);
+        assert!(job.current);
+        std::fs::write(&installed, xml.replace("-d</string>", "-f</string>")).unwrap();
+        assert!(!elevate::matches_installation(&installed, fields));
         let restart = job.start(true);
         assert!(restart.contains("kickstart -k"));
         assert!(restart.contains("|| /bin/launchctl bootstrap"));
@@ -398,7 +384,7 @@ mod tests {
         assert!(install.contains("MIHOMO_LAUNCH_FAILED"));
         assert!(install.contains(&uninstall(&job.label)));
         for script in [cmd, restart, install, uninstall(&job.label)] {
-            assert!(Command::new("/bin/sh")
+            assert!(process::command("/bin/sh")
                 .args(["-n", "-c", &script])
                 .status()
                 .unwrap()

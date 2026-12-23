@@ -1,14 +1,8 @@
 //! 转码与进度解析。调用方持有取消令牌，不依赖窗口或事件总线。
-use super::args::{
-    action_label, build_ffmpeg_args, resolve_format, EncodeParams, OutputFormat, VideoMode,
-};
+use super::args::{build_ffmpeg_args, EncodeParams, OutputFormat, VideoMode};
+use super::{bins::FfmpegBins, media, output::Output, process};
 use crate::runtime::work::Reporter;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command as TokioCommand;
-
-const JOB_TIMEOUT: Duration = Duration::from_secs(6 * 3600);
 
 #[derive(uniffi::Record)]
 pub struct VideoRequest {
@@ -66,7 +60,9 @@ pub fn build_output_path(
     mode: VideoMode,
     format: OutputFormat,
 ) -> Result<PathBuf, String> {
-    let format = resolve_format(mode, format);
+    if !mode.formats().contains(&format) {
+        return Err("视频处理模式与输出格式不匹配".into());
+    }
     let dir = match output_dir {
         Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
         _ => input
@@ -83,7 +79,7 @@ pub fn build_output_path(
         .map(sanitize_stem)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "video".into());
-    let label = action_label(mode, format);
+    let label = mode.action_label();
     let ext = format.as_str();
     let base = format!("{stem}.{label}.{ext}");
     let mut candidate = dir.join(&base);
@@ -98,7 +94,6 @@ pub fn build_output_path(
     }
     Err("无法生成唯一输出文件名".into())
 }
-use super::{bins::FfmpegBins, output::Output};
 
 pub(super) async fn transcode(
     bins: &FfmpegBins,
@@ -123,34 +118,35 @@ pub(super) async fn transcode(
     let duration = if req.duration_secs > 0.0 {
         req.duration_secs
     } else {
-        let p = req.input_path.clone();
-        let bins = bins.clone();
-        tokio::task::spawn_blocking(move || {
-            super::bins::probe(&bins, &p)
-                .map(|m| m.duration_secs)
-                .unwrap_or(0.0)
-        })
-        .await
-        .map_err(|e| e.to_string())?
+        media::probe(bins, &req.input_path, &report.cancel)
+            .await
+            .map_or(0., |probe| probe.meta.duration_secs)
     };
     report.progress(Some(0.), output.path.to_string_lossy());
-    let run = |software| {
-        encode_once(
-            bins,
-            &req.input_path,
-            temp,
-            &req.params,
-            software,
-            duration,
-            report,
+    let mut force_software = false;
+    loop {
+        let (args, hardware) =
+            build_ffmpeg_args(&req.input_path, temp, &req.params, force_software);
+        let (status, diagnostic) = process::encode(
+            bins.ffmpeg().args(args),
+            &report.cancel,
+            progress(duration, report),
         )
-    };
-    match run(false).await {
-        Err(e) if e.starts_with("hw encode failed") && !report.cancel.is_cancelled() => {
-            log::warn!("[video] 硬件编码失败，切换到软件编码");
-            run(true).await?;
+        .await?;
+        if status.success() {
+            break;
         }
-        result => result?,
+        if !hardware {
+            if diagnostic.is_empty() {
+                return Err(format!("ffmpeg 退出码 {:?}", status.code()));
+            }
+            let mut tail: Vec<_> = diagnostic.lines().rev().take(6).collect();
+            tail.reverse();
+            return Err(format!("ffmpeg 失败:\n{}", tail.join("\n")));
+        }
+        // 只在硬件编码进程返回失败时重试，取消、超时和管道异常直接返回。
+        log::warn!("[video] 硬件编码失败，切换到软件编码");
+        force_software = true;
     }
     if report.cancel.is_cancelled() {
         return Err("已取消".into());
@@ -159,172 +155,54 @@ pub(super) async fn transcode(
     Ok(())
 }
 
-async fn encode_once(
-    bins: &FfmpegBins,
-    input: &str,
-    output: &str,
-    params: &EncodeParams,
-    force_software: bool,
-    duration_secs: f64,
-    report: &Reporter,
-) -> Result<(), String> {
-    let (args, use_hw) = build_ffmpeg_args(input, output, params, force_software);
-    let mut child = TokioCommand::new(&bins.ffmpeg)
-        .args(&args)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("启动 ffmpeg 失败: {e}"))?;
-
-    let stdout = child.stdout.take().ok_or("无法获取 ffmpeg stdout")?;
-    let stderr = child.stderr.take().ok_or("无法获取 ffmpeg stderr")?;
-
-    let mut stdout_reader = BufReader::new(stdout).lines();
-    let mut stderr_reader = BufReader::new(stderr).lines();
-    let mut stderr_buf = String::new();
-    let mut last_percent = 0.0f64;
+fn progress(duration_secs: f64, report: &Reporter) -> impl FnMut(&str) + '_ {
+    let mut last_percent = 0.;
     let mut speed = String::new();
-    let mut out_time_us: u64 = 0;
-    let mut stderr_done = false;
-
-    // 整段 encode（进度循环 + wait）统一超时；sleep 用 pin 避免每轮 select 重置
-    let deadline = tokio::time::sleep(JOB_TIMEOUT);
-    tokio::pin!(deadline);
-
-    loop {
-        tokio::select! {
-            biased;
-            _ = report.cancel.cancelled() => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                return Err("已取消".to_string());
-            }
-            _ = &mut deadline => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                return Err("转码超时".to_string());
-            }
-            line = stdout_reader.next_line() => {
-                match line {
-                    Ok(Some(line)) => {
-                        if let Some((k, v)) = line.split_once('=') {
-                            match k.trim() {
-                                // ffmpeg progress：out_time_ms 名虽带 ms，单位实为微秒
-                                "out_time_ms" | "out_time_us" => {
-                                    if let Ok(us) = v.trim().parse::<u64>() {
-                                        out_time_us = us;
-                                    }
-                                }
-                                "speed" => {
-                                    speed = v.trim().to_string();
-                                }
-                                _ => {}
-                            }
-                            if duration_secs > 0.0 {
-                                let t = out_time_us as f64 / 1_000_000.0;
-                                let percent =
-                                    ((t / duration_secs) * 100.0).clamp(0.0, 99.5);
-                                if (percent - last_percent).abs() >= 0.5 {
-                                    last_percent = percent;
-                                    report.progress(Some(percent / 100.), speed.clone());
-                                }
-                            }
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(e) => return Err(format!("读取进度失败: {e}")),
+    move |line| {
+        let Some((key, value)) = line.split_once('=') else {
+            return;
+        };
+        match key.trim() {
+            "speed" => speed = value.trim().to_owned(),
+            // ffmpeg 的 out_time_ms 实际也使用微秒。
+            "out_time_ms" | "out_time_us" if duration_secs > 0. => {
+                let Ok(us) = value.trim().parse::<u64>() else {
+                    return;
+                };
+                let percent = (us as f64 / 1_000_000. / duration_secs * 100.).clamp(0., 99.5);
+                if (percent - last_percent).abs() >= 0.5 {
+                    last_percent = percent;
+                    report.progress(Some(percent / 100.), speed.clone());
                 }
             }
-            line = stderr_reader.next_line(), if !stderr_done => {
-                match line {
-                    Ok(Some(line)) => {
-                        if stderr_buf.len() < 8192 {
-                            stderr_buf.push_str(&line);
-                            stderr_buf.push('\n');
-                        }
-                    }
-                    Ok(None) | Err(_) => {
-                        stderr_done = true;
-                    }
-                }
-            }
+            _ => {}
         }
     }
-
-    if !stderr_done {
-        loop {
-            tokio::select! {
-                biased;
-                _ = report.cancel.cancelled() => {
-                    let _ = child.kill().await;
-                    let _ = child.wait().await;
-                    return Err("已取消".to_string());
-                }
-                _ = &mut deadline => {
-                    let _ = child.kill().await;
-                    let _ = child.wait().await;
-                    return Err("转码超时".to_string());
-                }
-                line = stderr_reader.next_line() => {
-                    match line {
-                        Ok(Some(line)) => {
-                            if stderr_buf.len() < 8192 {
-                                stderr_buf.push_str(&line);
-                                stderr_buf.push('\n');
-                            }
-                        }
-                        Ok(None) | Err(_) => break,
-                    }
-                }
-            }
-        }
-    }
-
-    let status = tokio::select! {
-        biased;
-        _ = report.cancel.cancelled() => {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            return Err("已取消".to_string());
-        }
-        _ = &mut deadline => {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            return Err("转码超时".to_string());
-        }
-        status = child.wait() => {
-            status.map_err(|e| format!("等待 ffmpeg 退出失败: {e}"))?
-        }
-    };
-
-    if !status.success() {
-        // use_hw 本趟失败一律标记，外层统一软重试（VT 错误信息不稳定，子串匹配易漏）
-        if use_hw {
-            return Err(format!("hw encode failed: {stderr_buf}"));
-        }
-        return Err(if stderr_buf.is_empty() {
-            format!("ffmpeg 退出码 {:?}", status.code())
-        } else {
-            let tail: String = stderr_buf
-                .lines()
-                .rev()
-                .take(6)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect::<Vec<_>>()
-                .join("\n");
-            format!("ffmpeg 失败:\n{tail}")
-        });
-    }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::extensions::video::args::{OutputFormat, VideoMode};
+
+    #[test]
+    fn mismatched_formats_never_create_the_output_directory() {
+        use OutputFormat::*;
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("unused");
+        for (mode, invalid) in [
+            (VideoMode::Compress, &[Webm, Gif, M4a, Mp3][..]),
+            (VideoMode::Convert, &[M4a, Mp3]),
+            (VideoMode::ExtractAudio, &[Mp4, Mov, Mkv, Webm, Gif]),
+        ] {
+            for &format in invalid {
+                assert!(
+                    build_output_path(Path::new("in.mp4"), Some(&output), mode, format).is_err()
+                );
+            }
+        }
+        assert!(!output.exists());
+    }
 
     #[test]
     fn build_output_path_unique() {

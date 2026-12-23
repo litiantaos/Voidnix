@@ -20,7 +20,7 @@ import Launcher
     "stop-mini-fill", hint: localized("停止（Ctrl+C）", "Stop (Ctrl+C)"), width: 48)
   private let bottom = FloatingAction(
     "arrow-down-s-line", hint: localized("滚到底部", "Scroll to bottom"), width: 30)
-  private let gear = Button("settings-3-line", hint: localized("设置", "Settings"))
+  private lazy var gear = panel.settingsButton()
   private let history = Button("chat-history-line", hint: localized("历史消息", "History"))
   private let add = Button("add-line", hint: localized("新会话", "New chat"))
   private let slash = Slash()
@@ -104,7 +104,6 @@ import Launcher
     }
     stop.click = { [weak session] in session?.cancel() }
     bottom.click = { [weak self] in self?.transcript.scrollToEnd(animated: true) }
-    gear.click = { [weak panel] in if let panel { panel.settings(!panel.isSettings) } }
     history.click = { [weak self] in self?.showHistory() }
     add.click = { [weak self] in
       self?.session.clear()
@@ -123,8 +122,7 @@ import Launcher
   }
 
   func configure(_ screen: String?) {
-    isConfig = screen == "config"
-    gear.symbol = isConfig ? "settings-3-fill" : "settings-3-line"
+    isConfig = screen == Screen.settingsID
     settings.isHidden = !isConfig
     main.isHidden = isConfig
     if isConfig {
@@ -139,19 +137,22 @@ import Launcher
 
   private func providers() {
     if !panel.open("ai-providers") {
-      panel.message(localized("请先配置 AI 提供商", "Please configure an AI provider first"))
+      panel.message(modelSourceUnavailable)
     }
   }
   private func buildSettings() {
     let state = session.document.value
     let provider = localized("提供商", "Provider")
     let advanced = localized("高级", "Advanced")
-    let prompt = state.prompt.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    let prompt = state.systemPrompt.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     settings.update([
       Item(
         localized("快捷键", "Shortcut"), group: localized("通用", "General"),
         control: Button.shortcut(panel, "agent")),
-      Item("AI", localized("在「AI 提供商」中配置", "Configure in \"AI Providers\""), group: provider) {
+      Item.models(
+        session.models, "AI", localized("在「AI 提供商」中配置", "Configure in \"AI Providers\""),
+        group: provider
+      ) {
         [weak self] in
         self?.providers()
       },
@@ -176,7 +177,7 @@ import Launcher
         localized("系统提示词", "System Prompt"), prompt.isEmpty ? localized("未设置", "Not set") : prompt,
         group: advanced
       ) { [weak self] in
-        self?.editPrompt(state.prompt)
+        self?.editPrompt(state)
       },
       Item(
         localized("命令执行审批", "Command approval"),
@@ -189,18 +190,19 @@ import Launcher
     ])
   }
 
-  private func editPrompt(_ original: String) {
+  private func editPrompt(_ state: Chat) {
     let input = TextArea(
       width: DialogSize.medium.contentWidth,
       placeholder: localized("设定它的角色和做事规则", "Define its role and how it should work"),
       rows: 12)
-    input.value = original
+    input.value = state.systemPrompt
     let h = floor(panel.frame.height * 0.8)
     let body = Canvas(frame: NSRect(x: 0, y: 0, width: DialogSize.medium.width, height: h))
     let layout = DialogLayout(body.bounds)
     let save: () -> Void = { [weak self, weak input] in
       guard let self, let input else { return }
-      session.document.value.prompt = input.value.trimmingCharacters(in: .whitespacesAndNewlines)
+      session.document.value.systemPrompt = input.value.trimmingCharacters(
+        in: .whitespacesAndNewlines)
       panel.closeOverlay()
       buildSettings()
     }
@@ -209,7 +211,8 @@ import Launcher
     body.addSubview(input)
     let ok = Button.action(localized("保存", "Save"), primary: true, perform: save)
     let cancel = Button.action(localized("取消", "Cancel")) { [weak panel] in panel?.closeOverlay() }
-    let reset = Button.action(localized("重置", "Reset")) { [weak input] in input?.value = Chat.prompt
+    let reset = Button.action(localized("重置", "Reset")) { [weak input] in
+      input?.value = state.defaultPrompt
     }
     layout.buttons(in: body, confirm: ok, cancel: cancel, leading: reset)
     panel.sheet(
@@ -228,7 +231,7 @@ import Launcher
     guard toolbarKey != key else { return }
     toolbarKey = key
     var buttons = [Button]()
-    if selected != nil || hasMessages {
+    if session.models != nil && (selected != nil || hasMessages) {
       let button = Button.menuTrigger(
         selected?.label ?? localized("选择模型", "Select model"), maximum: 256)
       button.click = { [weak self, weak button] in self?.showModels(button) }
@@ -279,6 +282,10 @@ import Launcher
       mode = target
       for child in main.subviews { child.removeFromSuperview() }
       if target == "setup" {
+        guard session.models != nil else {
+          main.cover(setupState(modelSourceUnavailable, offset: 70))
+          return
+        }
         let go = Button.action(localized("去配置", "Configure"), primary: true) { [weak self] in
           self?.providers()
         }

@@ -3,17 +3,21 @@
 //  createPlayer({ renderFrame, $, controls }) 完成全部接线
 //  controls=false 时自动连续播放，跳过控制栏 DOM 接线
 // ═══════════════════════════════════════════════
-import { FPS, SEGMENTS, SEG_OFFSETS, globalToSeg, clamp } from './demo-utils'
+import { FPS, WIDTH, HEIGHT, SEGMENTS, globalToSeg, clamp } from './demo-utils'
 import { getDemoText, type DemoText } from '../../i18n/demo'
 import type { Lang } from '../../i18n/translations'
 import type { Renderer } from './demo-scenes'
 
-type El = HTMLElement
-type Getter = (id: string) => El | null
+declare global {
+  interface Window {
+    __demoStageInit?: boolean
+    __renderFrame?: (globalFrame: number) => Promise<void>
+  }
+}
 
 interface PlayerOpts {
   renderer: Renderer
-  $: Getter
+  $: Document['getElementById']
   controls?: boolean
 }
 
@@ -32,9 +36,9 @@ export function createPlayer({ renderer, $, controls = true }: PlayerOpts) {
     const wrap = stageEl.closest('.demo-stage') as HTMLElement | null
     if (!wrap) return
     const w = wrap.clientWidth
-    const scale = w / 1280
+    const scale = w / WIDTH
     stageEl.style.transform = `scale(${scale})`
-    stageFrame.style.height = `${720 * scale}px`
+    stageFrame.style.height = `${HEIGHT * scale}px`
   }
   new ResizeObserver(fitStage).observe(stageEl.closest('.demo-stage') as HTMLElement)
   fitStage()
@@ -158,7 +162,7 @@ export function createPlayer({ renderer, $, controls = true }: PlayerOpts) {
         pauseAt = performance.now()
         updatePlayIcon()
       }
-      frameOverride = playMode === 'single' ? targetLf : SEG_OFFSETS[segIdx] + targetLf
+      frameOverride = playMode === 'single' ? targetLf : seg.offset + targetLf
     }
 
     function clientXToProgress(clientX: number): number {
@@ -209,7 +213,7 @@ export function createPlayer({ renderer, $, controls = true }: PlayerOpts) {
         allBtn.classList.add('active')
         allBtn.textContent = T.btnPlaySeg
         // 从当前选中段开始（全局帧 = 该段起始偏移）
-        baseTime = performance.now() - (SEG_OFFSETS[currentSeg] / FPS) * 1000
+        baseTime = performance.now() - (SEGMENTS[currentSeg].offset / FPS) * 1000
       }
       frameOverride = -1
       paused = false

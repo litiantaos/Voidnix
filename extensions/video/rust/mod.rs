@@ -1,20 +1,22 @@
-//! 只传路径、时间与进度。探测和静音分析使用阻塞池，转码和导出在主窗隐藏后继续。
+//! 只传路径、时间与进度。媒体进程由 Tokio 回收，转码和导出在主窗隐藏后继续。
 mod args;
 mod bins;
 mod encode;
 mod media;
 mod output;
+mod process;
 mod splice;
 
 use crate::runtime::{work::WorkTask, ServiceResult};
-use bins::{FfmpegBins, VideoCoreStatus, VideoMeta};
+use bins::{FfmpegBins, VideoCoreStatus};
 use encode::VideoRequest;
-use media::{ClipMeta, SilenceRange};
+use media::{ClipMeta, SilenceRange, VideoMeta};
 use splice::ClipExportRequest;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+use tokio_util::sync::CancellationToken;
 
 #[derive(uniffi::Object)]
 pub struct VideoService {
@@ -33,7 +35,7 @@ impl VideoService {
     }
     pub async fn status(&self) -> ServiceResult<VideoCoreStatus> {
         let dir = self.directory.clone();
-        crate::runtime::blocking(move || Ok(bins::core_status(Some(&dir), false))).await
+        crate::runtime::run(async move { Ok(bins::core_status(Some(&dir), false).await) }).await
     }
     pub fn install(&self) -> Arc<WorkTask> {
         let directory = self.directory.clone();
@@ -59,13 +61,25 @@ impl VideoService {
     }
     pub async fn inspect(&self, path: String) -> ServiceResult<VideoMeta> {
         let dir = self.directory.clone();
-        crate::runtime::blocking(move || bins::probe(&ready(&dir)?, &path)).await
+        crate::runtime::run(async move {
+            Ok(
+                media::probe(&ready(&dir)?, &path, &CancellationToken::new())
+                    .await?
+                    .meta,
+            )
+        })
+        .await
     }
     pub async fn clips(&self, paths: Vec<String>) -> ServiceResult<Vec<ClipMeta>> {
         let dir = self.directory.clone();
-        crate::runtime::blocking(move || {
+        crate::runtime::run(async move {
             let bins = ready(&dir)?;
-            paths.iter().map(|p| media::probe_one(&bins, p)).collect()
+            let cancel = CancellationToken::new();
+            let mut clips = Vec::with_capacity(paths.len());
+            for path in paths {
+                clips.push(media::probe(&bins, &path, &cancel).await?.clip()?);
+            }
+            Ok(clips)
         })
         .await
     }
@@ -76,8 +90,8 @@ impl VideoService {
         min_silence_ms: Option<u32>,
     ) -> ServiceResult<Vec<SilenceRange>> {
         let dir = self.directory.clone();
-        crate::runtime::blocking(move || {
-            media::analyze(&ready(&dir)?, path, noise_db, min_silence_ms)
+        crate::runtime::run(async move {
+            media::analyze(&ready(&dir)?, path, noise_db, min_silence_ms).await
         })
         .await
     }

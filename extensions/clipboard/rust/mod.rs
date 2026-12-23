@@ -1,19 +1,24 @@
-//! 历史的唯一写者。全局匹配只访问前 500 条轻量快照，不读图片或完整正文。
+//! 历史的唯一写者。全局匹配只访问最近的轻量快照，不读图片或完整正文。
 use crate::{
-    launcher::{score, Revision},
-    storage::{sha256_file, DbResult, StorageError, Store},
+    launcher::{score, score_with_minimum, Revision, Ticket},
+    runtime::storage::{sha256_file, DbResult, StorageError, Store},
     Category, Hit,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    sync::RwLock,
+    sync::{Arc, RwLock},
+    time::{Duration, Instant},
 };
 include!("privacy.rs");
 
-const PERIODS: [i32; 4] = [15, 30, 90, 0];
+const DEFAULT_DAYS: i32 = 30;
+const PERIODS: [i32; 4] = [15, DEFAULT_DAYS, 90, 0];
 const ROW_LIMIT: u32 = 5_000;
+const HOME_LIMIT: u32 = 500;
+const PREVIEW_CHARS: u32 = 200;
+const PREFILL_WINDOW: Duration = Duration::from_secs(3);
 
 #[derive(uniffi::Record)]
 pub struct ClipRetention {
@@ -34,24 +39,49 @@ pub struct Clip {
     pub width: i32,
     pub height: i32,
 }
-impl Clip {
-    fn title(&self, english: bool) -> String {
-        match self.kind.as_str() {
-            "image" => if english { "[Image]" } else { "[图片]" }.into(),
-            "file" => format!(
-                "{} {}",
-                if english { "[File]" } else { "[文件]" },
-                self.content.rsplit('/').next().unwrap_or("")
-            ),
-            _ => self.content.replace("\r\n", " ").replace('\n', " "),
-        }
+fn title<'a>(kind: &str, content: &'a str, english: bool) -> std::borrow::Cow<'a, str> {
+    match kind {
+        "image" => if english { "[Image]" } else { "[图片]" }.into(),
+        "file" => format!(
+            "{} {}",
+            if english { "[File]" } else { "[文件]" },
+            content.rsplit('/').next().unwrap_or("")
+        )
+        .into(),
+        _ if content.contains('\n') => content.replace("\r\n", " ").replace('\n', " ").into(),
+        _ => content.into(),
     }
 }
+
+#[derive(Clone, Copy)]
+struct CopyEvent {
+    id: i64,
+    at: Instant,
+}
+
+struct Snapshot {
+    rows: Vec<Clip>,
+    copied: Option<CopyEvent>,
+}
+
+impl Snapshot {
+    fn prefill(&self, now: Instant) -> Option<String> {
+        let event = self.copied?;
+        if now.checked_duration_since(event.at)? > PREFILL_WINDOW {
+            return None;
+        }
+        self.rows
+            .iter()
+            .find(|row| row.id == event.id)
+            .map(|row| row.content.clone())
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct ClipboardStore {
     db: Store,
     dir: PathBuf,
-    cache: RwLock<Vec<Clip>>,
+    cache: RwLock<Snapshot>,
     pub(crate) revision: Revision,
 }
 fn read_clip(r: &rusqlite::Row<'_>) -> rusqlite::Result<Clip> {
@@ -67,13 +97,20 @@ fn read_clip(r: &rusqlite::Row<'_>) -> rusqlite::Result<Clip> {
         height: r.get(8)?,
     })
 }
-const COLUMNS: &str = "id,kind,CASE WHEN kind='text' THEN substr(content,1,200) ELSE content END,
+const COLUMNS: &str =
+    "id,kind,CASE WHEN kind='text' AND ?2 IS NOT NULL THEN substr(content,1,?2) ELSE content END,
                        source,time,favorite,size,width,height";
 fn clock() -> i64 {
-    std::time::UNIX_EPOCH
-        .elapsed()
-        .unwrap_or_default()
-        .as_millis() as i64
+    #[cfg(feature = "fixtures")]
+    if *crate::fixtures::VISUAL {
+        // 仍是当天记录，保留界面真实的短时间格式和按序号排序路径。
+        return chrono::Local::now()
+            .with_time(chrono::NaiveTime::from_hms_opt(12, 34, 0).unwrap())
+            .earliest()
+            .unwrap()
+            .timestamp_millis();
+    }
+    chrono::Utc::now().timestamp_millis()
 }
 impl ClipboardStore {
     fn configured_days(db: &Connection) -> DbResult<i32> {
@@ -143,29 +180,34 @@ impl ClipboardStore {
         }
         Ok(row)
     }
-    fn load(db: &Connection, favorites: bool) -> DbResult<Vec<Clip>> {
+    fn load(db: &Connection) -> DbResult<Vec<Clip>> {
         let mut stmt = db.prepare_cached(&format!(
-            "SELECT {COLUMNS} FROM clips WHERE (?1=0 OR favorite=1) ORDER BY time DESC,id DESC LIMIT 500"
+            "SELECT {COLUMNS} FROM clips ORDER BY time DESC,id DESC LIMIT ?1"
         ))?;
         let records = stmt
-            .query_map([favorites], read_clip)?
+            .query_map(params![HOME_LIMIT, PREVIEW_CHARS], read_clip)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(records)
     }
-    fn update(&self, edit: impl FnOnce(&Connection) -> DbResult<()>) -> DbResult<()> {
+    fn update(
+        &self,
+        edit: impl FnOnce(&Connection, &mut Option<CopyEvent>) -> DbResult<()>,
+    ) -> DbResult<()> {
         let mut db = self.db.lock();
         let tx = db.transaction()?;
-        edit(&tx)?;
-        let cache = Self::load(&tx, false)?;
+        // 数据库锁串行化写入。只有事务提交成功才一起发布预览与本次采集事件。
+        let mut copied = self.cache.read().unwrap().copied;
+        edit(&tx, &mut copied)?;
+        let rows = Self::load(&tx)?;
         tx.commit()?;
-        *self.cache.write().unwrap() = cache;
+        *self.cache.write().unwrap() = Snapshot { rows, copied };
         self.revision.advance();
         Ok(())
     }
     // 删除事务只带回本次删除的图片路径。先提交，再校验目录与剩余引用。
     fn remove(&self, ids: Option<&[i64]>) -> DbResult<()> {
         let mut removed = Vec::new();
-        self.update(|db| {
+        self.update(|db, _| {
             let predicate = if ids.is_some() { "id=?1" } else { "favorite=0" };
             let mut stmt = db.prepare_cached(&format!(
                 "DELETE FROM clips WHERE {predicate} RETURNING CASE WHEN kind='image' THEN content END"
@@ -224,49 +266,42 @@ impl ClipboardStore {
         }
         Ok(())
     }
-    fn filtered(
-        &self,
-        query: &str,
-        kind: &str,
-        favorites: bool,
-        limit: usize,
-        english: bool,
-    ) -> DbResult<Vec<Clip>> {
-        let q = query.trim().to_lowercase();
-        let saved = if favorites {
-            Some(Self::load(&self.db.lock(), true)?)
-        } else {
-            None
-        };
-        let guard = self.cache.read().unwrap();
-        let rows = saved.as_deref().unwrap_or(&guard);
-        let mut matches: Vec<_> = rows
+    fn read_ids(&self, ids: Vec<i64>, preview: Option<u32>) -> DbResult<Vec<Clip>> {
+        let db = self.db.lock();
+        let mut stmt = db.prepare_cached(&format!("SELECT {COLUMNS} FROM clips WHERE id=?1"))?;
+        ids.into_iter()
+            .map(|id| {
+                stmt.query_row(params![id, preview], read_clip)
+                    .optional()?
+                    .ok_or(StorageError::Stale)
+                    .and_then(|row| self.resolve(row))
+            })
+            .collect()
+    }
+    pub fn matches(&self, q: &str, english: bool) -> Vec<Hit> {
+        let q = q.trim().to_lowercase();
+        let cache = self.cache.read().unwrap();
+        let mut matches: Vec<_> = cache
+            .rows
             .iter()
-            .filter(|c| kind == "all" || kind == c.kind)
             .filter_map(|c| {
                 let rank = if q.is_empty() {
                     1
                 } else {
-                    score(&c.title(english), &q)
+                    score(&title(&c.kind, &c.content, english), &q)
                 };
                 (rank > 0).then_some((-rank, c))
             })
             .collect();
         matches.sort_by_key(|x| x.0);
-        Ok(matches
+        matches
             .into_iter()
-            .take(limit)
-            .filter_map(|x| self.resolve(x.1.clone()).ok())
-            .collect())
-    }
-    pub fn matches(&self, q: &str, english: bool) -> Vec<Hit> {
-        self.filtered(q, "all", false, 12, english)
-            .unwrap_or_default()
-            .into_iter()
+            .take(crate::launcher::global_tool_limit() as usize)
+            .filter_map(|(_, c)| self.resolve(c.clone()).ok())
             .map(|c| Hit {
                 owner: "clipboard".into(),
                 identity: c.id.to_string(),
-                title: c.title(english),
+                title: title(&c.kind, &c.content, english).into_owned(),
                 detail: c.source,
                 kind: Category::Clipboard,
                 value: c.time.to_string(),
@@ -291,19 +326,19 @@ impl ClipboardStore {
         };
         let db = Store::open(
             path,
-            "CREATE TABLE IF NOT EXISTS clips(
+            &format!("CREATE TABLE IF NOT EXISTS clips(
             id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,content TEXT NOT NULL,source TEXT,
             time INTEGER NOT NULL,favorite INTEGER NOT NULL DEFAULT 0,size INTEGER,width INTEGER,height INTEGER);
             CREATE INDEX IF NOT EXISTS by_time ON clips(time DESC,id DESC);
             CREATE TABLE IF NOT EXISTS settings(days INTEGER);
-            INSERT INTO settings SELECT 30 WHERE NOT EXISTS(SELECT * FROM settings);",
+            INSERT INTO settings SELECT {DEFAULT_DAYS} WHERE NOT EXISTS(SELECT * FROM settings);"),
         )?;
-        // 打开数据库只读取记录。过期清理在每 50 次写入或调整保留期时执行。
-        let rows = Self::load(&db.lock(), false)?;
+        // 启动只读取记录。过期清理在采集或调整保留期时执行。
+        let rows = Self::load(&db.lock())?;
         let store = Self {
             db,
             dir,
-            cache: RwLock::new(rows),
+            cache: RwLock::new(Snapshot { rows, copied: None }),
             revision: Revision::default(),
         };
         Self::validate_days(Self::configured_days(&store.db.lock())?)?;
@@ -320,7 +355,7 @@ impl ClipboardStore {
     /// 定时清理传入 None，在同一事务内读当前策略，避免覆盖刚刚修改的设置。
     pub fn retain_days(&self, days: Option<i32>, confirmed: i64) -> DbResult<i64> {
         let mut pending = 0;
-        self.update(|db| {
+        self.update(|db, _| {
             let period = match days {
                 Some(value) => value,
                 None => Self::configured_days(db)?,
@@ -334,7 +369,7 @@ impl ClipboardStore {
                 )
                 .optional()?
             } else {
-                Some(clock() - i64::from(period) * 86_400_000)
+                Some(clock() - chrono::Duration::days(i64::from(period)).num_milliseconds())
             };
             if days.is_some() {
                 let count = db.query_row(
@@ -358,19 +393,57 @@ impl ClipboardStore {
         }
         Ok(pending)
     }
-    pub fn list(
+    /// 只返回稳定的记录编号。没有关键词时无需读取文本，预览由可见区按需取回。
+    pub fn history(
         &self,
         query: String,
         kind: String,
         favorites: bool,
         english: bool,
-    ) -> DbResult<Vec<Clip>> {
-        self.filtered(&query, &kind, favorites, 500, english)
+        ticket: Arc<Ticket>,
+    ) -> DbResult<Vec<i64>> {
+        let q = query.trim().to_lowercase();
+        let mut matches = Vec::new();
+        {
+            let db = self.db.lock();
+            let mut stmt = db.prepare_cached(
+                "SELECT id, kind, CASE WHEN ?3 OR kind='image' THEN content ELSE '' END
+                 FROM clips WHERE (?1=0 OR favorite=1) AND (?2='all' OR kind=?2)
+                 ORDER BY time DESC,id DESC",
+            )?;
+            let mut rows = stmt.query(params![favorites, kind, !q.is_empty()])?;
+            while let Some(row) = rows.next()? {
+                if ticket.cancelled() {
+                    return Ok(Vec::new());
+                }
+                let kind = row.get::<_, String>(1)?;
+                let content = row.get::<_, String>(2)?;
+                if kind == "image" && self.image_file(&content).is_none() {
+                    continue;
+                }
+                let rank = if q.is_empty() {
+                    1
+                } else {
+                    score_with_minimum(&title(&kind, &content, english), &q, 1)
+                };
+                if rank > 0 {
+                    matches.push((-rank, row.get::<_, i64>(0)?));
+                }
+            }
+        }
+        if !q.is_empty() {
+            matches.sort_by_key(|x| x.0);
+        }
+        Ok(matches.into_iter().map(|(_, id)| id).collect())
+    }
+    pub fn previews(&self, ids: Vec<i64>) -> DbResult<Vec<Clip>> {
+        self.read_ids(ids, Some(PREVIEW_CHARS))
     }
     pub fn accepts_source(&self, source: String) -> bool {
         !is_password_manager(&source)
     }
     pub fn insert(&self, mut clip: Clip) -> DbResult<bool> {
+        let at = Instant::now();
         if clip.kind == "text" {
             let text = clip.content.trim();
             if text.is_empty() || is_all_emoji(text) || should_drop_text(text, &clip.source) {
@@ -392,7 +465,7 @@ impl ClipboardStore {
             clip.content = name.to_owned();
         }
         let mut redundant = None;
-        self.update(|db| {
+        self.update(|db, copied| {
             if clip.kind == "image" {
                 if let Some(previous) = self.duplicate_image(db, &clip)? {
                     redundant = Some(self.dir.join(&clip.content));
@@ -400,11 +473,16 @@ impl ClipboardStore {
                 }
             }
             let time = clock();
-            let existing = db.execute(
-                "UPDATE clips SET source=?3,time=?4 WHERE kind=?1 AND content=?2",
-                params![clip.kind, clip.content, clip.source, time],
-            )?;
-            if existing == 0 {
+            let existing = db
+                .query_row(
+                    "UPDATE clips SET source=?3,time=?4 WHERE kind=?1 AND content=?2 RETURNING id",
+                    params![clip.kind, clip.content, clip.source, time],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let id = if let Some(id) = existing {
+                id
+            } else {
                 db.execute(
                     "INSERT INTO clips(kind,content,source,time,size,width,height)
                      VALUES(?1,?2,?3,?4,?5,?6,?7)",
@@ -418,7 +496,9 @@ impl ClipboardStore {
                         clip.height
                     ],
                 )?;
-            }
+                db.last_insert_rowid()
+            };
+            *copied = (clip.kind == "text").then_some(CopyEvent { id, at });
             Ok(())
         })?;
         if let Some(path) = redundant {
@@ -427,25 +507,16 @@ impl ClipboardStore {
         Ok(true)
     }
     pub fn fetch(&self, ids: Vec<i64>) -> DbResult<Vec<Clip>> {
-        let db = self.db.lock();
-        let mut stmt = db.prepare_cached(
-            "SELECT id,kind,content,source,time,favorite,size,width,height FROM clips WHERE id=?1",
-        )?;
-        ids.into_iter()
-            .map(|id| {
-                stmt.query_row([id], read_clip)
-                    .map_err(|_| StorageError::Stale)
-                    .and_then(|row| self.resolve(row))
-            })
-            .collect()
+        self.read_ids(ids, None)
     }
     pub fn recently_copied(&self) -> Option<String> {
-        let cache = self.cache.read().unwrap();
-        let c = cache.first()?;
-        (c.kind == "text" && (0..=3000).contains(&(clock() - c.time))).then(|| c.content.clone())
+        self.cache.read().unwrap().prefill(Instant::now())
     }
     pub fn edit(&self, id: i64, text: String) -> DbResult<()> {
-        self.update(|db| {
+        self.update(|db, copied| {
+            if copied.is_some_and(|event| event.id == id) {
+                *copied = None;
+            }
             if db.execute(
                 "UPDATE clips SET content=?1 WHERE id=?2 AND kind='text'",
                 params![text, id],
@@ -457,7 +528,7 @@ impl ClipboardStore {
         })
     }
     pub fn favorite(&self, id: i64) -> DbResult<()> {
-        self.update(|db| {
+        self.update(|db, _| {
             if db.execute("UPDATE clips SET favorite=1-favorite WHERE id=?1", [id])? == 0 {
                 return Err(StorageError::Stale);
             }
@@ -465,7 +536,8 @@ impl ClipboardStore {
         })
     }
     pub fn touched(&self, ids: Vec<i64>) -> DbResult<()> {
-        self.update(|db| {
+        self.update(|db, copied| {
+            *copied = None;
             let t = clock();
             for (i, id) in ids.iter().enumerate() {
                 db.execute("UPDATE clips SET time=?1 WHERE id=?2", [t - i as i64, *id])?;
@@ -478,6 +550,19 @@ impl ClipboardStore {
     }
     pub fn clear(&self) -> DbResult<()> {
         self.remove(None)
+    }
+}
+#[cfg(any(test, feature = "fixtures"))]
+#[uniffi::export]
+impl ClipboardStore {
+    pub fn list(
+        &self,
+        query: String,
+        kind: String,
+        favorites: bool,
+        english: bool,
+    ) -> DbResult<Vec<Clip>> {
+        self.previews(self.history(query, kind, favorites, english, Arc::default())?)
     }
 }
 #[cfg(test)]
@@ -534,6 +619,57 @@ mod tests {
         assert_eq!(db.retention().unwrap().days, 0);
         assert!(db.fetch(vec![2]).is_err());
         assert!(db.fetch(vec![3]).is_ok());
+    }
+
+    #[test]
+    fn home_only_reads_recent_previews_and_favorites_can_be_older() {
+        let db = ClipboardStore::new(":memory:".into()).unwrap();
+        db.update(|tx, _| {
+            tx.execute_batch(
+                "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<501)
+                 INSERT INTO clips(kind,content,source,time,favorite,size,width,height)
+                 SELECT 'text',CASE i WHEN 1 THEN 'oldest' WHEN 2 THEN 'boundary' ELSE 'other' END,
+                        '',i,i=1,0,0,0 FROM n",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let visible = db.cache.read().unwrap().rows.clone();
+        assert_eq!(visible.len(), 500);
+        assert_eq!(visible.last().unwrap().id, 2);
+        let history = db.list("".into(), "all".into(), false, false).unwrap();
+        assert_eq!(history.len(), 501);
+        assert_eq!(history.last().unwrap().id, 1);
+        assert_eq!(db.matches("boundary", true)[0].identity, "2");
+        assert!(db.matches("oldest", true).is_empty());
+        let favorites = db.list("".into(), "text".into(), true, true).unwrap();
+        assert_eq!(favorites.len(), 1);
+        assert_eq!(favorites[0].content, "oldest");
+        assert!(db
+            .list("".into(), "file".into(), true, true)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn history_matches_full_text_but_only_transfers_previews() {
+        let db = ClipboardStore::new(":memory:".into()).unwrap();
+        let prefix = "文".repeat(PREVIEW_CHARS as usize);
+        let full = format!("{prefix}尾部标记");
+        db.insert(text_clip(&full)).unwrap();
+        assert!(db.matches("尾部", false).is_empty());
+        db.favorite(1).unwrap();
+        for q in ["尾部", "weibu"] {
+            let hit = db.list(q.into(), "text".into(), true, false).unwrap();
+            assert_eq!(hit[0].content, prefix);
+            assert_eq!(db.fetch(vec![hit[0].id]).unwrap()[0].content, full);
+        }
+        let ticket = Arc::new(Ticket::new());
+        ticket.cancel();
+        assert!(db
+            .history("".into(), "all".into(), false, false, ticket)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -596,10 +732,10 @@ mod tests {
         assert!(db.insert(row.clone()).unwrap());
         let first = db.fetch(vec![1]).unwrap().remove(0);
         assert!(first.favorite && first.source == "Copier" && !duplicate.exists());
-        assert_eq!(db.cache.read().unwrap().len(), files.len());
+        assert_eq!(db.cache.read().unwrap().rows.len(), files.len());
         std::fs::write(&duplicate, [2]).unwrap();
         assert!(db.insert(row.clone()).unwrap());
-        assert_eq!(db.cache.read().unwrap().len(), files.len() + 1);
+        assert_eq!(db.cache.read().unwrap().rows.len(), files.len() + 1);
         assert!(duplicate.exists());
         db.delete(vec![6]).unwrap();
         assert!(!duplicate.exists());
@@ -625,21 +761,59 @@ mod tests {
         db.delete(vec![1]).unwrap();
         assert!(!first.exists());
     }
-    #[test]
-    fn preview_is_the_first_200_characters_but_fetch_reads_the_full_value() {
-        let db = ClipboardStore::new(":memory:".into()).unwrap();
-        let body = format!("{}\r\n尾部标记", "😀文".repeat(100));
-        let value = Clip {
+    fn text_clip(text: &str) -> Clip {
+        Clip {
             id: 0,
             kind: "text".into(),
-            content: body.clone(),
+            content: text.to_owned(),
             source: "Editor".into(),
             time: 0,
             favorite: false,
             size: 0,
             width: 0,
             height: 0,
-        };
+        }
+    }
+
+    #[test]
+    fn only_a_new_text_capture_can_prefill() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("clipboard.db").display().to_string();
+        let db = ClipboardStore::new(path.clone()).unwrap();
+        let capture = text_clip("Copied");
+        assert!(db.insert(capture.clone()).unwrap());
+        {
+            let cache = db.cache.read().unwrap();
+            let start = cache.copied.unwrap().at;
+            let end = start + Duration::from_secs(3);
+            assert_eq!(cache.prefill(end).as_deref(), Some("Copied"));
+            assert_eq!(cache.prefill(end + Duration::from_millis(1)), None);
+        }
+        drop(db);
+        let db = ClipboardStore::new(path).unwrap();
+        assert_eq!(db.recently_copied(), None);
+        db.touched(vec![1]).unwrap();
+        assert_eq!(db.recently_copied(), None);
+        assert!(db.insert(text_clip("Another")).unwrap());
+        assert!(db.insert(capture.clone()).unwrap());
+        assert_eq!(db.recently_copied().as_deref(), Some("Copied"));
+        assert!(!db.insert(text_clip("password=discard")).unwrap());
+        assert_eq!(db.recently_copied().as_deref(), Some("Copied"));
+        db.touched(vec![2]).unwrap();
+        assert_eq!(db.recently_copied(), None);
+        assert!(db.insert(capture.clone()).unwrap());
+        db.edit(1, "Edited".into()).unwrap();
+        assert_eq!(db.recently_copied(), None);
+        assert!(db.insert(capture).unwrap());
+        db.clear().unwrap();
+        assert_eq!(db.recently_copied(), None);
+    }
+
+    #[test]
+    fn preview_is_the_first_200_characters_but_fetch_reads_the_full_value() {
+        let db = ClipboardStore::new(":memory:".into()).unwrap();
+        let body = format!("{}\r\n尾部标记", "😀文".repeat(100));
+        let value = text_clip(&body);
         assert!(db.insert(value.clone()).unwrap());
         let preview = db
             .list("".into(), "all".into(), false, false)
@@ -656,23 +830,15 @@ mod tests {
                 ..value
             })
             .unwrap());
+        assert_eq!(db.recently_copied(), None);
         assert_eq!(db.matches("[file]", true)[0].title, "[File] file.txt");
         assert_eq!(db.matches("[文件]", false)[0].title, "[文件] file.txt");
     }
     #[test]
     fn history() {
         let db = ClipboardStore::new(":memory:".into()).unwrap();
-        let mut clip = Clip {
-            id: 0,
-            kind: "text".into(),
-            content: "计算".into(),
-            source: "测试".into(),
-            favorite: false,
-            size: 0,
-            width: 0,
-            height: 0,
-            time: 0,
-        };
+        let mut clip = text_clip("计算");
+        clip.source = "测试".into();
         for ignored in ["   ", "\u{2601}", " token=private "] {
             assert!(!db
                 .insert(Clip {
@@ -688,7 +854,7 @@ mod tests {
         .unwrap();
         db.insert(clip.clone()).unwrap();
         assert_eq!(db.fetch(vec![1]).unwrap()[0].content, "计算");
-        assert_eq!(db.cache.read().unwrap().len(), 1);
+        assert_eq!(db.cache.read().unwrap().rows.len(), 1);
         assert_eq!(db.matches("js", false).len(), 1);
         clip.source = "1Password".into();
         assert!(!db.insert(clip).unwrap());

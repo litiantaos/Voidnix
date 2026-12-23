@@ -1,4 +1,5 @@
 import AppKit
+import Synchronization
 
 /// AppKit 管理视图图层的锚点。只让需要旋转的图形拥有自己的中心锚点，布局和命中区不参与旋转。
 final class GlyphView: View {
@@ -97,11 +98,16 @@ extension NSView {
   }
 }
 
-@MainActor package enum Language {
-  package static var english = false
+// LocalizedError 也可能在后台读取当前语言。界面和错误提示始终共享一个值。
+package enum Language {
+  private static let useEnglish = Atomic(false)
+  package static var english: Bool {
+    get { useEnglish.load(ordering: .relaxed) }
+    set { useEnglish.store(newValue, ordering: .relaxed) }
+  }
 }
 
-@MainActor package func localized(_ zh: String, _ en: String) -> String {
+package func localized(_ zh: String, _ en: String) -> String {
   Language.english ? en : zh
 }
 
@@ -190,18 +196,6 @@ extension Button {
     let button = Button.action(label, primary: enabled) { change(!enabled) }
     button.setAccessibilityRole(.checkBox)
     button.setAccessibilityValue(enabled)
-    return button
-  }
-  package static func shortcut(_ panel: Panel, _ id: String, changed: (() -> Void)? = nil) -> Button
-  {
-    let field = ShortcutField(panel, id, changed: changed)
-    let button = Button(width: field.frame.width)
-    button.setAccessibilityLabel(panel.keys.label(id))
-    button.addSubview(field)
-    button.click = { [weak field] in
-      guard let field else { return }
-      field.window?.makeFirstResponder(field)
-    }
     return button
   }
 }

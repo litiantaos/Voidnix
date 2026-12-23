@@ -127,7 +127,7 @@ final class StatusGrid: NSView {
     let model = Display.model(info.model)
     let uptime = localized("运行 ", "Uptime ") + Display.uptime(s.uptime)
     let percentage = s.loadFifteen * 100 / Double(max(1, info.cpuCores))
-    let load = localized("负载 15m ", "Load 15m ") + String(format: "%.0f%%", percentage)
+    let load = localized("负载 15m ", "Load 15m ") + Display.percent(percentage)
     let loadColor =
       percentage >= 100 ? Style.danger : (percentage >= 60 ? Style.warning : Style.muted)
     let thermal = s.thermal
@@ -177,7 +177,7 @@ final class StatusGrid: NSView {
     let end = label(
       String(format: "%.1f", value), body.minX, top + 24, Style.primary, .semibold, size: 18)
     label("%", end, top + 33, Style.muted, .semibold)
-    if let t = s.cpuTemp { label(String(format: "%.0f°C", t), body.maxX, top + 33, right: true) }
+    if let t = s.cpuTemp { label(Display.celsius(t), body.maxX, top + 33, right: true) }
     meter("cpu", body, top + 58, value)
     place(cores, body.minX, top + 72, body.width, 12)
     cores.update(s.cpuCoresUsage.map(Double.init))
@@ -189,13 +189,13 @@ final class StatusGrid: NSView {
     label(suffix, x, top + 92, limit: body.maxX - x)
   }
   private func memory(_ s: SystemSnapshot, _ frame: NSRect) {
-    let body = card("database-2-line", localized("内存", "Memory"), frame).body
+    let body = card("database-2-line", Display.memory, frame).body
     let top = body.minY
     let value = Display.pct(s.usedMemory, s.totalMemory)
     let end = label(
       formatBytes(s.usedMemory), body.minX, top + 24, Style.primary, .semibold, size: 18)
     label("/ " + formatBytes(s.totalMemory), end + 10, top + 33, Style.muted, .semibold)
-    label(String(format: "%.0f%%", value), body.maxX, top + 33, right: true)
+    label(Display.percent(value), body.maxX, top + 33, right: true)
     meter("ram", body, top + 58, value)
     label(localized("可用 ", "Available ") + formatBytes(s.availableMemory), body.minX, top + 72)
     if s.totalSwap > 0 || s.usedSwap > 0 {

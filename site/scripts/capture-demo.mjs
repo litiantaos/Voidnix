@@ -8,17 +8,12 @@ import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { fileURLToPath } from 'node:url'
+import { FPS, WIDTH, HEIGHT, TOTAL_FRAMES } from '../src/components/demo/demo-utils.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const SITE_DIR = path.resolve(__dirname, '..')
 
 // ── 配置 ──
-const FPS = 30
-// 每段独立时长（与 demo-utils.ts SEGMENTS 保持一致）
-const SEG_DURS = [160, 190, 200, 350, 160, 160]
-const TOTAL_FRAMES = SEG_DURS.reduce((a, b) => a + b, 0) // 1220 帧 / ~40.7s
-const WIDTH = 1280
-const HEIGHT = 720
 const SCALE = 2 // retina 渲染（截图 2560×1440 → 编码降采样更锐利）
 const PORT = 4399
 
@@ -84,7 +79,7 @@ async function main() {
         path: path.join(tmpDir, `${String(f).padStart(5, '0')}.png`),
         type: 'png',
       })
-      if (f % 30 === 0 || f === TOTAL_FRAMES - 1) {
+      if (f % FPS === 0 || f === TOTAL_FRAMES - 1) {
         const pct = Math.round(((f + 1) / TOTAL_FRAMES) * 100)
         process.stdout.write(`\r  ${f + 1}/${TOTAL_FRAMES} (${pct}%)`)
       }

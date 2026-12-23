@@ -5,7 +5,13 @@ import Launcher
 /// 一个滚动文档，按可见矩形绘制。图片只解码缩略图，选择顺序和列表序分开保存。
 final class HistoryList: NSView {
   unowned let scroll: NSScrollView
-  private(set) var rows = [Clip]()
+  private let db: ClipboardStore
+  private(set) var ids = [Int64]()
+  private var previews = [Int64: Clip]()
+  private var page: Task<Void, Never>?
+  private var layingOut = false
+  var failed: (() -> Void)?
+  var loading: Bool { page != nil }
   private(set) var selected = [Int64]()
   private var rects = [NSRect](), focus = 0, anchor = 0
   private let selection = ListSelection()
@@ -18,9 +24,11 @@ final class HistoryList: NSView {
     var rowHeights: [CGFloat] { rects.map(\.height) }
   #endif
   var click: ((Bool) -> Void)?
-  var current: Clip? { rows.indices.contains(focus) ? rows[focus] : nil }
+  var focusedID: Int64? { ids.indices.contains(focus) ? ids[focus] : nil }
+  var current: Clip? { focusedID.flatMap { previews[$0] } }
   override var isFlipped: Bool { true }
-  init(scroll: NSScrollView) {
+  init(scroll: NSScrollView, db: ClipboardStore) {
+    self.db = db
     self.scroll = scroll
     super.init(frame: .zero)
     scroll.drawsBackground = false
@@ -60,37 +68,46 @@ final class HistoryList: NSView {
       .font: Style.font(14, .medium), .foregroundColor: Style.primary, .paragraphStyle: p.copy(),
     ]
   }()
+  private static func height(_ item: Clip) -> CGFloat {
+    if item.kind == "image" { return thumbnail.height + extra }
+    guard item.kind == "text", item.content.utf16.count > 40 || item.content.contains("\n")
+    else { return Style.rowHeight }
+    let size = (item.content as NSString).boundingRect(
+      with: NSSize(width: width, height: maxTextHeight), options: .usesLineFragmentOrigin,
+      attributes: textStyle)
+    return max(Style.rowHeight, min(maxTextHeight, ceil(size.height)) + extra)
+  }
+
+  private func resize() {
+    frame = NSRect(
+      x: 0, y: 0, width: Style.width,
+      height: max(Style.height, (rects.last?.maxY ?? 0) + Style.inset))
+  }
+
   /// nil 表示离开页面，空数组才显示空状态。
-  func update(_ items: [Clip]?, reset: Bool, bookmark: (id: Int64?, offset: NSPoint)? = nil) {
-    let old = bookmark?.id ?? current?.id
+  func update(_ items: [Int64]?, reset: Bool, bookmark: (id: Int64?, offset: NSPoint)? = nil) {
+    let old = bookmark?.id ?? focusedID
+    page?.cancel()
+    page = nil
+    layingOut = true
     for cell in cells.values { cell.removeFromSuperview() }
     cells.removeAll(keepingCapacity: true)
-    rows = items ?? []
-    rects.removeAll(keepingCapacity: true)
-    var y = Style.chrome
-    let attrs = Self.textStyle
-    for item in rows {
-      var h = Style.rowHeight
-      if item.kind == "image" {
-        h = Self.thumbnail.height + Self.extra
-      } else if item.kind == "text", item.content.utf16.count > 40 || item.content.contains("\n") {
-        let size = (item.content as NSString).boundingRect(
-          with: NSSize(width: Self.width, height: Self.maxTextHeight),
-          options: .usesLineFragmentOrigin,
-          attributes: attrs
-        ).height
-        h = max(h, min(Self.maxTextHeight, ceil(size)) + Self.extra)
-      }
-      rects.append(Style.row(y: y, height: h))
-      y += h + Style.gap
+    previews.removeAll(keepingCapacity: true)
+    ids = items ?? []
+    rects = ids.indices.map {
+      Style.row(
+        y: Style.chrome + CGFloat($0) * (Style.rowHeight + Style.gap), height: Style.rowHeight)
     }
-    frame = NSRect(
-      x: 0, y: 0, width: Style.width, height: max(Style.height, y + Style.inset - Style.gap))
-    let valid = Set(rows.map(\.id))
-    selected = reset ? [] : selected.filter { valid.contains($0) }
+    resize()
+    if reset {
+      selected = []
+    } else if !selected.isEmpty {
+      let valid = Set(ids)
+      selected.removeAll { !valid.contains($0) }
+    }
     focus =
       reset && bookmark == nil
-      ? 0 : rows.firstIndex { $0.id == old } ?? min(focus, max(0, rows.count - 1))
+      ? 0 : old.flatMap { ids.firstIndex(of: $0) } ?? min(focus, max(0, ids.count - 1))
     anchor = focus
     if let bookmark {
       scroll.contentView.scroll(to: bookmark.offset)
@@ -105,6 +122,7 @@ final class HistoryList: NSView {
       cover(state)
       empty = state
     }
+    layingOut = false
     syncRows()
   }
   func clearSelection() {
@@ -113,29 +131,29 @@ final class HistoryList: NSView {
     refreshRows()
   }
   func all() {
-    selected = rows.map(\.id)
+    selected = ids
     reveal(false)
     refreshRows()
   }
   func move(_ delta: Int, extend: Bool) {
-    guard !rows.isEmpty else { return }
+    guard !ids.isEmpty else { return }
     let next = focus + delta
-    let target = extend ? max(0, min(rows.count - 1, next)) : (next + rows.count) % rows.count
-    select(target, extend: extend, toggle: false, animated: rows.indices.contains(next))
+    let target = extend ? max(0, min(ids.count - 1, next)) : (next + ids.count) % ids.count
+    select(target, extend: extend, toggle: false, animated: ids.indices.contains(next))
   }
   private func select(_ target: Int, extend: Bool, toggle: Bool, animated: Bool = true) {
     let wasMulti = !selected.isEmpty
     if extend {
-      selected = rows[min(anchor, target)...max(anchor, target)].map(\.id)
+      selected = Array(ids[min(anchor, target)...max(anchor, target)])
     } else if toggle {
       if selected.isEmpty {
-        selected = [rows[focus].id]
+        selected = [ids[focus]]
         anchor = focus
       }
-      if let i = selected.firstIndex(of: rows[target].id) {
+      if let i = selected.firstIndex(of: ids[target]) {
         selected.remove(at: i)
       } else {
-        selected.append(rows[target].id)
+        selected.append(ids[target])
       }
     } else {
       selected = []
@@ -147,9 +165,9 @@ final class HistoryList: NSView {
     if wasMulti || !selected.isEmpty { refreshRows() }
   }
   private func reveal(_ animated: Bool) {
-    badge.isHidden = rows.isEmpty
-    selection.isHidden = rows.isEmpty || !selected.isEmpty
-    guard current != nil else { return }
+    badge.isHidden = ids.isEmpty
+    selection.isHidden = ids.isEmpty || !selected.isEmpty
+    guard !ids.isEmpty else { return }
     selection.move(to: rects[focus], badge: badge, animated: animated)
   }
   override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
@@ -175,17 +193,77 @@ final class HistoryList: NSView {
     for cell in cells.values { cell.needsDisplay = true }
   }
 
-  // 只挂载可见行。分开排版图标与文字，局部变化无需重新栅格化整个滚动区。
+  // 保留可见区前后各一段预览和键盘焦点。切换查询或离开页面后丢弃迟到的结果。
+  private func loadPage(around visible: Range<Int>) {
+    guard page == nil else { return }
+    let margin = 32
+    let range = max(0, visible.lowerBound - margin)..<min(ids.count, visible.upperBound + margin)
+    var requested = Array(ids[range])
+    if !range.contains(focus) { requested.append(ids[focus]) }
+    page = Task { [weak self, db, requested] in
+      let items = await Task.detached(priority: .userInitiated) {
+        try? db.previews(ids: requested)
+      }.value
+      guard let self, !Task.isCancelled else { return }
+      page = nil
+      guard let items else {
+        failed?()
+        return
+      }
+      previews = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+      measure(range, items)
+      syncRows()
+    }
+  }
+
+  // 屏外先按单行估算，实测时固定当前视口，避免上方行高变化推动正在阅读的内容。
+  private func measure(_ range: Range<Int>, _ items: [Clip]) {
+    let view = scroll.contentView
+    let origin = view.bounds.origin
+    let focused = rects[focus].intersects(view.bounds)
+    var offset: CGFloat = 0
+    var delta: CGFloat = 0
+    for (i, item) in zip(range, items) {
+      let old = rects[i]
+      let h = Self.height(item)
+      rects[i] = Style.row(y: old.minY + delta, height: h)
+      delta += h - old.height
+      if old.maxY <= origin.y { offset = delta }
+    }
+    guard delta != 0 || offset != 0 else { return }
+    layingOut = true
+    for i in range.upperBound..<rects.count { rects[i].origin.y += delta }
+    resize()
+    if offset != 0 { view.scroll(to: NSPoint(x: origin.x, y: origin.y + offset)) }
+    selection.move(to: rects[focus], badge: badge, animated: false, reveal: focused)
+    for (i, cell) in cells { cell.frame = rects[i].insetBy(dx: -Style.inset, dy: 0) }
+    layingOut = false
+  }
+
   @objc private func syncRows() {
+    guard !layingOut else { return }
     let region = visibleRect.insetBy(dx: 0, dy: -Style.gap)
-    for i in cells.keys where !rects.indices.contains(i) || !rects[i].intersects(region) {
+    for i in cells.keys where !rects[i].intersects(region) {
       cells.removeValue(forKey: i)?.removeFromSuperview()
     }
-    for i in rects.indices where rects[i].intersects(region) && cells[i] == nil {
-      let cell = Cell(index: i, frame: rects[i].insetBy(dx: -Style.inset, dy: 0), item: rows[i])
+    var first = 0
+    var end = rects.count
+    while first < end {
+      let mid = (first + end) / 2
+      if rects[mid].maxY <= region.minY { first = mid + 1 } else { end = mid }
+    }
+    end = first
+    while end < rects.count && rects[end].minY < region.maxY { end += 1 }
+    let visible = first..<end
+    guard !visible.isEmpty else { return }
+    if current == nil || visible.contains(where: { previews[ids[$0]] == nil }) {
+      loadPage(around: visible)
+    }
+    for i in visible where cells[i] == nil {
+      guard let item = previews[ids[i]] else { continue }
+      let cell = Cell(index: i, frame: rects[i].insetBy(dx: -Style.inset, dy: 0), item: item)
       cells[i] = cell
       addSubview(cell, positioned: .below, relativeTo: badge)
-      let item = rows[i]
       if item.kind == "image" {
         let area = Self.thumbnail
         let box = Surface(area, radius: Style.controlRadius, fill: Style.mist, edge: Style.divider)
@@ -227,21 +305,20 @@ final class HistoryList: NSView {
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
     private var list: HistoryList? {
-      guard let list = superview as? HistoryList, list.rows.indices.contains(index) else {
+      guard let list = superview as? HistoryList, list.ids.indices.contains(index) else {
         return nil
       }
       return list
     }
     override func accessibilityLabel() -> String? {
-      guard let list else { return nil }
-      let item = list.rows[index]
+      guard let list, let item = list.previews[list.ids[index]] else { return nil }
       if item.kind == "image" { return localized("图片", "Image") + " \(item.width)×\(item.height)" }
       return String(list.text(item).prefix(100))
     }
     override func isAccessibilitySelected() -> Bool {
       guard let list else { return false }
       return list.selected.isEmpty
-        ? list.focus == index : list.selected.contains(list.rows[index].id)
+        ? list.focus == index : list.selected.contains(list.ids[index])
     }
     override func accessibilityPerformPress() -> Bool {
       guard let list, let click = list.click else { return false }
@@ -252,8 +329,7 @@ final class HistoryList: NSView {
     override func draw(_ dirtyRect: NSRect) { list?.paint(index, in: bounds) }
   }
   private func paint(_ i: Int, in bounds: NSRect) {
-    guard rows.indices.contains(i) else { return }
-    let item = rows[i]
+    guard ids.indices.contains(i), let item = previews[ids[i]] else { return }
     let rect = bounds.insetBy(dx: Style.inset, dy: 0)
     if selected.contains(item.id) { rect.rounded(Style.panelRadius, fill: Style.active) }
     let single = rect.height == Style.rowHeight

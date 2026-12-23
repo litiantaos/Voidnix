@@ -71,7 +71,7 @@ fn parse(q: &str) -> Option<Amount> {
     value.is_finite().then_some(Amount { value, code })
 }
 
-/// Number.toFixed 对刚好处于中点的值向上取整，Rust 默认取偶数。
+/// 金额恰好处于舍入中点时向上取整，Rust 默认取偶数。
 /// 只有小数部分的二进制分母恰为 2^(places+1) 才可能是十进制中点。
 fn fixed(value: f64, places: usize) -> String {
     debug_assert!(value >= 0. && matches!(places, 2 | 4));
@@ -234,7 +234,7 @@ impl CurrencyBook {
 mod tests {
     use super::*;
     #[test]
-    fn matches_js_to_fixed_at_binary_ties() {
+    fn rounds_exact_midpoints_up_at_display_precision() {
         for (value, p, out) in [
             (1.125, 2, "1.13"),
             (1.375, 2, "1.38"),
@@ -248,7 +248,7 @@ mod tests {
         }
     }
     #[test]
-    fn matches_vue_currency_order_and_units() {
+    fn parses_currency_before_or_after_amount_with_unit_multipliers() {
         for (q, expected, code) in [
             (" 1 万 USD ", 1e4, "USD"),
             ("1.5亿 CNY", 1.5e8, "CNY"),

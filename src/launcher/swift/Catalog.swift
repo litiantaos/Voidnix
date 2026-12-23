@@ -16,6 +16,8 @@ package struct Tool: Sendable {
   package let shortcut: Shortcut?
   package let menu: MenuSection?
   let height: WindowHeight
+  let action: (@MainActor @Sendable (Panel, Hit) -> Void)?
+  let fileTypes: FileTypes
   let receive: (@MainActor @Sendable (Panel, String?, Transfer) -> Delivery)?
   package let entry: Entry
   let factory: (@MainActor @Sendable (Panel, Bool) -> any Page)?
@@ -25,6 +27,8 @@ package struct Tool: Sendable {
     searchField: SearchField? = nil, hidden: Bool = false,
     height: WindowHeight = .standard, screens: [Screen] = [], search: Provider? = nil,
     shortcut: Shortcut? = nil, menu: MenuSection? = nil,
+    action: (@MainActor @Sendable (Panel, Hit) -> Void)? = nil,
+    fileTypes: FileTypes = .none,
     receive: (@MainActor @Sendable (Panel, String?, Transfer) -> Delivery)? = nil,
     page: (@MainActor @Sendable (Panel, Bool) -> any Page)? = nil
   ) {
@@ -38,6 +42,8 @@ package struct Tool: Sendable {
     self.screens = screens
     self.shortcut = shortcut
     self.menu = menu
+    self.action = action
+    self.fileTypes = fileTypes
     self.receive = receive
     self.id = id
     self.name = name
@@ -129,8 +135,15 @@ package func clipTime(_ time: Int64) -> String {
     ? hm : String(format: "%02d/%02d ", parts.month ?? 0, parts.day ?? 0) + hm
 }
 struct Catalog {
-  let tools: [Tool]
+  private static let toolLimit = Int(globalToolLimit())
+  private let tools: [String: Tool]
   var recent = [Result]()
+
+  init(tools: [Tool]) {
+    self.tools = Dictionary(uniqueKeysWithValues: tools.map { ($0.id, $0) })
+  }
+  subscript(_ id: String?) -> Tool? { id.flatMap { tools[$0] } }
+
   mutating func remember(
     _ tool: Tool, query: String, screen: Screen?, filter: String, summary: String
   ) {
@@ -147,7 +160,7 @@ struct Catalog {
   }
   @MainActor func display(_ rows: [Hit], input: String, tool: Tool?) -> [Result] {
     var result = rows.compactMap { hit -> Result? in
-      let owner = tools.first { $0.id == hit.owner }
+      let owner = self[hit.owner]
       var row = Result(
         group: .tool, title: hit.title, detail: hit.detail, icon: hit.icon, action: .choose(hit))
       switch hit.kind {
@@ -201,7 +214,7 @@ struct Catalog {
     return merged.filter {
       guard $0.kind == .tool || answer($0) else { return true }
       tools += 1
-      return tools <= 12
+      return tools <= toolLimit
     }
   }
   @MainActor static func web(_ input: String) -> Result {

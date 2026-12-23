@@ -1,11 +1,12 @@
-use std::process::{Command, Stdio};
-
+use super::framework::{function, Framework};
 use core_foundation::base::TCFType;
 use core_foundation::boolean::CFBoolean;
 use core_foundation::string::{CFString, CFStringRef};
-use std::ffi::{c_char, c_int, c_void};
+use std::ffi::{c_char, c_void};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
-use std::sync::OnceLock;
+
+const PMSET: &str = "/usr/bin/pmset";
 
 mod cg {
     //! CoreGraphics 显示列表共享 extern（has_external_display 与 builtin_display_id 共用，
@@ -143,32 +144,8 @@ fn builtin_display_id() -> Option<u32> {
     }
 }
 
-/// DisplayServices 私有 framework 符号（dlopen 一次按需 dlsym）。
-/// 该通道为 Keepresso 生产验证的同款实现（`KPBrightness.m`）。
-/// 返回裸符号地址，判空调用方负责。
-fn display_services_symbol(name: &std::ffi::CStr) -> *mut c_void {
-    static HANDLE: OnceLock<usize> = OnceLock::new();
-    extern "C" {
-        fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
-        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-    }
-    let handle = *HANDLE.get_or_init(|| {
-        // SAFETY: dlopen 对已加载 framework 返回同句柄（引用计数），
-        // RTLD_LAZY=1 延迟绑定；句柄以 usize 存入 OnceLock（裸指针非 Sync）
-        unsafe {
-            dlopen(
-                c"/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices"
-                    .as_ptr(),
-                1,
-            ) as usize
-        }
-    }) as *mut c_void;
-    if handle.is_null() {
-        return std::ptr::null_mut();
-    }
-    // SAFETY: handle 来自 dlopen 成功返回
-    unsafe { dlsym(handle, name.as_ptr()) }
-}
+static DISPLAY_SERVICES: Framework =
+    Framework::new(c"/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices");
 
 /// 内置面板用户亮度（0..1），经 DisplayServices 私有 framework 读写。
 /// 通道选择依据（均实测于本机新背光架构）：IORegistry 直写
@@ -178,13 +155,7 @@ fn display_services_symbol(name: &std::ffi::CStr) -> *mut c_void {
 /// 服务层报告，写入有效性以物理观察为准（tick 诊断日志带写入返回值）。
 /// 符号缺失或无内置屏返回 None，消费方据此退化到显示睡眠策略。
 pub fn builtin_brightness() -> Option<f32> {
-    type GetFn = unsafe extern "C" fn(u32, *mut f32) -> i32;
-    let sym = display_services_symbol(c"DisplayServicesGetBrightness");
-    if sym.is_null() {
-        return None;
-    }
-    // SAFETY: 符号非空，按 DisplayServicesGetBrightness 的真实签名转译
-    let get: GetFn = unsafe { std::mem::transmute(sym) };
+    let get = function!(DISPLAY_SERVICES, c"DisplayServicesGetBrightness", (u32, *mut f32) -> i32)?;
     let id = builtin_display_id()?;
     let mut level = 0f32;
     // SAFETY: get 为已解析符号，id 来自 CG 列表/缓存
@@ -193,13 +164,10 @@ pub fn builtin_brightness() -> Option<f32> {
 
 /// 设置内置面板用户亮度（0..1，clamp）。返回写入是否被服务接受。
 pub fn set_builtin_brightness(value: f32) -> bool {
-    type SetFn = unsafe extern "C" fn(u32, f32) -> i32;
-    let sym = display_services_symbol(c"DisplayServicesSetBrightness");
-    if sym.is_null() {
+    let Some(set) = function!(DISPLAY_SERVICES, c"DisplayServicesSetBrightness", (u32, f32) -> i32)
+    else {
         return false;
-    }
-    // SAFETY: 符号非空，按 DisplayServicesSetBrightness 的真实签名转译
-    let set: SetFn = unsafe { std::mem::transmute(sym) };
+    };
     let Some(id) = builtin_display_id() else {
         return false;
     };
@@ -212,7 +180,7 @@ pub fn set_builtin_brightness(value: f32) -> bool {
 /// 不回收，父进程存活期间退出的子进程恒为僵尸（补熄循环曾每 5s 漏一个，
 /// 整夜累积数千个耗尽用户进程配额）。异步上下文消费走 spawn_blocking。
 pub fn sleep_displays_now() {
-    let _ = Command::new("/usr/bin/pmset")
+    let _ = super::process::command(PMSET)
         .arg("displaysleepnow")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -308,7 +276,7 @@ pub struct BatteryStatus {
 /// 读取当前电池状态。`None` = 读取失败（无电池的台式机、pmset 异常），
 /// 消费方据此保持现状不动作（读不到电量不误杀持有中的任务）。
 pub fn read_battery_status() -> Option<BatteryStatus> {
-    let output = Command::new("/usr/bin/pmset")
+    let output = super::process::command(PMSET)
         .args(["-g", "batt"])
         .output()
         .ok()?;

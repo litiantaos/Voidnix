@@ -1,15 +1,29 @@
 import AppKit
+import Bindings
 import ServiceManagement
+
+extension Process {
+  package convenience init(isolated executable: URL) {
+    self.init()
+    executableURL = executable
+    environment = toolEnvironment()
+  }
+
+  package convenience init(helper name: String) throws {
+    guard let app = Bundle.main.executableURL else { throw CocoaError(.executableNotLoadable) }
+    self.init(isolated: app.deletingLastPathComponent().appendingPathComponent(name))
+  }
+}
 
 /// 系统写入都从用户动作进入。回放环境不接触登录项、外部应用或真实用户目录。
 @MainActor package final class Desktop {
-  package static let releaseID = "com.litiantao.voidnix"
+  package static let releaseID = AppID.release
   #if VERIFY
-    package static let identifier = releaseID + ".native.verify"
+    package static let identifier = AppID.verify
   #elseif VOIDNIX_RELEASE
     package static let identifier = releaseID
   #else
-    package static let identifier = releaseID + ".native"
+    package static let identifier = AppID.preview
   #endif
   package static let release = identifier == releaseID && Bundle.main.bundleIdentifier == identifier
   package let live: Bool

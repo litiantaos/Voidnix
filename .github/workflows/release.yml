@@ -33,8 +33,9 @@ jobs:
         run: |
           test "$GITHUB_REF_NAME" = "v$(plutil -extract version raw package.json)"
           python3 -m pip --isolated install --only-binary=:all: --target .native/dmg-tools -r scripts/native-package-requirements.txt
+          source scripts/native-xcode.sh
           bun run check:build
-          echo "DEVELOPER_DIR=/Applications/Xcode_$(<.xcode-version).app/Contents/Developer" >> "$GITHUB_ENV"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
       - name: 导入本次任务使用的签名证书
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}

@@ -39,12 +39,12 @@ private struct Options: Codable, Sendable { var level: UInt8 = 6 }
     if packing { return !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     return inputs.allSatisfy { inventory[$0] != nil }
   }
-  package func finish() {
+  package func finish() -> Task<Void, Never>? {
     inspection?.cancel()
     runner?.cancel()
     if waiting { panel?.closeOverlay() }
-    job?.shutdown()
-    preferences.finish()
+    guard let job else { return nil }
+    return Task { await job.shutdown() }
   }
   #if VERIFY
     package var lastOutput: URL?
@@ -55,12 +55,12 @@ private struct Options: Codable, Sendable { var level: UInt8 = 6 }
     get { preferences.value.level }
     set { preferences.value.level = newValue }
   }
-  package init(directory: URL) throws {
-    preferences = try Document(directory.appendingPathComponent("config.json"), initial: Options())
+  package init(directory: URL) async throws {
+    preferences = try await Document(preferences: directory, initial: Options())
   }
   package func connect(_ panel: Panel, desktop: Desktop) {
     self.panel = panel
-    preferences.failure = { [weak panel] message in panel?.message(message, error: true) }
+    panel.watch(preferences) { [weak self] in self?.page?.refresh() }
   }
   package var tool: Tool {
     Tool(
@@ -75,6 +75,7 @@ private struct Options: Codable, Sendable { var level: UInt8 = 6 }
           "entries", localized("压缩包文件", "Archive Files"),
           height: .fit)
       ],
+      fileTypes: Self.fileTypes,
       receive: { [self] _, _, input in
         guard case .files(let files) = input, !files.isEmpty, !busy else { return .reject }
         received = true

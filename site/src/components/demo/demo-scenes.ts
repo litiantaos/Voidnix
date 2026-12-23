@@ -4,12 +4,10 @@
 // ═══════════════════════════════════════════════
 import {
   SEGMENTS,
-  SEG_DIS,
-  KBD,
-  KBD_END,
+  CLIPBOARD_EXAMPLE,
+  KEY_DURATION,
   APP,
   APP_END,
-  type SegCtx,
   clamp,
   lerp,
   easeOut,
@@ -21,14 +19,13 @@ import { getDemoText, type DemoText } from '../../i18n/demo'
 import type { Lang } from '../../i18n/translations'
 
 type El = HTMLElement
-type Getter = (id: string) => El | null
 
 export interface Renderer {
   renderFrame: (segIdx: number, f: number) => void
   resetStage: () => void
 }
 
-export function createRenderer($: Getter): Renderer {
+export function createRenderer($: Document['getElementById']): Renderer {
   // 从舞台元素 data-lang 取语言
   const stageEl = document.querySelector('.demo-stage') as HTMLElement | null
   const lang = (stageEl?.dataset.lang as Lang) || 'zh'
@@ -101,11 +98,10 @@ export function createRenderer($: Getter): Renderer {
     getComputedStyle(document.documentElement).getPropertyValue('--cool').trim() || '100 120 160'
 
   // ── 段上下文 ──
-  let _segCtx: SegCtx = { dur: 160, dis: 132 }
+  let segment: (typeof SEGMENTS)[number]
 
   // ── 脏检查状态 ──
-  let _lastSeg = -1,
-    _kbdOn = false,
+  let _kbdOn = false,
     _kbdHtml = '',
     _capText = '',
     _capOp = -1,
@@ -209,7 +205,7 @@ export function createRenderer($: Getter): Renderer {
   //  雾团
   // ═══════════════════════════════════════════════
   function updateFog(f: number) {
-    const t = (f / _segCtx.dur) * Math.PI * 2
+    const t = (f / segment.dur) * Math.PI * 2
     fogA.style.transform = `translate(${Math.sin(t) * 3}%, ${Math.cos(t * 0.7) * 2}%) scale(${1 + Math.sin(t) * 0.03})`
     fogA.style.opacity = String(0.7 + Math.sin(t * 0.5) * 0.08)
     fogB.style.transform = `translate(${-Math.sin(t) * 4}%, ${-Math.cos(t * 0.6) * 3}%) scale(${1 + Math.cos(t) * 0.04})`
@@ -219,9 +215,9 @@ export function createRenderer($: Getter): Renderer {
   // ═══════════════════════════════════════════════
   //  快捷键键帽
   // ═══════════════════════════════════════════════
-  function renderKbd(f: number, opt: string, main: string, start = KBD) {
-    const lf = f - start
-    if (lf < 0 || lf > KBD_END - KBD) {
+  function renderKbd(f: number) {
+    const lf = f - segment.keyStart
+    if (lf < 0 || lf > KEY_DURATION) {
       if (_kbdOn) {
         kbdPop.style.opacity = '0'
         _kbdOn = false
@@ -231,7 +227,7 @@ export function createRenderer($: Getter): Renderer {
     _kbdOn = true
     const enter = spring(lf, 0, 130, 16)
     const fade = lf > 12 ? 1 - clamp((lf - 12) / 8, 0, 1) : 1
-    const html = `<span class="kbd-opt">${opt}</span><span class="kbd-main">${main}</span>`
+    const html = `<span class="kbd-opt">⌥</span><span class="kbd-main">${segment.key}</span>`
     if (html !== _kbdHtml) {
       kbdPop.innerHTML = html
       _kbdHtml = html
@@ -243,10 +239,9 @@ export function createRenderer($: Getter): Renderer {
   // ═══════════════════════════════════════════════
   //  字幕
   // ═══════════════════════════════════════════════
-  function renderCaption(segIdx: number, f: number) {
-    const seg = SEGMENTS[segIdx]
-    const dis = _segCtx.dis
-    const text = f >= 32 && f < dis ? T.caps[seg.id] : ''
+  function renderCaption(f: number) {
+    const dis = segment.dis
+    const text = f >= 32 && f < dis ? T.caps[segment.id] : ''
     const fadeIn = clamp((f - 34) / 8, 0, 1)
     const fadeOut = f > dis - 10 ? 1 - clamp((f - dis + 10) / 10, 0, 1) : 1
     const op = text ? fadeIn * fadeOut : 0
@@ -264,7 +259,7 @@ export function createRenderer($: Getter): Renderer {
   //  启动器出现/消失辅助
   // ═══════════════════════════════════════════════
   function launcherState(f: number, dismissStart?: number, dismissDur = 24) {
-    const ds = dismissStart ?? _segCtx.dis
+    const ds = dismissStart ?? segment.dis
     const appear = clamp((f - APP) / (APP_END - APP), 0, 1)
     const dismiss = f > ds ? 1 - clamp((f - ds) / dismissDur, 0, 1) : 1
     const op = appear * dismiss
@@ -301,14 +296,13 @@ export function createRenderer($: Getter): Renderer {
     [rowConfig, 88],
   ]
   function renderSearch(f: number) {
-    renderKbd(f, '⌥', 'Space')
     const op = applyLauncher(f)
     if (f < 54) setSbText(T.searchPlaceholder, 'var(--color-text-muted)')
     else if (f <= 72) setSbText(typeSlice(f, 54, 72, 'code'), 'var(--color-text-primary)')
     else setSbText('code', 'var(--color-text-primary)')
 
     if (f >= 54 && f <= 72) searchCursor.style.opacity = '1'
-    else if (f > 72 && f < _segCtx.dis)
+    else if (f > 72 && f < segment.dis)
       searchCursor.style.opacity = Math.floor(f / 15) % 2 === 0 ? '1' : '0'
     else searchCursor.style.opacity = '0'
 
@@ -344,7 +338,6 @@ export function createRenderer($: Getter): Renderer {
     [clip5, 80],
   ]
   function renderClipboard(f: number) {
-    renderKbd(f, '⌥', 'C')
     const op = applyLauncher(f, 116, 12)
 
     const edIn = f >= 126 ? clamp((f - 126) / 4, 0, 1) : 0
@@ -372,7 +365,7 @@ export function createRenderer($: Getter): Renderer {
 
     if (f >= 134) {
       ewPasted.style.opacity = String(clamp((f - 134) / 4, 0, 1))
-      ewPasted.textContent = T.clipboardPasted
+      ewPasted.textContent = CLIPBOARD_EXAMPLE
       ewCursor.style.opacity = Math.floor(f / 15) % 2 === 0 ? '1' : '0'
     } else {
       ewPasted.style.opacity = '0'
@@ -392,7 +385,6 @@ export function createRenderer($: Getter): Renderer {
   //  段：Agent
   // ═══════════════════════════════════════════════
   function renderAgent(f: number) {
-    renderKbd(f, '⌥', 'A')
     const op = applyLauncher(f, 168)
 
     extTagIcon.className = 'ext-tag-icon ri-robot-2-line'
@@ -431,8 +423,7 @@ export function createRenderer($: Getter): Renderer {
   //  C. OCR (215-350)
   // ═══════════════════════════════════════════════
   function renderShot(f: number) {
-    renderKbd(f, '⌥', 'S')
-    const dis = _segCtx.dis
+    const dis = segment.dis
 
     // ── A: 标注阶段 (0-120) ──
     if (f < 120) {
@@ -630,7 +621,7 @@ export function createRenderer($: Getter): Renderer {
     }
   }
 
-  // 截屏段字幕：覆盖 renderCaption 的 seg.cap，按阶段显示不同文本
+  // 截屏段按阶段切换字幕。
   let _shotCapPhase = -1
   function setShotCaption(f: number, phaseStart: number, text: string) {
     if (phaseStart !== _shotCapPhase) {
@@ -708,13 +699,11 @@ export function createRenderer($: Getter): Renderer {
   //  段：访达工具
   // ═══════════════════════════════════════════════
   function renderFinder(f: number) {
-    const dis = _segCtx.dis
+    const dis = segment.dis
     const fwIn = clamp(f / 10, 0, 1)
     const fwOut = f > dis ? 1 - clamp((f - dis) / 12, 0, 1) : 1
     finderWin.style.opacity = String(fwIn * fwOut)
     finderWin.style.transform = `translateY(${(1 - fwIn) * 12}px)`
-
-    renderKbd(f, '⌥', 'F', 18)
 
     if (f < 46 || f > dis) {
       finderPanel.style.opacity = '0'
@@ -730,14 +719,14 @@ export function createRenderer($: Getter): Renderer {
   //  渲染分派
   // ═══════════════════════════════════════════════
   function renderFrame(segIdx: number, f: number) {
-    if (segIdx !== _lastSeg) {
+    const next = SEGMENTS[segIdx]
+    if (segment !== next) {
       resetStage()
-      _lastSeg = segIdx
+      segment = next
     }
-    const seg = SEGMENTS[segIdx]
-    _segCtx = { dur: seg.dur, dis: SEG_DIS[seg.id] ?? seg.dur - 28 }
     updateFog(f)
-    switch (seg.id) {
+    if (segment.key) renderKbd(f)
+    switch (segment.id) {
       case 'search':
         renderSearch(f)
         break
@@ -757,7 +746,7 @@ export function createRenderer($: Getter): Renderer {
         renderFinder(f)
         break
     }
-    if (seg.id !== 'shot') renderCaption(segIdx, f)
+    if (segment.id !== 'shot') renderCaption(f)
   }
 
   return { renderFrame, resetStage }

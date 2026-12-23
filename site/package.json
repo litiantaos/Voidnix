@@ -16,6 +16,8 @@
     "astro": "^7.4.14"
   },
   "devDependencies": {
-    "playwright": "1.65.2"
+    "@astrojs/check": "0.9.12",
+    "playwright": "1.65.2",
+    "typescript": "6.0.3"
   }
 }

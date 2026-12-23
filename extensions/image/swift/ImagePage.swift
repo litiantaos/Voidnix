@@ -1,6 +1,5 @@
 import AppKit
 import Launcher
-import UniformTypeIdentifiers
 
 @MainActor final class ImagePage: Page {
   unowned let panel: Panel
@@ -29,16 +28,11 @@ import UniformTypeIdentifiers
   var body: NSView { list }
   var preferredHeight: CGFloat { list.preferredHeight }
   var accessory: NSView {
-    .toolbar(
-      Button(
-        config ? "settings-3-fill" : "settings-3-line",
-        hint: config ? localized("关闭设置", "Close Settings") : localized("设置", "Settings")
-      ) { [weak self] in
-        if let self { panel.settings(!config) }
-      })
+    let hint = config ? localized("关闭设置", "Close Settings") : Screen.settingsTitle
+    return .toolbar(panel.settingsButton(hint: hint))
   }
   func configure(_ screen: String?) {
-    let next = screen == "config"
+    let next = screen == Screen.settingsID
     guard next != config else { return }
     visible = false
     config = next
@@ -56,13 +50,18 @@ import UniformTypeIdentifiers
   func key(_ event: NSEvent) -> Bool {
     return list.key(event, editing: field)
   }
+  private func finishEditing() {
+    if field?.editing == true { panel.makeFirstResponder(nil) }
+  }
   func deactivate() {
+    finishEditing()
     suspended = true
     header.preview.clear()
   }
   func updateMedia() { if !suspended && !config && !feature.images.isEmpty { header.update() } }
   func refresh(select: String? = nil, bottom: Bool = false) {
     guard !suspended else { return }
+    finishEditing()
     let media = !config && !feature.images.isEmpty
     if media { header.refresh(bottom: bottom) } else { header.preview.clear() }
     list.setHeader(media ? header : nil)
@@ -71,9 +70,7 @@ import UniformTypeIdentifiers
   }
   func pick() {
     guard !feature.busy else { return }
-    let types = ["png", "jpg", "jpeg", "heic", "heif", "webp", "tiff", "tif", "bmp", "gif"]
-      .compactMap { UTType(filenameExtension: $0) }
-    panel.chooseFiles(types: types) { [weak self] files in
+    panel.chooseFiles(types: Feature.fileTypes) { [weak self] files in
       guard let self else { return }
       let urls =
         feature.images.isEmpty
@@ -252,9 +249,11 @@ import UniformTypeIdentifiers
         control: edge))
     let token = InlineField(
       doc.value.briaToken, width: 256, alignment: .left, secure: !visible, trailing: 28
-    ) { $0 }
+    ) { value in
+      if doc.value.briaToken != value { doc.value.briaToken = value }
+      return value
+    }
     token.field.placeholderString = localized("粘贴 Token", "Paste token")
-    token.change = { doc.value.briaToken = $0 }
     let eye = Button(
       visible ? "eye-off-line" : "eye-line",
       hint: visible ? localized("隐藏", "Hide") : localized("显示", "Show")
@@ -269,7 +268,7 @@ import UniformTypeIdentifiers
     items.append(
       Item(
         "Bria API Token",
-        localized("明文保存在本地扩展配置", "Stored in plain text in local extension config"),
+        localized("保存在 macOS 钥匙串中", "Stored in the macOS Keychain"),
         id: "token", group: group, control: token
       ) { [weak token] in token?.focus() })
     items.append(

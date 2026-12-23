@@ -1,7 +1,7 @@
 //! 文件系统建立只读快照。慢扫描不持有读锁，旧查询可以继续使用原快照。
 use crate::{
     launcher::{score_fields, Revision},
-    storage::{DbResult, Store},
+    runtime::storage::{DbResult, StorageError, Store},
     Category, Hit, Ticket,
 };
 use notify::{RecursiveMode, Watcher};
@@ -335,7 +335,7 @@ impl FileIndex {
         dirs.roots = roots;
         dirs.observer = None;
         let count = self.index_files(&dirs.roots);
-        dirs.observer = Some(observer.map_err(|e| crate::storage::StorageError::Failure {
+        dirs.observer = Some(observer.map_err(|e| StorageError::Failure {
             reason: e.to_string(),
         })?);
         Ok(count)

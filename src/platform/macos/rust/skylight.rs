@@ -2,54 +2,28 @@
 
 #![cfg(target_os = "macos")]
 
-use crate::platform::process::ProcessSerialNumber;
+use super::framework::{function, Framework};
+use super::process::ProcessSerialNumber;
+use super::window_list::dict_lookup;
 use core_foundation::array::{CFArray, CFArrayRef};
-use core_foundation::base::{CFType, TCFType};
+use core_foundation::base::{CFType, CFTypeRef, TCFType};
 use core_foundation::dictionary::CFDictionary;
 use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringRef};
-use std::collections::HashSet;
-use std::ffi::c_void;
+use core_foundation::ConcreteCFType;
+use std::collections::{HashMap, HashSet};
 
-// SLS / CGS 私有符号（来自 yabai src/misc/extern.h + NUIKit/CGSInternal）。
-// 链接指令由 build.rs 处理（`-F /System/Library/PrivateFrameworks -framework SkyLight`）。
-extern "C" {
-    fn SLSMainConnectionID() -> i32;
-    fn SLSCopyManagedDisplaySpaces(cid: i32) -> CFArrayRef;
+static SKY_LIGHT: Framework =
+    Framework::new(c"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight");
 
-    // 进程前台切换（AltTab / yabai 同款私有 API）：公开 NSRunningApplication.activate
-    // 自 macOS 14 起仅是「请求」，跨 app 不保证拿到 key；且无法指定目标窗口。
-    /// 前置进程 + 指定窗口（仅抬该窗口而非 app 全部窗口），跨 Space 时顺带切换 Space。
-    fn _SLPSSetFrontProcessWithOptions(psn: *mut ProcessSerialNumber, wid: u32, mode: u32) -> i32;
-    /// 投递 CGSEventRecord（此处用于合成窗口外 mouse-down/up 使目标窗口成为 key）。
-    fn SLPSPostEventRecordTo(psn: *mut ProcessSerialNumber, bytes: *mut u8) -> i32;
+fn main_connection() -> Option<unsafe extern "C" fn() -> i32> {
+    function!(SKY_LIGHT, c"SLSMainConnectionID", () -> i32)
+}
 
-    // WindowServer 窗口事实（批量快照，零 app IPC）。位常量见 `WindowFacts`。
-    /// 某 Space 内的窗口 id 列表（options 位 1 含不可见窗口；AltTab 同款）。
-    fn SLSCopyWindowsWithOptionsAndTags(
-        cid: i32,
-        owner: i32,
-        spaces: CFArrayRef,
-        options: i32,
-        set_tags: *mut i32,
-        clear_tags: *mut i32,
-    ) -> CFArrayRef;
-    /// 一次 IPC 返回请求窗口的快照；options 位 0 请求标题。
-    fn SLSWindowQueryWindows(cid: i32, wids: CFArrayRef, options: i32) -> *const c_void;
-    fn SLSWindowQueryResultCopyWindows(result: *const c_void) -> *const c_void;
-    fn SLSWindowIteratorAdvance(iterator: *const c_void) -> bool;
-    fn SLSWindowIteratorGetWindowID(iterator: *const c_void) -> u32;
-    fn SLSWindowIteratorGetPID(iterator: *const c_void) -> i32;
-    fn SLSWindowIteratorGetAttributes(iterator: *const c_void) -> u64;
-    fn SLSWindowIteratorGetSpaceTypeMask(iterator: *const c_void) -> u64;
-    fn SLSWindowIteratorGetParentID(iterator: *const c_void) -> u32;
-    fn SLSWindowIteratorGetAlpha(iterator: *const c_void) -> f32;
-    fn SLSWindowIteratorGetTags(iterator: *const c_void) -> u64;
-    fn SLSWindowIteratorCopyTitle(iterator: *const c_void) -> CFStringRef;
-    /// 全尺寸采集单窗口（AltTab 同款）：直接取窗口自身的表面而非合成后的屏幕帧——被
-    /// 台前调度堆叠在后 / 移到侧边的窗口也是原始分辨率（SCK 对这类窗口交出的是系统缩放
-    /// 后的条带帧）；已最小化、其它 Space 的窗口同样可采。返回 CGImage 数组（Create 规则）。
-    fn CGSHWCaptureWindowList(cid: i32, wids: *mut u32, count: u32, options: u32) -> CFArrayRef;
+fn connection() -> Option<i32> {
+    let main = main_connection()?;
+    // SAFETY: SLSMainConnectionID 无参数，使用当前进程的 WindowServer 连接。
+    Some(unsafe { main() })
 }
 
 /// `kCPSUserGenerated`：标记为用户发起的前置（避免被系统抑制）。
@@ -59,7 +33,7 @@ const SLPS_MODE_USER_GENERATED: u32 = 0x200;
 /// 使窗口成为 key 而不点击其内容。记录声明长 0xf8，缓冲区预留 0x100——
 /// macOS 14.7+ 的 WindowServer 会越界读尾部（AltTab #123 同款防御）。
 /// CGPoint 为两个 f64：`[0x10]`/`[0x20]` 两处事件点，`[0x3C]` 目标 CGWindowID。
-fn post_key_event_record(psn: &mut ProcessSerialNumber, wid: u32) {
+fn key_event_record(wid: u32) -> [u8; 0x100] {
     let mut bytes = [0u8; 0x100];
     let (px, py) = (300_000f64, 300_000f64);
     bytes[0x04] = 0xF8;
@@ -69,84 +43,38 @@ fn post_key_event_record(psn: &mut ProcessSerialNumber, wid: u32) {
     bytes[0x20..0x28].copy_from_slice(&px.to_le_bytes());
     bytes[0x28..0x30].copy_from_slice(&py.to_le_bytes());
     bytes[0x3C..0x40].copy_from_slice(&wid.to_le_bytes());
-    bytes[0x08] = 0x01;
-    // SAFETY: SkyLight 私有 API；psn 由 GetProcessForPID 写入；bytes 为 0x100 字节缓冲
-    unsafe { SLPSPostEventRecordTo(psn, bytes.as_mut_ptr()) };
-    bytes[0x08] = 0x02;
-    // SAFETY: 同上
-    unsafe { SLPSPostEventRecordTo(psn, bytes.as_mut_ptr()) };
+    bytes
 }
 
 /// 把指定 app 的指定窗口提到前台：前置进程 + 抬升该窗口（跨 Space 自动切到所在
 /// Space）+ 合成 key 事件使其成为 key window。线程安全（WindowServer IPC），
 /// AX `kAXRaiseAction` 由调用方另行补充（见 `focus::focus_window`）。
-/// 返回 false = psn 解析失败或前置请求被拒（调用方回退公开 API 激活）。
+/// 两个符号都可用才前置目标，失败时由调用方回退公开接口。
 pub fn set_front_window(pid: i32, wid: u32) -> bool {
-    let Some(mut psn) = crate::platform::process::psn_for_pid(pid) else {
+    let Some(front) = function!(SKY_LIGHT, c"_SLPSSetFrontProcessWithOptions",
+        (*mut ProcessSerialNumber, u32, u32) -> i32)
+    else {
         return false;
     };
-    // SAFETY: psn 已由 GetProcessForPID 填充；mode 为 kCPSUserGenerated 常量
-    if unsafe { _SLPSSetFrontProcessWithOptions(&mut psn, wid, SLPS_MODE_USER_GENERATED) } != 0 {
+    let Some(post) = function!(SKY_LIGHT, c"SLPSPostEventRecordTo",
+        (*mut ProcessSerialNumber, *mut u8) -> i32)
+    else {
+        return false;
+    };
+    let Some(mut psn) = super::process::psn_for_pid(pid) else {
+        return false;
+    };
+    // SAFETY: psn 已由 GetProcessForPID 填充，事件缓冲区覆盖两次同步调用。
+    if unsafe { front(&mut psn, wid, SLPS_MODE_USER_GENERATED) } != 0 {
         return false;
     }
-    post_key_event_record(&mut psn, wid);
+    let mut bytes = key_event_record(wid);
+    for event in [0x01, 0x02] {
+        bytes[0x08] = event;
+        unsafe { post(&mut psn, bytes.as_mut_ptr()) };
+    }
     true
 }
-
-/// 各显示器当前可见的空间，供跨屏窗口查询使用。
-fn current_active_space_ids(cid: i32) -> Vec<u64> {
-    let raw = unsafe { SLSCopyManagedDisplaySpaces(cid) };
-    if raw.is_null() {
-        return Vec::new();
-    }
-    let displays: CFArray<CFDictionary<*const c_void, *const c_void>> =
-        unsafe { CFArray::wrap_under_create_rule(raw) };
-
-    let key_current = CFString::from_static_string("Current Space");
-    let key_id64 = CFString::from_static_string("id64");
-    let mut out = Vec::with_capacity(displays.len() as usize);
-    for i in 0..displays.len() {
-        let Some(display) = displays.get(i) else {
-            continue;
-        };
-        let Some(current_space) = lookup_dict(&display, &key_current) else {
-            continue;
-        };
-        let Some(sid_value) = lookup(&current_space, &key_id64) else {
-            continue;
-        };
-        let Some(sid_num) = sid_value.downcast::<CFNumber>() else {
-            continue;
-        };
-        if let Some(v) = sid_num.to_i64() {
-            let sid = v as u64;
-            if !out.contains(&sid) {
-                out.push(sid);
-            }
-        }
-    }
-    out
-}
-
-/// 从 CFDictionary 按 CFString key 查 CFType 值。
-fn lookup(dict: &CFDictionary<*const c_void, *const c_void>, key: &CFString) -> Option<CFType> {
-    let key_ptr = key.as_concrete_TypeRef() as *const c_void;
-    let value = dict.find(key_ptr)?;
-    if value.is_null() {
-        return None;
-    }
-    Some(unsafe { CFType::wrap_under_get_rule(*value as _) })
-}
-
-/// 从 CFDictionary 按 CFString key 查嵌套 CFDictionary。
-fn lookup_dict(
-    dict: &CFDictionary<*const c_void, *const c_void>,
-    key: &CFString,
-) -> Option<CFDictionary<*const c_void, *const c_void>> {
-    lookup(dict, key)?.downcast::<CFDictionary<*const c_void, *const c_void>>()
-}
-
-// ─── WindowServer 窗口事实 ───────────────────────────────────────────────────
 
 /// `attributes` 位：窗口在屏 / ordered-in（最小化、app 隐藏、移到其它 Space、
 /// 台前调度收起、关闭中都会清除）。
@@ -156,8 +84,6 @@ const ATTRIBUTE_ORDERED_IN: u64 = 0x2;
 const TAG_MINIMIZED: u64 = 1 << 60;
 /// `tags` 位：窗口所属 app 被隐藏（Cmd+H；比 `NSRunningApplication.isHidden` 更准）。
 const TAG_APP_HIDDEN: u64 = 1 << 39;
-/// `spaceTypeMask` 位：窗口在全屏 Space（普通 Space 为 0x1）。
-const MASK_FULLSCREEN_SPACE: u64 = 0x20;
 /// `SLSCopyWindowsWithOptionsAndTags` options 位 1：含不可见窗口（最小化 / 隐藏 /
 /// 其它 Space）。
 const COPY_WINDOWS_INVISIBLE: i32 = 1;
@@ -170,16 +96,13 @@ const CAPTURE_BEST_RESOLUTION: u32 = 1 << 8;
 const CAPTURE_IGNORE_CLIP: u32 = 1 << 11;
 
 /// WindowServer 眼中的窗口事实（一次 `SLSWindowQueryWindows` 批量查询）。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub struct WindowFacts {
-    pub wid: u32,
-    pub pid: i32,
     /// 在屏 / ordered-in。注意台前调度把非前台 app 的窗口**堆叠**在前台窗口之下
     /// 而非 orderOut，它们仍是在屏的
     pub ordered_in: bool,
     pub minimized: bool,
     pub app_hidden: bool,
-    pub fullscreen: bool,
     /// 附着表面的父窗口（sheet / popover 等），0 = 独立窗口
     pub parent: u32,
     pub alpha: f32,
@@ -188,68 +111,86 @@ pub struct WindowFacts {
     pub title: String,
 }
 
-/// 批量查询窗口事实（非主线程调用；Space 切换期间 WindowServer 忙时可达 ~27ms）。
-pub fn query_windows(wids: &[u32]) -> Vec<WindowFacts> {
+/// 批量查询窗口事实。None 表示无法取得快照，与有效快照中没有这些窗口不同。
+pub fn query_windows(wids: &[u32]) -> Option<HashMap<u32, WindowFacts>> {
     if wids.is_empty() {
-        return Vec::new();
+        return Some(HashMap::new());
     }
-    let cid = unsafe { SLSMainConnectionID() };
-    let numbers: Vec<CFNumber> = wids.iter().map(|w| CFNumber::from(*w as i32)).collect();
-    let result = unsafe {
-        SLSWindowQueryWindows(
-            cid,
-            CFArray::from_CFTypes(&numbers).as_concrete_TypeRef(),
-            QUERY_TITLES,
-        )
-    };
-    if result.is_null() {
-        return Vec::new();
-    }
-    let result: CFType = unsafe { CFType::wrap_under_create_rule(result) };
-    let iterator = unsafe { SLSWindowQueryResultCopyWindows(result.as_CFTypeRef()) };
-    if iterator.is_null() {
-        return Vec::new();
-    }
-    let iterator: CFType = unsafe { CFType::wrap_under_create_rule(iterator) };
-    let iter_ref = iterator.as_CFTypeRef();
+    let cid = connection()?;
+    let query =
+        function!(SKY_LIGHT, c"SLSWindowQueryWindows", (i32, CFArrayRef, i32) -> CFTypeRef)?;
+    let copy = function!(SKY_LIGHT, c"SLSWindowQueryResultCopyWindows", (CFTypeRef) -> CFTypeRef)?;
+    let advance = function!(SKY_LIGHT, c"SLSWindowIteratorAdvance", (CFTypeRef) -> bool)?;
+    let id = function!(SKY_LIGHT, c"SLSWindowIteratorGetWindowID", (CFTypeRef) -> u32)?;
+    let attributes = function!(SKY_LIGHT, c"SLSWindowIteratorGetAttributes", (CFTypeRef) -> u64)?;
+    let get_tags = function!(SKY_LIGHT, c"SLSWindowIteratorGetTags", (CFTypeRef) -> u64)?;
+    let parent = function!(SKY_LIGHT, c"SLSWindowIteratorGetParentID", (CFTypeRef) -> u32)?;
+    let alpha = function!(SKY_LIGHT, c"SLSWindowIteratorGetAlpha", (CFTypeRef) -> f32)?;
+    let copy_title =
+        function!(SKY_LIGHT, c"SLSWindowIteratorCopyTitle", (CFTypeRef) -> CFStringRef);
 
-    let mut out = Vec::with_capacity(wids.len());
-    // SAFETY: iterator 为查询返回的合法快照；getter 只读本地快照，不再 IPC
+    let numbers: Vec<_> = wids.iter().map(|w| CFNumber::from(*w as i32)).collect();
+    let ids = CFArray::from_CFTypes(&numbers);
+    // SAFETY: 查询持有窗口数组，结果与迭代器按 Create 规则接管，先检查空指针。
+    let result = unsafe { query(cid, ids.as_concrete_TypeRef(), QUERY_TITLES) };
+    if result.is_null() {
+        return None;
+    }
+    let result = unsafe { CFType::wrap_under_create_rule(result) };
+    let iterator = unsafe { copy(result.as_CFTypeRef()) };
+    if iterator.is_null() {
+        return None;
+    }
+    let iterator = unsafe { CFType::wrap_under_create_rule(iterator) };
+    let row = iterator.as_CFTypeRef();
+    let mut out = HashMap::with_capacity(wids.len());
+    // SAFETY: 在 advance 成功后读取当前行。标题按 Copy 规则接管，取不到时由调用方使用 CG 标题。
     unsafe {
-        while SLSWindowIteratorAdvance(iter_ref) {
-            let attributes = SLSWindowIteratorGetAttributes(iter_ref);
-            let tags = SLSWindowIteratorGetTags(iter_ref);
-            let mask = SLSWindowIteratorGetSpaceTypeMask(iter_ref);
-            let title_ref = SLSWindowIteratorCopyTitle(iter_ref);
-            let title = if title_ref.is_null() {
-                String::new()
-            } else {
-                CFString::wrap_under_create_rule(title_ref).to_string()
-            };
-            out.push(WindowFacts {
-                wid: SLSWindowIteratorGetWindowID(iter_ref),
-                pid: SLSWindowIteratorGetPID(iter_ref),
-                ordered_in: attributes & ATTRIBUTE_ORDERED_IN != 0,
-                minimized: tags & TAG_MINIMIZED != 0,
-                app_hidden: tags & TAG_APP_HIDDEN != 0,
-                fullscreen: mask & MASK_FULLSCREEN_SPACE != 0,
-                parent: SLSWindowIteratorGetParentID(iter_ref),
-                alpha: SLSWindowIteratorGetAlpha(iter_ref),
-                title,
-            });
+        while advance(row) {
+            let tags = get_tags(row);
+            let title = copy_title
+                .map(|copy| copy(row))
+                .filter(|value| !value.is_null())
+                .map(|value| CFString::wrap_under_create_rule(value).to_string())
+                .unwrap_or_default();
+            out.insert(
+                id(row),
+                WindowFacts {
+                    ordered_in: attributes(row) & ATTRIBUTE_ORDERED_IN != 0,
+                    minimized: tags & TAG_MINIMIZED != 0,
+                    app_hidden: tags & TAG_APP_HIDDEN != 0,
+                    parent: parent(row),
+                    alpha: alpha(row),
+                    title,
+                },
+            );
         }
     }
-    out
+    Some(out)
+}
+
+type Capture = unsafe extern "C" fn(i32, *mut u32, u32, u32) -> CFArrayRef;
+
+fn capture_api() -> Option<Capture> {
+    static CORE_GRAPHICS: Framework =
+        Framework::new(c"/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics");
+    function!(CORE_GRAPHICS, c"CGSHWCaptureWindowList", (i32, *mut u32, u32, u32) -> CFArrayRef)
+}
+
+pub fn can_capture() -> bool {
+    capture_api().is_some() && main_connection().is_some()
 }
 
 /// 全尺寸采集单窗口 → CGImage（Create 规则，由 `CFType` 持有、Drop 释放）。
 /// 同步 WindowServer IPC，实测 20–80ms/窗，非主线程调用。被台前调度收起（ordered-out）
 /// 的窗口可能交出「全尺寸画布上只有一小块快照」或全透明的帧，由调用方按内容判定可用性。
 pub fn capture_window(wid: u32) -> Option<CFType> {
-    let cid = unsafe { SLSMainConnectionID() };
+    let capture = capture_api()?;
+    let cid = connection()?;
     let mut wid = wid;
+    // SAFETY: 单个窗口 ID 的地址在同步采集期间有效，非空结果按 Create 规则接管。
     let images = unsafe {
-        CGSHWCaptureWindowList(
+        capture(
             cid,
             &mut wid,
             1,
@@ -263,118 +204,112 @@ pub fn capture_window(wid: u32) -> Option<CFType> {
     images.iter().next().map(|image| image.to_owned())
 }
 
-/// 全部 Space（含不可见窗口）内的窗口 id 集合。
-pub fn space_window_ids() -> HashSet<u32> {
-    let cid = unsafe { SLSMainConnectionID() };
-    windows_in_spaces(cid, &all_space_ids(cid))
+/// 一份显示器快照同时给出全部桌面、当前可见桌面及台前调度的应用。
+#[derive(Default)]
+pub struct Spaces {
+    pub all: HashSet<u32>,
+    pub visible: HashSet<u32>,
+    pub staged_apps: HashSet<String>,
 }
 
-/// 当前各显示器**可见 Space**（`Current Space`）的窗口 id 集合（含 Space 内已
-/// ordered-out 的窗口）。用于区分「当前 Space 上的 orderOut 幽灵」与「其它 Space 的
-/// 真实窗口」——前者点击不会出现窗口，后者是合法的跨 Space 切换目标。
-pub fn visible_space_window_ids() -> HashSet<u32> {
-    let cid = unsafe { SLSMainConnectionID() };
-    windows_in_spaces(cid, &current_active_space_ids(cid))
-}
-
-fn windows_in_spaces(cid: i32, spaces: &[u64]) -> HashSet<u32> {
-    let mut out = HashSet::new();
-    for sid in spaces {
-        let space_ids = [CFNumber::from(*sid as i64)];
-        // tags 出参须为有效指针（AltTab 同款；传 NULL 崩溃）
-        let (mut set_tags, mut clear_tags) = (0i32, 0i32);
+pub fn spaces() -> Option<Spaces> {
+    let cid = connection()?;
+    let displays = function!(SKY_LIGHT, c"SLSCopyManagedDisplaySpaces", (i32) -> CFArrayRef)?;
+    let windows = function!(SKY_LIGHT, c"SLSCopyWindowsWithOptionsAndTags",
+        (i32, i32, CFArrayRef, i32, *mut i32, *mut i32) -> CFArrayRef)?;
+    // SAFETY: 连接来自同一框架。两个 Copy 调用都先判空，再接管数组。
+    let raw = unsafe { displays(cid) };
+    if raw.is_null() {
+        return None;
+    }
+    let displays = unsafe { CFArray::wrap_under_create_rule(raw) };
+    Some(Spaces::read(&displays, |sid| {
+        let ids = CFArray::from_CFTypes(&[CFNumber::from(sid)]);
+        // 两个标签出参都需要有效地址。
+        let (mut set, mut clear) = (0, 0);
         let raw = unsafe {
-            SLSCopyWindowsWithOptionsAndTags(
+            windows(
                 cid,
                 0,
-                CFArray::from_CFTypes(&space_ids).as_concrete_TypeRef(),
+                ids.as_concrete_TypeRef(),
                 COPY_WINDOWS_INVISIBLE,
-                &mut set_tags,
-                &mut clear_tags,
+                &mut set,
+                &mut clear,
             )
         };
-        if raw.is_null() {
-            continue;
-        }
-        let windows: CFArray<CFNumber> = unsafe { CFArray::wrap_under_create_rule(raw) };
-        for w in windows.iter() {
-            if let Some(wid) = w.to_i64() {
-                out.insert(wid as u32);
-            }
-        }
-    }
-    out
+        (!raw.is_null()).then(|| unsafe { CFArray::wrap_under_create_rule(raw) })
+    }))
 }
 
-/// 台前调度（WindowManager）记录的各「舞台」app 标识（`bundleId-UUID`）。被收起的
-/// app 其窗口既不在屏、也不属于任何 Space，只能凭此判定为真实窗口。
-pub fn stage_app_ids() -> HashSet<String> {
-    let cid = unsafe { SLSMainConnectionID() };
-    let raw = unsafe { SLSCopyManagedDisplaySpaces(cid) };
-    if raw.is_null() {
-        return HashSet::new();
-    }
-    let displays: CFArray<CFDictionary<*const c_void, *const c_void>> =
-        unsafe { CFArray::wrap_under_create_rule(raw) };
-    let key_spaces = CFString::from_static_string("Spaces");
-    let key_wm = CFString::from_static_string("WindowManagerInfo");
-    let key_sets = CFString::from_static_string("windowSets");
-    let mut out = HashSet::new();
-    for display in displays.iter() {
-        let Some(spaces) = lookup(&display, &key_spaces) else {
-            continue;
-        };
-        let spaces: CFArray<CFDictionary<*const c_void, *const c_void>> =
-            unsafe { CFArray::wrap_under_get_rule(spaces.as_CFTypeRef() as CFArrayRef) };
-        for space in spaces.iter() {
-            let Some(sets) =
-                lookup_dict(&space, &key_wm).and_then(|wm| lookup_dict(&wm, &key_sets))
-            else {
+fn field<T: ConcreteCFType>(dict: &CFDictionary, key: &'static str) -> Option<T> {
+    dict_lookup(dict, &CFString::from_static_string(key))?.downcast_into()
+}
+
+fn members<T: ConcreteCFType>(array: &CFArray) -> impl Iterator<Item = T> + '_ {
+    array.iter().filter_map(|ptr| {
+        if ptr.is_null() {
+            return None;
+        }
+        // SAFETY: 数组持有 CF 对象，按 Get 规则取得引用后核对实际类型。
+        unsafe { CFType::wrap_under_get_rule(*ptr) }.downcast_into()
+    })
+}
+
+impl Spaces {
+    fn read(displays: &CFArray, mut windows: impl FnMut(i64) -> Option<CFArray>) -> Self {
+        let mut all = HashSet::new();
+        let mut visible = HashSet::new();
+        let mut out = Self::default();
+        let space_id = |space: &CFDictionary| field::<CFNumber>(space, "id64")?.to_i64();
+        for display in members::<CFDictionary>(displays) {
+            if let Some(id) = field::<CFDictionary>(&display, "Current Space")
+                .as_ref()
+                .and_then(space_id)
+            {
+                visible.insert(id);
+            }
+            let Some(spaces) = field::<CFArray>(&display, "Spaces") else {
                 continue;
             };
-            let (_, values) = sets.get_keys_and_values();
-            for v in values {
-                if v.is_null() {
+            for space in members::<CFDictionary>(&spaces) {
+                if let Some(id) = space_id(&space) {
+                    all.insert(id);
+                }
+                let Some(sets) = field::<CFDictionary>(&space, "WindowManagerInfo")
+                    .and_then(|info| field::<CFDictionary>(&info, "windowSets"))
+                else {
                     continue;
-                }
-                let apps: CFArray<CFString> =
-                    unsafe { CFArray::wrap_under_get_rule(v as CFArrayRef) };
-                for app in apps.iter() {
-                    out.insert(app.to_string());
+                };
+                for ptr in sets.get_keys_and_values().1 {
+                    if ptr.is_null() {
+                        continue;
+                    }
+                    // SAFETY: 字典持有各舞台的应用数组。只接受字符串形式的 bundleId-UUID。
+                    let value = unsafe { CFType::wrap_under_get_rule(ptr) };
+                    if let Some(apps) = value.downcast_into::<CFArray>() {
+                        out.staged_apps
+                            .extend(members::<CFString>(&apps).map(|s| s.to_string()));
+                    }
                 }
             }
         }
-    }
-    out
-}
-
-/// 所有显示器下的全部 Space id。
-fn all_space_ids(cid: i32) -> Vec<u64> {
-    let raw = unsafe { SLSCopyManagedDisplaySpaces(cid) };
-    if raw.is_null() {
-        return Vec::new();
-    }
-    let displays: CFArray<CFDictionary<*const c_void, *const c_void>> =
-        unsafe { CFArray::wrap_under_create_rule(raw) };
-    let key_spaces = CFString::from_static_string("Spaces");
-    let key_id64 = CFString::from_static_string("id64");
-    let mut out = Vec::new();
-    for display in displays.iter() {
-        let Some(spaces) = lookup(&display, &key_spaces) else {
-            continue;
-        };
-        let spaces: CFArray<CFDictionary<*const c_void, *const c_void>> =
-            unsafe { CFArray::wrap_under_get_rule(spaces.as_CFTypeRef() as CFArrayRef) };
-        for space in spaces.iter() {
-            if let Some(sid) = lookup(&space, &key_id64)
-                .and_then(|v| v.downcast::<CFNumber>())
-                .and_then(|n| n.to_i64())
-            {
-                out.push(sid as u64);
+        // 当前桌面通常也在全部桌面中，每个桌面只查询一次。
+        for sid in all.union(&visible) {
+            let Some(rows) = windows(*sid) else { continue };
+            for number in members::<CFNumber>(&rows) {
+                let Some(wid) = number.to_i64().map(|n| n as u32) else {
+                    continue;
+                };
+                if all.contains(sid) {
+                    out.all.insert(wid);
+                }
+                if visible.contains(sid) {
+                    out.visible.insert(wid);
+                }
             }
         }
+        out
     }
-    out
 }
 
 #[cfg(test)]
@@ -382,8 +317,50 @@ mod window_facts_tests {
     use super::*;
 
     #[test]
+    fn display_snapshot_shares_spaces_and_filters_invalid_members() {
+        fn dict(fields: &[(&str, CFType)]) -> CFType {
+            let pairs: Vec<_> = fields
+                .iter()
+                .map(|(key, value)| (CFString::new(key), value.clone()))
+                .collect();
+            CFDictionary::from_CFType_pairs(&pairs).as_CFType()
+        }
+        let id = |n: i64| CFNumber::from(n).as_CFType();
+        let apps =
+            CFArray::from_CFTypes(&[CFString::new("com.apple.finder-uuid").as_CFType(), id(99)]);
+        let sets = dict(&[("stage", apps.as_CFType())]);
+        let current = dict(&[("id64", id(1))]);
+        let second = dict(&[("id64", id(2))]);
+        let other = dict(&[
+            ("id64", id(3)),
+            ("WindowManagerInfo", dict(&[("windowSets", sets)])),
+        ]);
+        let display = |active: CFType| {
+            dict(&[
+                ("Current Space", active.clone()),
+                (
+                    "Spaces",
+                    CFArray::from_CFTypes(&[active, other.clone(), id(42)]).as_CFType(),
+                ),
+            ])
+        };
+        let displays = CFArray::from_CFTypes(&[display(current), display(second)]).into_untyped();
+        let mut seen = HashSet::new();
+        let spaces = Spaces::read(&displays, |sid| {
+            assert!(seen.insert(sid));
+            Some(CFArray::from_CFTypes(&[id(sid * 10)]).into_untyped())
+        });
+        assert_eq!(spaces.all, HashSet::from([10, 20, 30]));
+        assert_eq!(spaces.visible, HashSet::from([10, 20]));
+        assert_eq!(
+            spaces.staged_apps,
+            HashSet::from(["com.apple.finder-uuid".into()])
+        );
+    }
+
+    #[test]
     fn dead_window_ids_yield_no_rows() {
-        assert!(query_windows(&[u32::MAX, 999_999]).is_empty());
+        assert!(query_windows(&[u32::MAX, 999_999]).unwrap().is_empty());
     }
 
     #[test]
@@ -395,10 +372,6 @@ mod window_facts_tests {
     #[test]
     fn space_and_stage_queries_are_callable_off_main() {
         // 裸测试进程无 GUI 会话时 CGS 可能不给数据，只断言调用不 panic
-        let _ = (
-            space_window_ids(),
-            visible_space_window_ids(),
-            stage_app_ids(),
-        );
+        let _ = spaces();
     }
 }

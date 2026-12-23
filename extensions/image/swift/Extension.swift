@@ -11,6 +11,9 @@ struct ImageOptions: Codable, Sendable {
 }
 
 @MainActor package final class Feature: NativeExtension {
+  static let fileTypes = FileTypes([
+    "png", "jpg", "jpeg", "heic", "heif", "webp", "tiff", "tif", "bmp", "gif",
+  ])
   let options: Document<ImageOptions>
   weak var panel: Panel?
   weak var page: ImagePage?
@@ -38,8 +41,9 @@ struct ImageOptions: Codable, Sendable {
   var index = 0, total = 0
   var detail = ""
   enum Phase { case idle, removing, joining, done, exporting }
-  package init(directory: URL) throws {
-    options = try Document(directory.appendingPathComponent("config.json"), initial: ImageOptions())
+  package init(directory: URL) async throws {
+    options = try await Document(
+      preferences: directory, initial: ImageOptions(), credentials: ["briaToken": \.briaToken])
     stitch = options.value.defaultTool == "stitch"
   }
   package func connect(_ panel: Panel, desktop: Desktop) {
@@ -55,7 +59,8 @@ struct ImageOptions: Codable, Sendable {
         "image", "图片", "抠图", "背景", "去背景", "remove", "bg", "nobg", "透明", "matting", "segmentation",
         "拼接", "长图", "stitch", "合并", "拼图",
       ],
-      height: .fit, screens: [.settings],
+      height: .fit, screens: [.settings()],
+      fileTypes: Self.fileTypes,
       receive: { [self] panel, _, input in
         guard case .files(let files) = input, !files.isEmpty, !busy else { return .reject }
         accept(files)
@@ -165,11 +170,13 @@ struct ImageOptions: Codable, Sendable {
     selected = "tool"
     page?.refresh(select: selected)
   }
-  package func finish() {
+  package func finish() -> Task<Void, Never>? {
     runner?.cancel()
     probe?.cancel()
-    transfer?.shutdown()
-    options.finish()
-    try? FileManager.default.removeItem(at: cache)
+    return Task { [transfer, runner, cache] in
+      await transfer?.shutdown()
+      await runner?.value
+      await Task.detached { try? FileManager.default.removeItem(at: cache) }.value
+    }
   }
 }

@@ -16,15 +16,14 @@ private struct Preferences: Codable, Sendable {
   var last: FinderContext?
   var recent: [String] { preferences.value.recentApps }
 
-  package init(directory: URL) throws {
-    preferences = try Document(
-      directory.appendingPathComponent("config.json"), initial: Preferences())
+  package init(directory: URL) async throws {
+    preferences = try await Document(preferences: directory, initial: Preferences())
   }
   package func connect(_ panel: Panel, desktop: Desktop) {
     #if !VERIFY
       self.live = desktop.live
     #endif
-    preferences.failure = { [weak panel] message in panel?.message(message, error: true) }
+    panel.watch(preferences) { [weak self] in self?.page?.build() }
   }
   package var tool: Tool {
     Tool(
@@ -153,7 +152,6 @@ private struct Preferences: Codable, Sendable {
       }
     #endif
   }
-  package func finish() { preferences.finish() }
 
   #if VERIFY
     package var sample: FinderContext?

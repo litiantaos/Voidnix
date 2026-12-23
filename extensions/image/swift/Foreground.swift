@@ -55,9 +55,7 @@ private struct ResultInfo: Codable {
     }
   }
 #else
-  #if VERIFY
-    import Launcher
-  #endif
+  import Launcher
 
   struct ImageError: LocalizedError {
     let reason: String
@@ -66,10 +64,8 @@ private struct ResultInfo: Codable {
 
   enum Foreground {
     static func remove(_ source: URL, in directory: URL) async throws -> URL {
-      guard let app = Bundle.main.executableURL else { throw CocoaError(.executableNotLoadable) }
       let target = directory.appendingPathComponent(UUID().uuidString + ".png")
-      let job = Process()
-      job.executableURL = app.deletingLastPathComponent().appendingPathComponent("Foreground")
+      let job = try Process(helper: "Foreground")
       let input = Pipe()
       let output = Pipe()
       job.standardInput = input
@@ -78,10 +74,18 @@ private struct ResultInfo: Codable {
       let sender = input.fileHandleForWriting
       _ = fcntl(sender.fileDescriptor, F_SETNOSIGPIPE, 1)
       try Task.checkCancellation()
+      #if VERIFY
+        let run = WorkerRun()
+      #endif
       try job.run()
       do {
         return try await withTaskCancellationHandler {
-          defer { job.waitUntilExit() }
+          defer {
+            job.waitUntilExit()
+            #if VERIFY
+              run.report(job)
+            #endif
+          }
           #if VERIFY
             async let measurement: Void = measureFootprint(job, name: "抠图")
           #endif
@@ -99,7 +103,9 @@ private struct ResultInfo: Codable {
           try Task.checkCancellation()
           let response = try JSONDecoder().decode(ResultInfo.self, from: bytes)
           #if VERIFY
-            if let peak = response.peak { print(String(format: "抠图辅助进程峰值 %.2f MiB", peak)) }
+            if let peak = response.peak {
+              print(String(format: "抠图辅助进程峰值 %.2f MiB，pid=%d", peak, job.processIdentifier))
+            }
           #endif
           if let reason = response.error { throw ImageError(reason: reason) }
           guard FileManager.default.fileExists(atPath: target.path) else {

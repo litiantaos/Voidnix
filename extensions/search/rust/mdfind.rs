@@ -7,6 +7,10 @@
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+pub(super) fn command() -> Command {
+    crate::platform::process::command("/usr/bin/mdfind")
+}
+
 pub(super) fn run(mut command: Command, timeout: Duration) -> Option<String> {
     command.stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = command.spawn().ok()?;
@@ -39,7 +43,7 @@ mod tests {
     use super::*;
 
     fn sh(script: &str) -> Command {
-        let mut command = Command::new("sh");
+        let mut command = crate::platform::process::command("/bin/sh");
         command.arg("-c").arg(script);
         command
     }

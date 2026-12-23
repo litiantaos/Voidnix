@@ -1,108 +1,112 @@
 #!/bin/bash
-# Voidnix prod 采样器（launchd 每 60s 调用一次）
-# 仅采集正在运行的正式应用及其扩展。
+# 仅在正式宿主运行时采样。launchd 的调用频率由安装脚本设置。
 set -uo pipefail
+export LC_ALL=C
+umask 077
 
+KEEP_DAYS=30
+CPU_THRESHOLD=80
+STACK_SECONDS=2
+STACK_COOLDOWN=300
+
+ID=$(plutil -extract identifier raw "$(dirname "$0")/../assets/release.json") || exit 1
+[[ "$ID" =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ ]] || exit 1
+BIN_DIR="/Applications/Voidnix.app/Contents/MacOS"
+DATA_DIR="$HOME/Library/Application Support/$ID"
 LOG_DIR="$HOME/Library/Logs/Voidnix"
-DATA_DIR="$HOME/Library/Application Support/com.litiantao.voidnix"
 TODAY=$(date '+%Y-%m-%d')
 LOG="$LOG_DIR/monitor-$TODAY.log"
 
-mkdir -p "$LOG_DIR"
+log_directory() {
+  mkdir -p "$1" && [[ -O "$1" && ! -L "$1" ]]
+}
 
-# 清理 30 天前日志（后台不阻塞）
-find "$LOG_DIR" -name "monitor-*.log" -mtime +30 -delete 2>/dev/null &
+log_target() {
+  [[ ! -L "$1" && ( ! -e "$1" || ( -f "$1" && -O "$1" && $(stat -f %l "$1") == 1 ) ) ]]
+}
 
-# 只匹配正式安装包，忽略开发预览和检查进程。
-PID=$(ps -axo pid=,comm= | awk '$2 == "/Applications/Voidnix.app/Contents/MacOS/NativeLauncher" {print $1; exit}')
-[ -z "$PID" ] && exit 0
+log_directory "$LOG_DIR" || exit 1
+find "$LOG_DIR" -type f -name "monitor-*.log" -mtime "+$KEEP_DAYS" -delete 2>/dev/null
 
-# 新日志文件写表头
-if [ ! -f "$LOG" ]; then
-  printf "# Voidnix Prod Monitor %s\n# time  fp_mb  cpu%%  threads  data_mb\n# @ ext/bin  rss_mb  cpu%%  vsz_mb   (扩展子进程，紧随主进程行)\n# %% zombie  N   (主进程名下 Z 状态子进程数，仅非零记录)\n" "$TODAY" >> "$LOG"
-fi
-
-# CPU + 线程数（ps，与下方抓栈逻辑一致）
-CPU=$(ps -o %cpu= -p "$PID" 2>/dev/null | tr -d ' ')
-[ -z "$CPU" ] && exit 0
-THRD=$(ps -M -p "$PID" 2>/dev/null | wc -l | awk '{print $1 - 1}')
-[ -z "$THRD" ] || [ "$THRD" -lt 0 ] 2>/dev/null && THRD=0
-
-# Physical footprint（top mem = 物理内存足迹，含被内核压缩的内存页；ps rss 不含）
-FP_MB=$(top -l 1 -pid "$PID" -stats pid,mem 2>/dev/null | awk '
-  $1 ~ /^[0-9]+$/ && $NF ~ /^[0-9.]+[KMG]$/ {
-    m=$NF
-    if (m~/M$/) v=substr(m,1,length(m)-1)+0
-    else if (m~/K$/) v=substr(m,1,length(m)-1)/1024
-    else v=(substr(m,1,length(m)-1)+0)*1024
-    printf "%.0f", v
-  }')
-[ -z "$FP_MB" ] && FP_MB="-"
-
-# 数据目录大小（MB）
-DATA_MB=$(du -sm "$DATA_DIR" 2>/dev/null | awk '{print $1}')
-[ -z "$DATA_MB" ] && DATA_MB="-"
-
-printf "%s  %s  %s  %s  %s\n" "$(date '+%H:%M:%S')" "$FP_MB" "$CPU" "$THRD" "$DATA_MB" >> "$LOG"
-
-# 只记录尚未回收的子进程，持续增长时检查子进程的等待与回收。
-ZOMBIES=$(ps -A -o ppid=,state= 2>/dev/null | awk -v p="$PID" '$1 == p && $2 == "Z" { n++ } END { print n + 0 }')
-[ "$ZOMBIES" -gt 0 ] && printf '%% zombie  %s\n' "$ZOMBIES" >> "$LOG"
-
-# 扩展子进程采样（不依赖 PPID 链——root 子进程如 mihomo 由 launchd LaunchDaemon 托管，PPID=1）
-# 用 comm（可执行文件路径）而非 command（完整命令行）匹配：只有可执行确实位于
-# extensions/<id>/ 下或受控的系统核心副本才命中，grep/osascript/采样器 fork 的 shell 等仅在参数里
-# 引用该路径的进程天然排除，从根上杜绝误匹配（无需靠 ext 白名单兜底）
-ps -A -o rss=,%cpu=,vsz=,comm= 2>/dev/null | awk '
-  NF < 4 { next }
-  NF == 4 && $4 == "/Library/PrivilegedHelperTools/com.litiantao.voidnix.mihomo" {
-    printf "@ proxy/mihomo  %.1f  %s  %.1f\n", $1/1024, $2, $3/1048576
-    next
-  }
+# 同一份 ps 快照按可执行文件的完整路径归类。只看 comm，不读取参数。
+# 扩展和随包工具可能由其他进程启动，只有僵尸进程按父 PID 统计。
+snapshot=$(ps -A -o pid=,ppid=,state=,rss=,%cpu=,vsz=,comm= | awk \
+  -v bundle="$BIN_DIR/" -v extensions="$DATA_DIR/extensions/" \
+  -v proxy="/Library/PrivilegedHelperTools/$ID.mihomo" '
+  $3 ~ /^Z/ { zombies[$2]++; next }
+  NF < 7 || $1 !~ /^[0-9]+$/ || $5 !~ /^[0-9]+([.][0-9]+)?$/ { next }
   {
-    line=$0
-    # 字面量拆分拼接：避免 awk 源码出现完整 marker
-    marker="com.litiantao.void" "nix/extensions/"
-    ml=length(marker)
-    p=index(line, marker)
-    if (p == 0) next
-    rest=substr(line, p + ml)
-    sl=index(rest, "/")
-    if (sl == 0) next
-    ext=substr(rest, 1, sl - 1)
-    # ext 白名单（二道防线）：扩展 id 仅小写字母/数字/连字符
-    if (ext !~ /^[a-z0-9-]+$/) next
-    # comm 末段无参数，binpath 取 marker 后首个 / 到行尾，可含空格
-    binpath=substr(rest, sl + 1)
-    sub(/[ \t]+$/, "", binpath)
-    nb=split(binpath, parts, "/")
-    bin=parts[nb]
-    # bin 名校验：排除含引号/换行/分号等特殊字符的异常值
-    # （极端情况下 comm 输出跨行残留会拼入 bin 名，如 `config.yaml"<LF>grep`）
-    if (bin !~ /^[A-Za-z0-9._ -]+$/) next
-    printf "@ %s/%s  %.1f  %s  %.1f\n", ext, bin, $1/1024, $2, $3/1048576
-  }' >> "$LOG"
+    path = $0
+    sub(/^([[:space:]]*[^[:space:]]+){6}[[:space:]]+/, "", path)
+    if (path == bundle "NativeLauncher") {
+      if (!pid) { pid = $1; cpu = $5 }
+      next
+    }
+    if ($4 !~ /^[0-9]+$/ || $6 !~ /^[0-9]+$/) next
+    if (path == proxy) {
+      key = "proxy/mihomo"
+    } else if (index(path, bundle) == 1) {
+      bin = substr(path, length(bundle) + 1)
+      if (bin !~ /^(VisionReader|Foreground|Updater|zsh-autosuggestions)$/) next
+      key = "app/" bin
+    } else if (index(path, extensions) == 1) {
+      rest = substr(path, length(extensions) + 1)
+      count = split(rest, parts, "/")
+      if (count < 2 || parts[1] !~ /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/) next
+      if (rest ~ /\/([.]|[.][.])(\/|$)/ || parts[count] !~ /^[A-Za-z0-9._ -]+$/) next
+      key = parts[1] "/" parts[count]
+    } else next
+    # macOS ps 的 RSS 和 VSZ 均以 KiB 输出。
+    rows = rows sprintf("@ %s  %.1f  %s  %.1f\n", key, $4/1024, $5, $6/1024)
+  }
+  END {
+    if (!pid) exit
+    print pid, cpu
+    if (zombies[pid]) print "% zombie ", zombies[pid]
+    printf "%s", rows
+  }') || exit 1
+[[ -n "$snapshot" ]] || exit 0
+read -r PID CPU <<< "$snapshot"
 
-# ── CPU 阈值触发抓栈（外部 sample，零侵入主进程代码）──
-# 主进程瞬时 CPU 超阈值时抓调用栈，定位高占用根因；
-# 冷却窗口防连续尖峰刷屏；快照独立存 stacks/，主日志仅追加 # [stack] 关联行（被 analyze 跳过）
-CPU_THRESHOLD=80         # CPU% 触发阈值
-STACK_COOLDOWN=300       # 冷却秒数（同一尖峰窗口内只抓一次）
+THRD=$(ps -M -p "$PID" 2>/dev/null | awk 'END { print NR ? NR - 1 : 0 }')
+# 主进程的 physical footprint 与其他进程的 RSS 分开记录。
+FP_MIB=$(top -l 1 -pid "$PID" -stats pid,mem 2>/dev/null | awk -v pid="$PID" '
+  $1 == pid && $NF ~ /^[0-9.]+[KMG]$/ {
+    value = $NF + 0
+    if ($NF ~ /K$/) value /= 1024
+    if ($NF ~ /G$/) value *= 1024
+    printf "%.0f", value
+    exit
+  }')
+DATA_MIB=$(du -sm "$DATA_DIR" 2>/dev/null | awk '{print $1}')
+
+log_target "$LOG" || exit 1
+{
+  if [[ ! -s "$LOG" ]]; then
+    printf '# Voidnix Prod Monitor %s\n' "$TODAY"
+    printf '# time  fp_mib  cpu%%  threads  data_mib\n# @ source/bin  rss_mib  cpu%%  vsz_mib\n# %% zombie  N\n'
+  fi
+  printf '%s  %s  %s  %s  %s\n' "$(date '+%H:%M:%S')" "${FP_MIB:--}" "$CPU" "$THRD" "${DATA_MIB:--}"
+  if [[ "$snapshot" == *$'\n'* ]]; then printf '%s\n' "${snapshot#*$'\n'}"; fi
+} >> "$LOG" || exit 1
+
+# CPU 超限时最多每个冷却期抓一次栈，分析脚本跳过关联注释。
 STACK_DIR="$LOG_DIR/stacks"
 STACK_STATE="$LOG_DIR/.cpu-stack-last"
 if awk -v c="$CPU" -v t="$CPU_THRESHOLD" 'BEGIN{exit !(c+0 >= t)}'; then
   NOW=$(date +%s)
+  log_target "$STACK_STATE" || exit 1
   LAST=$(cat "$STACK_STATE" 2>/dev/null)
   case "$LAST" in ''|*[!0-9]*) LAST=0 ;; esac
   if [ $((NOW - LAST)) -ge "$STACK_COOLDOWN" ]; then
-    mkdir -p "$STACK_DIR"
+    log_directory "$STACK_DIR" || exit 1
     STAMP=$(date '+%Y%m%d-%H%M%S')
-    # sample -file 指定输出文件（避免 sample 默认额外往 /tmp 写 .sample.txt）；-mayDie 允许进程期间退出
-    if sample "$PID" 2 -mayDie -file "$STACK_DIR/cpu-$STAMP.txt" >/dev/null 2>&1; then
+    FILE="$STACK_DIR/cpu-$STAMP.txt"
+    [[ ! -e "$FILE" && ! -L "$FILE" ]] || exit 1
+    if sample "$PID" "$STACK_SECONDS" -mayDie -file "$FILE" >/dev/null 2>&1; then
       printf '%s' "$NOW" > "$STACK_STATE"
       printf '# [stack] %s cpu=%s -> stacks/cpu-%s.txt\n' "$(date '+%H:%M:%S')" "$CPU" "$STAMP" >> "$LOG"
     fi
-    # 清理 30 天前抓栈快照（后台不阻塞）
-    find "$STACK_DIR" -name "cpu-*.txt" -mtime +30 -delete 2>/dev/null &
+    find "$STACK_DIR" -type f -name "cpu-*.txt" -mtime "+$KEEP_DAYS" -delete 2>/dev/null
   fi
 fi

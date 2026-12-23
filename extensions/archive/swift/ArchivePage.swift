@@ -1,7 +1,6 @@
 import AppKit
 import Bindings
 import Launcher
-import UniformTypeIdentifiers
 
 @MainActor final class ArchivePage: Page {
   unowned let panel: Panel
@@ -55,11 +54,9 @@ import UniformTypeIdentifiers
   }
   private func pick() {
     guard !feature.busy else { return }
-    let types = (URL.archiveExtensions + ["gz", "xz", "bz2", "zst"]).compactMap {
-      UTType(filenameExtension: $0)
-    }
-    panel.chooseFiles(types: feature.packing ? [] : types, includeDirectories: feature.packing) {
-      [weak self] urls in
+    panel.chooseFiles(
+      types: feature.packing ? .none : Feature.fileTypes, includeDirectories: feature.packing
+    ) { [weak self] urls in
       self?.feature.append(urls)
       self?.panel.focus()
     }

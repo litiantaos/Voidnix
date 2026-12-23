@@ -180,27 +180,3 @@ private final class FileRows: NSView {
     select?(files[i])
   }
 }
-
-extension Panel {
-  package func outputRow(
-    _ path: String, id: String = "outputDir", group: String, icon: String = "", locked: Bool,
-    change: @escaping (String) -> Void
-  ) -> Item {
-    var buttons = [Button]()
-    if !path.isEmpty {
-      buttons.append(Button.action(localized("同目录", "Same Folder")) { change("") })
-    }
-    let choose = Button.action(localized("选择", "Select")) { [weak self] in
-      self?.chooseFiles(directory: true) { files in
-        if let first = files.first { change(first.path) }
-      }
-    }
-    buttons.append(choose)
-    for button in buttons { button.enabled = !locked }
-    return Item(
-      localized("输出目录", "Output Folder"),
-      path.isEmpty
-        ? localized("与源文件相同", "Same as source") : (path as NSString).abbreviatingWithTildeInPath,
-      id: id, group: group, icon: icon, control: .toolbar(buttons), action: choose.click)
-  }
-}

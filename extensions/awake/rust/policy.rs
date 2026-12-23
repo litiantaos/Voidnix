@@ -175,52 +175,17 @@ pub fn daemon_loop_script(flag: &str, beat: &str, daemon_beat: &str) -> String {
     )
 }
 
-/// XML 五字符实体转义（plist `<string>` 内联脚本含双引号/`&` 等）。
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-}
-
-/// 睡眠守护 daemon 的 LaunchDaemon plist。脚本经 `cat` 复制进安装件（不走
-/// `do shell script`），只需 XML 转义。RunAtLoad + KeepAlive：开机常驻、
-/// 崩溃自愈（ThrottleInterval 10 保持重生敏捷——循环设计为永不退出，仅异常
-/// 死亡时生效）。LoopVersion 令牌供安装侧新鲜度判定（launchd 忽略未知键）。
-pub fn awake_daemon_plist(label: &str, script: &str) -> String {
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>{label}</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>/bin/sh</string>
-        <string>-c</string>
-        <string>{script}</string>
-    </array>
-    <key>LoopVersion</key>
-    <string>{version}</string>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <true/>
-    <key>ThrottleInterval</key>
-    <integer>10</integer>
-</dict>
-</plist>"#,
-        label = label,
-        script = xml_escape(script),
-        version = DAEMON_LOOP_VERSION
-    )
+/// launchd 忽略 LoopVersion，宿主用它识别守护循环升级。
+pub(super) fn awake_daemon_plist(label: &str, script: &str) -> plist::Dictionary {
+    let mut job = crate::platform::elevate::daemon_plist(label, &["/bin/sh", "-c", script], 10);
+    job.insert("LoopVersion".into(), DAEMON_LOOP_VERSION.into());
+    job
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::elevate::plist_xml;
 
     #[test]
     fn daemon_loop_script_shape() {
@@ -261,16 +226,23 @@ mod tests {
 
     #[test]
     fn xml_escape_covers_entity_chars() {
+        let script = "a&b<c>d\"e'f";
+        let xml = plist_xml(awake_daemon_plist("io.test", script)).unwrap();
+        assert!(xml.contains("<string>a&amp;b&lt;c&gt;d&quot;e&apos;f</string>"));
+        let decoded = plist::Value::from_reader_xml(xml.as_bytes()).unwrap();
         assert_eq!(
-            xml_escape("a&b<c>d\"e'f"),
-            "a&amp;b&lt;c&gt;d&quot;e&apos;f"
+            decoded.as_dictionary().unwrap()["ProgramArguments"]
+                .as_array()
+                .unwrap()[2]
+                .as_string(),
+            Some(script)
         );
     }
 
     #[test]
     fn awake_daemon_plist_inlines_escaped_script() {
         let script = daemon_loop_script("/a/awake.flag", "/a/awake.beat", "/a/awake.daemon-beat");
-        let plist = awake_daemon_plist("com.x.awake", &script);
+        let plist = plist_xml(awake_daemon_plist("com.x.awake", &script)).unwrap();
         // launchd 形状：Label + 内联 sh -c + LoopVersion + RunAtLoad/KeepAlive/ThrottleInterval
         assert!(plist.contains("<string>com.x.awake</string>"));
         assert!(plist.contains("<string>/bin/sh</string>\n        <string>-c</string>"));
@@ -283,7 +255,7 @@ mod tests {
         // 脚本中的双引号（HELD/FIRST 判等）必须转义为实体
         assert!(plist.contains("[ &quot;$HELD&quot; -eq 1 ]"));
         // 直接验证 & 转义：注入含 & 的探针脚本
-        let probe = awake_daemon_plist("l", "a&b");
+        let probe = plist_xml(awake_daemon_plist("l", "a&b")).unwrap();
         assert!(probe.contains("<string>a&amp;b</string>"));
     }
 

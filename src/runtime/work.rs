@@ -103,18 +103,22 @@ impl WorkTask {
         self.cancel.cancel();
     }
     /// 应用退出时收回子进程。常规取消由工作本身完成清理，窗口切走不调用。
-    pub fn shutdown(&self) {
+    pub async fn shutdown(&self) {
         self.cancel();
-        if let Some(mut handle) = lock_or_recover(&self.handle).take() {
-            TASKS.block_on(async {
-                if tokio::time::timeout(Duration::from_secs(3), &mut handle)
-                    .await
-                    .is_err()
-                {
-                    handle.abort();
-                    let _ = handle.await;
-                }
-            })
+        let handle = lock_or_recover(&self.handle).take();
+        if let Some(mut handle) = handle {
+            // UniFFI 从 Swift 驱动 future，超时计时必须运行在 Tokio 上。
+            let _ = TASKS
+                .spawn(async move {
+                    if tokio::time::timeout(Duration::from_secs(3), &mut handle)
+                        .await
+                        .is_err()
+                    {
+                        handle.abort();
+                        let _ = handle.await;
+                    }
+                })
+                .await;
         }
     }
 }
@@ -152,6 +156,20 @@ mod tests {
         task.cancel();
         let state = TASKS.block_on(task.next()).unwrap();
         assert_eq!(state.state, WorkState::Cancelled);
-        task.shutdown();
+        TASKS.block_on(task.shutdown());
+    }
+
+    #[test]
+    fn shutdown_waits_for_silent_task_cleanup() {
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let task = WorkTask::start(|r| async move {
+            r.cancel.cancelled().await;
+            tokio::task::yield_now().await;
+            tx.send(()).unwrap();
+            Err("stopped".into())
+        });
+        TASKS.block_on(task.shutdown());
+        assert_eq!(rx.try_recv(), Ok(()));
+        TASKS.block_on(task.shutdown());
     }
 }

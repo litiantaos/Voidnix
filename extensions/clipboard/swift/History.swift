@@ -7,9 +7,9 @@ import Launcher
   private let service: ClipboardService
   package let body = NSView()
   private let scroll = NSScrollView(frame: NSRect(origin: .zero, size: Style.size))
-  private lazy var list = HistoryList(scroll: scroll)
+  private lazy var list = HistoryList(scroll: scroll, db: service.db)
   private let star = Button("star-line", hint: localized("收藏", "Favorite"))
-  private let gear = Button("settings-3-line", hint: localized("设置", "Settings"))
+  private lazy var gear = panel.settingsButton()
   package private(set) lazy var accessory = makeAccessory()
   private let kinds = [
     ("all", localized("全部", "All")), ("text", localized("文本", "Text")),
@@ -19,7 +19,9 @@ import Launcher
   private var favorites = false, type = 0, revision = 0
   private var settings: SettingsView?
   private var lastQuery = ""
-  package private(set) var loading = false
+  private var ticket: Ticket?
+  private var busy = false
+  package var loading: Bool { busy || list.loading }
   #if VERIFY
     package func focusedRow(in view: NSView) -> NSRect? {
       guard !list.isHiddenOrHasHiddenAncestor, let rect = list.focusedRect else { return nil }
@@ -27,7 +29,7 @@ import Launcher
     }
     package var rowHeights: [CGFloat] { list.rowHeights }
   #endif
-  package var count: Int { list.rows.count }
+  package var count: Int { list.ids.count }
   package var selectedCount: Int { list.selected.count }
   private var restore: (id: Int64?, offset: NSPoint)?
   init(panel: Panel, service: ClipboardService, resume: Bool) {
@@ -40,6 +42,7 @@ import Launcher
       updateStar()
       restore = (saved.item, saved.offset)
     }
+    list.failed = { [weak self] in self?.loadFailed() }
     list.click = { [weak self] menu in self?.choose(menu) }
     star.click = { [weak self] in
       guard let self else { return }
@@ -47,7 +50,6 @@ import Launcher
       updateStar()
       reload(reset: true)
     }
-    gear.click = { [weak panel] in if let panel { panel.settings(!panel.isSettings) } }
   }
   private func updateStar() {
     star.symbol = favorites ? "star-fill" : "star-line"
@@ -67,11 +69,11 @@ import Launcher
     return .toolbar(filter, star, gear)
   }
   package func configure(_ screen: String?) {
-    let enabled = screen == "config"
-    gear.symbol = enabled ? "settings-3-fill" : "settings-3-line"
+    let enabled = screen == Screen.settingsID
     settings?.removeFromSuperview()
     settings = nil
     list.scroll.isHidden = enabled
+    ticket?.cancel()
     revision += 1
     guard enabled else { return }
     let view = SettingsView()
@@ -144,9 +146,12 @@ import Launcher
   }
   private func reload(reset: Bool) {
     guard settings == nil else { return }
+    ticket?.cancel()
     revision += 1
-    loading = true
+    busy = true
     let current = revision
+    let ticket = Ticket()
+    self.ticket = ticket
     let q = lastQuery
     let kind = kinds[type].0
     let english = Language.english
@@ -154,24 +159,28 @@ import Launcher
     let db = service.db
     Task { [weak self] in
       do {
-        let rows = try await Task.detached(priority: .userInitiated) {
-          try db.list(query: q, kind: kind, favorites: fav, english: english)
+        let ids = try await Task.detached(priority: .userInitiated) {
+          try db.history(query: q, kind: kind, favorites: fav, english: english, ticket: ticket)
         }.value
         guard let self, current == revision else { return }
-        list.update(rows, reset: reset, bookmark: restore)
+        list.update(ids, reset: reset, bookmark: restore)
         restore = nil
-        loading = false
+        busy = false
       } catch {
         guard let self, current == revision else { return }
-        panel.message(localized("加载失败", "Failed to load"))
-        loading = false
+        loadFailed()
+        busy = false
       }
     }
   }
+  private func loadFailed() {
+    panel.message(localized("加载失败", "Failed to load"))
+  }
   package func deactivate() {
+    ticket?.cancel()
     revision += 1
-    loading = false
-    if let id = list.current?.id {
+    busy = false
+    if let id = list.focusedID {
       service.bookmark = (type, favorites, id, scroll.contentView.bounds.origin)
     }
     // 先卸下行，再复位滚动位置，避免隐藏时重新解码顶部的图片。
@@ -209,11 +218,11 @@ import Launcher
     }
   }
   private func choose(_ menu: Bool) {
-    guard !loading, let clip = list.current else { return }
+    guard !busy, let clip = list.current else { return }
     let batch = !list.selected.isEmpty
     let ids = batch ? list.selected : [clip.id]
     if !menu {
-      service.paste(ids)
+      service.paste(ids, in: panel)
       return
     }
     var options = [Choice]()
@@ -268,14 +277,14 @@ import Launcher
   private enum Action { case preview, edit, pin }
   private func read(_ id: Int64, _ action: Action) {
     guard !loading else { return }
-    loading = true
+    busy = true
     let db = service.db
     let current = revision
     // 预览已交还焦点但仍可能在淡出。避免在上一张位图离开窗口前又分配一份原图。
     if action == .pin, let preview, preview.window != nil {
       preview.afterRemoval = { [weak self] in
         guard let self, current == revision else { return }
-        loading = false
+        busy = false
         read(id, .pin)
       }
       return
@@ -294,10 +303,10 @@ import Launcher
         return (item, item.bitmap(maxPixels: Int(ceil(pixelWidth * max(w, h) / w))))
       }.value
       guard let self, current == revision else { return }
-      loading = false
+      busy = false
       guard !panel.modal else { return }
       guard let item else {
-        panel.message(localized("加载失败", "Failed to load"))
+        loadFailed()
         return
       }
       if action == .edit {
@@ -306,7 +315,7 @@ import Launcher
         }
       } else if item.kind == "image" {
         guard let bitmap else {
-          panel.message(localized("加载失败", "Failed to load"))
+          loadFailed()
           return
         }
         if action == .pin {

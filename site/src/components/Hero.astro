@@ -123,7 +123,7 @@ const RELEASES = GITHUB + '/releases'
       } catch {}
       const dark = p === 'dark' || (p !== 'light' && mq.matches)
       document.documentElement.dataset.theme = dark ? 'dark' : 'light'
-      const meta = document.querySelector('meta[name="theme-color"]')
+      const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
       if (meta) meta.content = dark ? '#1c1c1e' : '#f8f8f9'
       themeBtn.dataset.state = p
       const label = labels[p] ?? p

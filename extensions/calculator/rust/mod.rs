@@ -1,6 +1,6 @@
 //! 有界表达式解析与已确认的历史。仅在执行时保存，预览不落盘。
 use crate::{
-    storage::{DbResult, Store},
+    runtime::storage::{DbResult, Store},
     Category, Hit,
 };
 struct Formula<'a>(&'a [u8]);
@@ -146,7 +146,7 @@ impl Calculator {
 mod tests {
     use super::*;
     #[test]
-    fn vue_cases() {
+    fn evaluates_expressions_and_rejects_invalid_or_standalone_numbers() {
         for (input, expected) in [
             ("1+2", Some("3")),
             ("10+20+30", Some("60")),

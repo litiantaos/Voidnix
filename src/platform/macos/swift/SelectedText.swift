@@ -1,5 +1,5 @@
 import AppKit
-import ApplicationServices
+import Bindings
 
 /// 优先取辅助功能选区。目标不提供文本接口时，只在焦点进程未变的前提下尝试一次复制。
 @MainActor package enum SelectedText {
@@ -18,51 +18,28 @@ import ApplicationServices
         let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid > 0,
         pid != getpid()
       else { return nil }
-      let selected = await Task.detached(priority: .userInitiated) { attribute(pid) }.value
-      guard !Task.isCancelled, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
-      else { return nil }
-      if let selected { return selected.isEmpty ? nil : selected }
-      return await copy(
-        board, focused: { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid },
-        send: {
-          for down in [true, false] {
-            let event = CGEvent(keyboardEventSource: nil, virtualKey: 8, keyDown: down)
-            event?.flags = .maskCommand
-            event?.postToPid(pid)
-          }
-        })
+      let selection = await Task.detached(priority: .userInitiated) { focusedSelection(pid: pid) }
+        .value
+      return await read(
+        board, selection: selection,
+        focused: { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid },
+        send: { ClipboardCommand.copy.send(to: pid) })
     #endif
   }
 
-  private nonisolated static func attribute(_ pid: pid_t) -> String? {
-    let app = AXUIElementCreateApplication(pid)
-    AXUIElementSetMessagingTimeout(app, 0.05)
-    var focused: CFTypeRef?
-    guard
-      AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused)
-        == .success,
-      let focused, CFGetTypeID(focused) == AXUIElementGetTypeID()
-    else { return nil }
-    let element = focused as! AXUIElement
-    AXUIElementSetMessagingTimeout(element, 0.05)
-    var value: CFTypeRef?
-    if AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &value) == .success,
-      value as? String == "AXSecureTextField"
-    {
-      return ""
-    }
-    if AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &value)
-      == .success,
-      let text = value as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    {
-      return text
-    }
-    return nil
-  }
-  /// 限量快照，保留每一项的所有表示。若变化期间还有新写入，禁止覆盖新值。
-  package static func copy(
-    _ board: NSPasteboard, focused: () -> Bool = { true }, send: () -> Void
+  package static func read(
+    _ board: NSPasteboard, selection: AxSelection? = nil, focused: () -> Bool = { true },
+    send: () -> Void
   ) async -> String? {
+    guard !Task.isCancelled, focused() else { return nil }
+    switch selection {
+    case .secure: return nil
+    case .text(let value) where !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
+      return value
+    default: break
+    }
+
+    // 限量快照，保留每一项的所有表示。若变化期间还有新写入，禁止覆盖新值。
     guard copying == nil else { return nil }
     let version = board.changeCount
     let blocked = NSPasteboard.PasteboardType.sensitive

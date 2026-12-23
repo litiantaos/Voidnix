@@ -15,10 +15,10 @@ import tempfile
 import threading
 import time
 
-from signing import sign_archive, test_keys
+from signing import bundle_ids, sign_archive, test_keys
 
 Path = pathlib.Path
-ID = "com.litiantao.voidnix.native.update-trial"
+ID = bundle_ids()["trial"]
 ARCH = "aarch64" if platform.machine() == "arm64" else platform.machine()
 KEY = f"darwin-{ARCH}-native"
 RELEASE = "34.0.0"

@@ -13,6 +13,10 @@ pub mod work;
 pub enum ServiceError {
     #[error("{reason}")]
     Failed { reason: String },
+    #[error("记录无效 (index={index}, child={child:?})")]
+    InvalidRecord { index: u64, child: Option<u64> },
+    #[error("配置已在外部更改")]
+    ConfigChanged { version: Option<Vec<u8>> },
 }
 
 impl From<String> for ServiceError {
@@ -45,8 +49,6 @@ pub async fn run<T: Send + 'static>(
 ) -> ServiceResult<T> {
     Ok(TASKS.spawn(work).await.map_err(|e| e.to_string())??)
 }
-#[path = "../ai/mod.rs"]
-pub mod llm;
 
 pub(crate) fn lock_or_recover<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())

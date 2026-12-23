@@ -4,12 +4,10 @@ mod engine;
 mod policy;
 mod tools;
 
-use crate::runtime::{
-    llm::{self, types::LlmToolCallFunction, LlmMessage, LlmToolCall},
-    TASKS,
-};
+use crate::ai::{self, LlmMessage, LlmToolCall};
+use crate::runtime::TASKS;
 use engine::{
-    cancellation::SessionRegistry,
+    cancellation::Session,
     loop_runner::{run_loop, LoopInput},
     tool_registry::ToolRegistry,
     AgentEvent,
@@ -19,7 +17,6 @@ use tokio::sync::{
     mpsc::{self, Receiver},
     Mutex,
 };
-use tokio_util::sync::CancellationToken;
 
 #[derive(uniffi::Record)]
 pub struct AgentToolHistory {
@@ -51,22 +48,12 @@ fn history(turns: Vec<AgentTurn>) -> Vec<LlmMessage> {
             }
             continue;
         }
-        let mut reply = LlmMessage::assistant(turn.text);
-        reply.content = reply.content.filter(|s| !s.is_empty());
-        reply.tool_calls = Some(
-            turn.tools
-                .iter()
-                .map(|tool| LlmToolCall {
-                    id: tool.id.clone(),
-                    kind: "function".into(),
-                    function: LlmToolCallFunction {
-                        name: tool.name.clone(),
-                        arguments: tool.arguments.clone(),
-                    },
-                })
-                .collect(),
-        );
-        messages.push(reply);
+        let calls = turn
+            .tools
+            .iter()
+            .map(|tool| LlmToolCall::function(&tool.id, &tool.name, &tool.arguments))
+            .collect();
+        messages.push(LlmMessage::assistant_with_tools(turn.text, calls));
         messages.extend(turn.tools.into_iter().map(|t| {
             LlmMessage::tool_result(
                 t.id,
@@ -90,27 +77,13 @@ pub struct AgentRequest {
     pub prompt: String,
     pub search_key: String,
     pub require_approval: bool,
-    pub max_turns: u32,
-    pub max_cpu_seconds: u64,
-    pub max_memory_mb: u64,
-    pub max_open_files: u64,
-    pub execution_timeout: u64,
-    pub max_output_bytes: u32,
+    pub limits: policy::AgentLimits,
 }
 
 impl AgentRequest {
-    fn prepare(
-        self,
-        sessions: &SessionRegistry,
-    ) -> Result<(LoopInput, Receiver<AgentEvent>), String> {
-        let endpoint = llm::validate_ai_request(&self.endpoint, &self.model, &self.api_key)?;
-        let limits = policy::ExecPolicy::resolve(
-            self.max_cpu_seconds,
-            self.max_memory_mb,
-            self.max_open_files,
-            self.execution_timeout,
-            self.max_output_bytes as usize,
-        );
+    fn prepare(self, session: Arc<Session>) -> Result<(LoopInput, Receiver<AgentEvent>), String> {
+        let endpoint = ai::validate_ai_request(&self.endpoint, &self.model, &self.api_key)?;
+        let limits = self.limits.bounded();
         let tools = ToolRegistry::new()
             .register(tools::web_search::WebSearchTool::new(self.search_key))
             .register(tools::run_command::RunCommandTool::new(limits));
@@ -121,13 +94,10 @@ impl AgentRequest {
             model: self.model,
             messages: history(self.messages),
             system_prompt: self.prompt,
-            max_turns: (self.max_turns as usize).clamp(policy::MAX_TURNS.0, policy::MAX_TURNS.1),
-            tools_schema: tools.collect_tools_schema(),
-            tool_registry: Arc::new(tools),
+            max_turns: limits.max_turns as usize,
+            tool_registry: tools,
             channel,
-            cancel: CancellationToken::new(),
-            session_id: SESSION.into(),
-            sessions: sessions.clone(),
+            session,
             require_approval: self.require_approval,
         };
         Ok((input, events))
@@ -280,37 +250,29 @@ impl Feed {
 
 #[derive(uniffi::Object)]
 pub struct AgentJob {
-    sessions: SessionRegistry,
+    session: Arc<Session>,
     feed: Mutex<Feed>,
 }
-
-// 每个任务一个注册表。旧任务的审批与新任务即使同名也不会相互命中。
-const SESSION: &str = "run";
 
 #[uniffi::export]
 impl AgentJob {
     #[uniffi::constructor]
     pub fn new(request: AgentRequest) -> Self {
-        let sessions = SessionRegistry::default();
-        let events = match request.prepare(&sessions) {
+        let session = Arc::new(Session::new());
+        let events = match request.prepare(session.clone()) {
             Ok((input, events)) => {
-                sessions.register(SESSION.into(), input.cancel.clone());
-                let cleanup = sessions.clone();
-                let handle = TASKS.spawn(async move {
-                    run_loop(input).await;
-                    cleanup.unregister(SESSION);
-                });
-                sessions.set_handle(SESSION, handle);
+                session.set_handle(TASKS.spawn(run_loop(input)));
                 events
             }
             Err(message) => {
+                session.finish();
                 let (tx, rx) = tokio::sync::mpsc::channel(1);
                 let _ = tx.try_send(AgentEvent::Error { message });
                 rx
             }
         };
         Self {
-            sessions,
+            session,
             feed: Mutex::new(Feed {
                 events,
                 pending: VecDeque::new(),
@@ -323,10 +285,10 @@ impl AgentJob {
         self.feed.lock().await.next().await
     }
     pub fn approve(&self, id: String, approved: bool) -> bool {
-        self.sessions.respond(SESSION, &id, approved)
+        self.session.respond(&id, approved)
     }
     pub fn cancel(&self) -> bool {
-        self.sessions.cancel(SESSION)
+        self.session.cancel()
     }
 }
 

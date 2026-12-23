@@ -157,7 +157,8 @@ fn finalize(gz: &Path, bin: &Path, expected_sha: &str) -> Result<(), String> {
     }
 
     // gunzip -f：解压并删除 .gz，输出去 .gz 后缀的同名文件
-    let gunzip = std::process::Command::new("gunzip")
+    let gunzip = std::process::Command::new("/usr/bin/gunzip")
+        .env_clear()
         .arg("-f")
         .arg(gz)
         .status()
@@ -186,4 +187,26 @@ fn finalize(gz: &Path, bin: &Path, expected_sha: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::{write::GzEncoder, Compression};
+    use std::{io::Write, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn verified_download_unpacks_to_the_requested_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let gz = dir.path().join("download.gz");
+        let bin = dir.path().join("tool");
+        let mut zip = GzEncoder::new(std::fs::File::create(&gz).unwrap(), Compression::fast());
+        zip.write_all(b"sample").unwrap();
+        zip.finish().unwrap();
+        let hash = crate::runtime::storage::sha256_file(&gz).unwrap();
+        finalize(&gz, &bin, &hash).unwrap();
+        assert!(!gz.exists());
+        assert_eq!(std::fs::read(&bin).unwrap(), b"sample");
+        assert_eq!(bin.metadata().unwrap().permissions().mode() & 0o777, 0o755);
+    }
 }

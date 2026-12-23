@@ -1,23 +1,27 @@
 //! AI 网关服务器:Anthropic Messages / Responses / Chat Completions 三协议直通反向代理。
 //!
-//! 路由 = 请求体 `model` 字段 → 提供商;每提供商多 Key 轮换(429/401/403/503/529 换下一把重发,
+//! 路由 = 协议和归一化模型名 → 唯一提供商;每提供商多 Key 轮换(429/401/403/503/529 换下一把重发,
 //! lastGood 粘性优先)。请求体整体缓冲以支持换 Key 重放,响应(SSE 流式)透传不落盘。
 //! 本模块持有词汇(Protocol、路由表)与 Gateway 状态机、轮换策略、HTTP 骨架与 proxy
 //! 主流程;请求体读改与错误语义翻译纯函数在 normalize,2xx 流守护与尾部哨兵在 guard,
-//! 快照持久化与排障日志在 state。
+//! 排障日志在 state。
 
-use super::guard::{GuardCommit, GuardCtx, GuardStream};
+use super::guard::{GuardCommit, GuardStream};
 use super::normalize::{
     consumer_from_key, extract_model, norm_model, normalize_body, quota_exhausted, session_hash,
     too_long_rewrite, QUOTA_COOLDOWN,
 };
+use super::state::Event;
+use crate::ai::{api_url, ProviderEndpoints, CHAT_PATH};
+use crate::runtime::lock_or_recover;
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::Router;
-use futures_util::{Stream, StreamExt};
+use futures_util::StreamExt;
+use reqwest::Url;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -48,14 +52,91 @@ pub struct GatewayKey {
 pub struct GatewayRoute {
     pub provider_id: String,
     pub name: String,
-    /// Anthropic Messages 线协议端点(空 = 该提供商不支持 /v1/messages 直通)
-    pub anthropic_url: String,
-    /// Responses 线协议端点(空 = 该提供商不支持 /v1/responses 直通)
-    pub responses_url: String,
-    /// Chat Completions 线协议端点(空 = 该提供商不支持 /v1/chat/completions 直通)
-    pub chat_url: String,
+    pub endpoints: ProviderEndpoints,
     pub models: Vec<String>,
     pub keys: Vec<GatewayKey>,
+}
+
+/// 候选只存提供商下标，随整张路由表一起替换。模型展示仍沿用配置顺序。
+#[derive(Default)]
+pub(super) struct Routes {
+    providers: Vec<GatewayRoute>,
+    owners: HashMap<String, Vec<usize>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum RouteError {
+    Unknown,
+    MissingEndpoint,
+    Conflict,
+}
+
+impl From<Vec<GatewayRoute>> for Routes {
+    fn from(mut providers: Vec<GatewayRoute>) -> Self {
+        let mut owners: HashMap<String, Vec<usize>> = HashMap::new();
+        for (index, provider) in providers.iter_mut().enumerate() {
+            // 同一提供商内的裸名和长上下文写法只列一次。
+            provider.models.retain(|model| {
+                let ids = owners.entry(norm_model(model).to_owned()).or_default();
+                if ids.last() == Some(&index) {
+                    return false;
+                }
+                ids.push(index);
+                true
+            });
+        }
+        Self { providers, owners }
+    }
+}
+
+impl Routes {
+    pub(super) fn resolve(&self, protocol: Protocol, model: &str) -> Result<usize, RouteError> {
+        self.upstream(protocol, model).map(|(id, _)| id)
+    }
+
+    fn upstream(&self, protocol: Protocol, model: &str) -> Result<(usize, &Url), RouteError> {
+        let Some(ids) = self.owners.get(norm_model(model)) else {
+            return Err(RouteError::Unknown);
+        };
+        let mut matches = ids.iter().filter_map(|&id| {
+            protocol
+                .upstream_base(&self.providers[id])
+                .map(|base| (id, base))
+        });
+        match (matches.next(), matches.next()) {
+            (None, _) => Err(RouteError::MissingEndpoint),
+            (Some(found), None) => Ok(found),
+            _ => Err(RouteError::Conflict),
+        }
+    }
+
+    pub(super) fn models(&self) -> impl Iterator<Item = (usize, &GatewayRoute, &str)> {
+        self.providers
+            .iter()
+            .enumerate()
+            .flat_map(|(id, route)| route.models.iter().map(move |m| (id, route, m.as_str())))
+    }
+
+    pub(super) fn available(
+        &self,
+        protocol: Protocol,
+    ) -> impl Iterator<Item = (&GatewayRoute, &str)> {
+        self.models()
+            .filter(move |&(id, _, model)| self.resolve(protocol, model) == Ok(id))
+            .map(|(_, route, model)| (route, model))
+    }
+
+    fn available_models(&self, protocol: Protocol) -> String {
+        let names: Vec<_> = self
+            .available(protocol)
+            .map(|(_, model)| norm_model(model))
+            .collect();
+        if names.is_empty() {
+            "（无可用模型）".to_owned()
+        } else {
+            names.join(", ")
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -71,7 +152,7 @@ pub struct GatewayStatus {
 pub struct Gateway {
     port: u16,
     /// 路由表快照:换表时整体替换 Arc,读侧 clone 一个 Arc 零深拷贝(表含全部 Key 字符串)
-    routes: RwLock<Arc<Vec<GatewayRoute>>>,
+    routes: RwLock<Arc<Routes>>,
     /// 提供商 → 上次成功 Key 下标;粘性优先复用,避免每次都撞已满的 Key
     last_good: Mutex<HashMap<String, usize>>,
     /// 轮换失败的 Key 冷却表 (provider, idx) → 解禁时刻;冷却中的 Key 排队尾,
@@ -84,10 +165,8 @@ pub struct Gateway {
     bind_error: RwLock<Option<String>>,
     /// 启停串行锁:bind 是 async,与并发的 sync 调用竞态会双 bind 撞自己端口
     lifecycle: tokio::sync::Mutex<()>,
-    /// 排障日志目录(扩展数据目录,update/restore 时注入);None = 冷启动窗口,日志丢弃
-    pub(super) log_dir: RwLock<Option<PathBuf>>,
-    /// 日志追加串行锁:proxy 多并发,防交错
-    pub(super) log_lock: Mutex<()>,
+    /// 未设置目录时跳过日志，同一把锁串行化目录更新、追加和轮转。
+    pub(super) log_dir: Mutex<Option<PathBuf>>,
     /// 使用事件流(内存,重启清零;见 usage 模块)
     pub(super) usage: super::usage::UsageTable,
 }
@@ -128,17 +207,17 @@ impl Gateway {
     pub async fn update(
         self: &Arc<Self>,
         enabled: bool,
-        routes: Vec<GatewayRoute>,
+        routes: Routes,
         dir: &Path,
     ) -> Result<(), String> {
         let _guard = self.lifecycle.lock().await;
-        *self.log_dir.write().unwrap() = Some(dir.to_owned());
+        *lock_or_recover(&self.log_dir) = Some(dir.to_owned());
         // 换表才清按 (provider, idx) 记录的运行时状态:Key 增删/重排后同一 idx 指向
         // 不同 Key,冷却/亲和/粘性继续沿用会错位对象。同表重推(改开关/别名等无关
         // 配置触发的 sync)不清——亲和清空 = 活跃会话丢 Key 粘性,上游 prompt cache
         // 按 Key 隔离,换 Key 即前缀 cache 作废全价重算,代价远超一次成功请求。
         // usage 刻意不在清表之列:统计是历史事实,无 idx 错位语义
-        if **self.routes.read().unwrap() != routes {
+        if self.routes.read().unwrap().providers != routes.providers {
             self.cooldowns.lock().unwrap().clear();
             self.affinity.lock().unwrap().clear();
             self.last_good.lock().unwrap().clear();
@@ -208,7 +287,7 @@ impl Gateway {
     }
 
     /// 读侧快照:clone Arc 零深拷贝
-    fn routes_snapshot(&self) -> Arc<Vec<GatewayRoute>> {
+    fn routes_snapshot(&self) -> Arc<Routes> {
         Arc::clone(&self.routes.read().unwrap())
     }
 
@@ -221,7 +300,7 @@ impl Gateway {
                 .as_ref()
                 .is_some_and(|h| !h.is_finished()),
             port: self.port,
-            route_count: self.routes_snapshot().len(),
+            route_count: self.routes_snapshot().providers.len(),
             bind_error: self.bind_error.read().unwrap().clone(),
         }
     }
@@ -312,15 +391,14 @@ impl Gateway {
     pub(super) fn new(port: u16) -> Self {
         Gateway {
             port,
-            routes: RwLock::new(Arc::new(Vec::new())),
+            routes: RwLock::default(),
             last_good: Mutex::new(HashMap::new()),
             cooldowns: Mutex::new(HashMap::new()),
             affinity: Mutex::new(HashMap::new()),
             task: Mutex::new(None),
             bind_error: RwLock::new(None),
             lifecycle: tokio::sync::Mutex::new(()),
-            log_dir: RwLock::new(None),
-            log_lock: Mutex::new(()),
+            log_dir: Mutex::new(None),
             usage: super::usage::UsageTable::default(),
         }
     }
@@ -348,7 +426,7 @@ async fn serve_until_exit(listener: TcpListener, gateway: Arc<Gateway>) {
         .route("/v1/responses", post(proxy_responses))
         .route("/responses", post(proxy_responses))
         .route("/v1/chat/completions", post(proxy_chat))
-        .route("/chat/completions", post(proxy_chat))
+        .route(CHAT_PATH, post(proxy_chat))
         // 部分客户端在发起请求前先列出可用模型。
         .route("/v1/models", get(list_models))
         .route("/health", get(health))
@@ -362,37 +440,28 @@ async fn health(State(g): State<Arc<Gateway>>) -> Response {
     let routes = g.routes_snapshot();
     let body = format!(
         "ok (providers: {}, models: {})",
-        routes.len(),
-        routes.iter().map(|r| r.models.len()).sum::<usize>()
+        routes.providers.len(),
+        routes.models().count()
     );
     plain_response(StatusCode::OK, body)
 }
 
-/// GET /v1/models:可用模型清单(全部可路由模型,跨协议并集)
+/// 跨协议并集。只列出至少有一个协议能唯一指向该提供商的模型。
 async fn list_models(State(g): State<Arc<Gateway>>) -> Response {
     let routes = g.routes_snapshot();
-    let data: Vec<serde_json::Value> = routes
-        .iter()
-        .flat_map(|r| r.models.iter().map(|m| norm_model(m)))
-        .map(|id| {
-            serde_json::json!({ "id": id, "object": "model", "owned_by": r_owned(routes.as_slice(), id) })
+    let data: Vec<_> = routes.models()
+        .filter(|&(id, _, model)| {
+            [Protocol::Anthropic, Protocol::Chat, Protocol::Responses].into_iter()
+                .any(|protocol| routes.resolve(protocol, model) == Ok(id))
+        })
+        .map(|(_, route, model)| {
+            serde_json::json!({ "id": norm_model(model), "object": "model", "owned_by": route.name })
         })
         .collect();
-    let payload = serde_json::json!({ "object": "list", "data": data });
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(axum::http::header::CONTENT_TYPE, "application/json")
-        .body(Body::from(payload.to_string()))
-        .unwrap_or_else(|_| empty_error())
-}
-
-/// 模型 → 提供商名(/v1/models 的 owned_by)
-fn r_owned<'a>(routes: &'a [GatewayRoute], model: &str) -> &'a str {
-    routes
-        .iter()
-        .find(|r| r.models.iter().any(|m| norm_model(m) == model))
-        .map(|r| r.name.as_str())
-        .unwrap_or("")
+    json_response(
+        StatusCode::OK,
+        serde_json::json!({ "object": "list", "data": data }),
+    )
 }
 
 async fn proxy_anthropic(State(g): State<Arc<Gateway>>, req: Request) -> Response {
@@ -425,11 +494,11 @@ impl Protocol {
         }
     }
 
-    fn upstream_base(self, route: &GatewayRoute) -> &str {
+    fn upstream_base(self, route: &GatewayRoute) -> Option<&Url> {
         match self {
-            Protocol::Anthropic => &route.anthropic_url,
-            Protocol::Responses => &route.responses_url,
-            Protocol::Chat => &route.chat_url,
+            Protocol::Anthropic => route.endpoints.anthropic.as_ref(),
+            Protocol::Responses => route.endpoints.responses.as_ref(),
+            Protocol::Chat => route.endpoints.chat.as_ref(),
         }
     }
 
@@ -440,33 +509,22 @@ impl Protocol {
     }
 }
 
-/// 上游 URL 拼接:剥客户端 /v1 前缀(服务端地址可能已包含 /v1)+ 端点尾缀防重
-/// (表单示例是完整端点如 `.../v1/responses`,基目录拼 `/responses` 会双路径)
-fn join_upstream_url(protocol: Protocol, base: &str, path_and_query: &str) -> String {
-    let stripped = match protocol {
-        // Anthropic 端点惯例不带 /v1,客户端路径原样;但端点若以 /v1 结尾则剥掉防 /v1/v1
-        Protocol::Anthropic => path_and_query,
-        _ => path_and_query.strip_prefix("/v1").unwrap_or(path_and_query),
+/// 路由只接受注册过的路径。保留 Anthropic 的 /v1，其他协议使用提供商的版本前缀。
+fn join_upstream_url(protocol: Protocol, base: &Url, uri: &Uri) -> Url {
+    let path = uri.path();
+    let path = match protocol {
+        Protocol::Anthropic if !base.path().trim_end_matches('/').ends_with("/v1") => path,
+        _ => path.strip_prefix("/v1").unwrap_or(path),
     };
-    let mut base = base.trim_end_matches('/');
-    match protocol {
-        Protocol::Anthropic => {
-            if base.ends_with("/v1") {
-                base = &base[..base.len() - 3];
-            }
-        }
-        Protocol::Responses => {
-            if base.ends_with("/responses") {
-                base = &base[..base.len() - "/responses".len()];
-            }
-        }
-        Protocol::Chat => {
-            if let Some(stripped_base) = base.strip_suffix("/chat/completions") {
-                base = stripped_base;
-            }
+    let mut url = api_url(base, path);
+    if let Some(query) = uri.query() {
+        if let Some(existing) = base.query().filter(|q| !q.is_empty()) {
+            url.set_query(Some(&format!("{existing}&{query}")));
+        } else {
+            url.set_query(Some(query));
         }
     }
-    format!("{base}{stripped}")
+    url
 }
 
 pub(super) async fn proxy(g: Arc<Gateway>, protocol: Protocol, req: Request) -> Response {
@@ -485,10 +543,7 @@ pub(super) async fn proxy(g: Arc<Gateway>, protocol: Protocol, req: Request) -> 
     };
 
     let Some(model) = extract_model(&body) else {
-        g.log_gateway(
-            "route",
-            &format!("{} {} 缺少 model 字段", parts.method, parts.uri.path()),
-        );
+        g.log_gateway(Event::MissingModel);
         return error_response(
             StatusCode::BAD_REQUEST,
             "invalid_request_error",
@@ -497,64 +552,42 @@ pub(super) async fn proxy(g: Arc<Gateway>, protocol: Protocol, req: Request) -> 
         );
     };
 
-    let session = session_hash(&body);
-
     let routes = g.routes_snapshot();
-    let Some(route) = find_route(&routes, &model) else {
-        g.log_gateway(
-            "route",
-            &format!(
-                "{} {} · 未知模型 {model} · 可用: {}",
-                parts.method,
-                parts.uri.path(),
-                available_models(&routes, protocol)
-            ),
-        );
-        return error_response(
-            StatusCode::NOT_FOUND,
-            "invalid_request_error",
-            &format!(
-                "未知模型 {model},网关可用: {}",
-                available_models(&routes, protocol)
-            ),
-            protocol,
-        );
+    let (id, base) = match routes.upstream(protocol, &model) {
+        Ok(found) => found,
+        Err(failure) => {
+            let (event, status, message) = match failure {
+                RouteError::Unknown => (
+                    Event::UnknownModel,
+                    StatusCode::NOT_FOUND,
+                    format!(
+                        "未知模型 {model}，网关可用模型为 {}",
+                        routes.available_models(protocol)
+                    ),
+                ),
+                RouteError::MissingEndpoint => (
+                    Event::MissingEndpoint,
+                    StatusCode::NOT_FOUND,
+                    format!("模型 {model} 未配置 {} 协议端点", protocol.wire()),
+                ),
+                RouteError::Conflict => (
+                    Event::ModelConflict,
+                    StatusCode::CONFLICT,
+                    format!(
+                        "模型 {model} 在多个提供商的 {} 协议中重名，请在 AI 提供商中消除冲突",
+                        protocol.wire()
+                    ),
+                ),
+            };
+            g.log_gateway(event);
+            return error_response(status, "invalid_request_error", &message, protocol);
+        }
     };
-
-    let base = protocol.upstream_base(route);
-    if base.trim().is_empty() {
-        g.log_gateway(
-            "route",
-            &format!(
-                "{} {} · {} 未声明 {:?} 协议端点",
-                parts.method,
-                parts.uri.path(),
-                route.name,
-                protocol
-            ),
-        );
-        return error_response(
-            StatusCode::NOT_FOUND,
-            "invalid_request_error",
-            &format!(
-                "提供商 {} 未声明该协议端点(在 AI 提供商中补全 URL)",
-                route.name
-            ),
-            protocol,
-        );
-    }
-
-    // 请求体归一:剥 [Nm] 后缀 + Anthropic 面注入 thinking disabled + GLM effort 翻译
-    // + 输出预算下限。路由命中后才执行——未知模型/缺端点的请求直接拒绝,不为其
-    // 支付归一成本(GLM 面含全量建树)
+    let route = &routes.providers[id];
+    let session = session_hash(&body);
     let body = normalize_body(protocol, &model, body);
 
-    let path_and_query = parts
-        .uri
-        .path_and_query()
-        .map(|pq| pq.as_str().to_string())
-        .unwrap_or_default();
-    let url = join_upstream_url(protocol, base, &path_and_query);
+    let url = join_upstream_url(protocol, base, &parts.uri);
     let headers = forward_headers(&parts.headers, body.len());
 
     let order = g.key_order(route, session);
@@ -566,7 +599,7 @@ pub(super) async fn proxy(g: Arc<Gateway>, protocol: Protocol, req: Request) -> 
         let idx = order[i];
         let key = &route.keys[idx];
         let mut req = crate::http::stream_client()
-            .post(&url)
+            .post(url.clone())
             .headers(headers.clone())
             .bearer_auth(&key.api_key);
         if protocol.dual_auth() {
@@ -574,12 +607,9 @@ pub(super) async fn proxy(g: Arc<Gateway>, protocol: Protocol, req: Request) -> 
         }
         let resp = req.body(body.clone()).send().await;
         match resp {
-            Err(e) => {
-                log::warn!("[ai-gateway] {} · {}: 网络错误 {e}", route.name, key.label);
-                g.log_gateway(
-                    "net",
-                    &format!("{model} · {} · {}: {e}", route.name, key.label),
-                );
+            Err(_) => {
+                log::warn!("[ai-gateway] 网络错误");
+                g.log_gateway(Event::Network);
                 i += 1;
                 continue;
             }
@@ -604,49 +634,23 @@ pub(super) async fn proxy(g: Arc<Gateway>, protocol: Protocol, req: Request) -> 
                         .map_or(if quota { QUOTA_COOLDOWN } else { KEY_COOLDOWN }, |d| {
                             d.max(if quota { QUOTA_COOLDOWN } else { KEY_COOLDOWN })
                         });
-                    let snippet = cached
-                        .as_ref()
-                        .map(|b| {
-                            String::from_utf8_lossy(b)
-                                .chars()
-                                .take(160)
-                                .collect::<String>()
-                        })
-                        .unwrap_or_default();
-                    g.log_gateway(
-                        "upstream",
-                        &format!(
-                            "{model} · {} · {}: {status}{quota_tag} {snippet}",
-                            route.name,
-                            key.label,
-                            quota_tag = if quota { " quota" } else { "" }
-                        ),
-                    );
+                    g.log_gateway(Event::Upstream { status, quota });
                     // 无下家可换时的原地重试(冷却前:重试成功则 Key 无罪,不进冷却)
                     if i + 1 == order.len() && retry_round < INPLACE_RETRIES {
                         if let Some(wait) =
                             inplace_retry_wait(status, quota, retry_after, retry_round)
                         {
-                            g.log_gateway(
-                                "retry",
-                                &format!(
-                                    "{model} · {} · {}: {status} 原地重试(第 {} 轮,等 {}s)",
-                                    route.name,
-                                    key.label,
-                                    retry_round + 1,
-                                    wait.as_secs()
-                                ),
-                            );
+                            g.log_gateway(Event::Retry {
+                                status,
+                                round: retry_round + 1,
+                                wait_secs: wait.as_secs(),
+                            });
                             tokio::time::sleep(wait).await;
                             retry_round += 1;
                             continue;
                         }
                     }
-                    log::warn!(
-                        "[ai-gateway] {} · {}: {status},换下一把 Key",
-                        route.name,
-                        key.label
-                    );
+                    log::warn!("[ai-gateway] 上游返回 {status}，轮换 Key");
                     g.mark_good(&route.provider_id, None);
                     g.mark_cool(
                         &route.provider_id,
@@ -673,12 +677,7 @@ pub(super) async fn proxy(g: Arc<Gateway>, protocol: Protocol, req: Request) -> 
                         idx,
                         session,
                     };
-                    let guard = GuardCtx {
-                        commit,
-                        sentinel: (protocol == Protocol::Anthropic)
-                            .then(|| (model.clone(), route.name.clone())),
-                    };
-                    return stream_response(r, Some(guard)).await;
+                    return stream_response(r, commit, protocol);
                 }
                 // 非轮换错误(如模型名 400)回传客户端:Key 本身没坏不轮换,但必须落
                 // 日志——CC 报 unavailable 而网关日志为空的盲区即此处。错误体很小,
@@ -694,17 +693,11 @@ pub(super) async fn proxy(g: Arc<Gateway>, protocol: Protocol, req: Request) -> 
                     .unwrap_or("application/json")
                     .to_string();
                 let buf = read_capped(r, MAX_ERROR_BODY).await.unwrap_or_default();
-                g.log_gateway(
-                    "errpass",
-                    &format!("{model} · {}: {status} 透传(不轮换)", route.name),
-                );
+                g.log_gateway(Event::Forward(status));
                 // 上下文超长语义翻译:命中厂商超长文案(尤其中文)改写为协议标准错误,
                 // CC 识别后自动 compact;原文案 CC 认不了,直接报错停会话
                 if let Some((status, payload)) = too_long_rewrite(protocol, &buf) {
-                    g.log_gateway(
-                        "toolong",
-                        &format!("{model} · {}: 已翻译超长错误", route.name),
-                    );
+                    g.log_gateway(Event::TooLong);
                     return json_response(status, payload);
                 }
                 return Response::builder()
@@ -718,17 +711,14 @@ pub(super) async fn proxy(g: Arc<Gateway>, protocol: Protocol, req: Request) -> 
 
     if let Some((status, buf)) = last_error {
         // 回放最后一个上游错误(429 等),客户端能看到真实原因
-        g.log_gateway("replay", &format!("{model} · {} 回放 {status}", route.name));
+        g.log_gateway(Event::Replay(status));
         return Response::builder()
             .status(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY))
             .header(axum::http::header::CONTENT_TYPE, "application/json")
             .body(Body::from(buf))
             .unwrap_or_else(|_| empty_error());
     }
-    g.log_gateway(
-        "exhaust",
-        &format!("{model} · {} 的全部 Key 均不可用(网络错误)", route.name),
-    );
+    g.log_gateway(Event::Exhausted);
     error_response(
         StatusCode::BAD_GATEWAY,
         "api_error",
@@ -740,10 +730,12 @@ pub(super) async fn proxy(g: Arc<Gateway>, protocol: Protocol, req: Request) -> 
     )
 }
 
-/// 透传上游响应:状态 + 头(剥跳-by-hop)原样,SSE 字节流直 pipe。
-/// guard = Some 的 2xx 流经 GuardStream 守护(流完整才提交粘性/亲和,哨兵判异常注入
-/// 错误事件);None(错误透传)裸 pipe
-async fn stream_response(upstream: reqwest::Response, guard: Option<GuardCtx>) -> Response {
+/// 成功响应透传状态、头和数据流，仅 Anthropic SSE 检查流尾。
+fn stream_response(
+    upstream: reqwest::Response,
+    commit: GuardCommit,
+    protocol: Protocol,
+) -> Response {
     let status = upstream.status();
     // 上游响应头原样透传(content-type 区分 JSON/SSE,request-id 等客户端依赖;
     // 此前遗漏透传致全部头丢失——SSE 客户端宽松解析无感,非流式 JSON 客户端解析失败)
@@ -758,16 +750,11 @@ async fn stream_response(upstream: reqwest::Response, guard: Option<GuardCtx>) -
         .get(axum::http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.contains("text/event-stream"));
-    let stream = upstream.bytes_stream();
-    let stream: Box<dyn Stream<Item = std::io::Result<Bytes>> + Send + Unpin> = match guard {
-        Some(ctx) => {
-            let meta = if is_sse { ctx.sentinel } else { None };
-            Box::new(GuardStream::new(stream, ctx.commit, meta))
-        }
-        None => {
-            Box::new(stream.map(|chunk| chunk.map_err(|e| std::io::Error::other(e.to_string()))))
-        }
-    };
+    let stream = GuardStream::new(
+        upstream.bytes_stream(),
+        commit,
+        protocol == Protocol::Anthropic && is_sse,
+    );
     builder
         // hyper 对无 content-length 的流式体自动 chunked,与上游传输语义一致
         .body(Body::from_stream(stream))
@@ -828,29 +815,6 @@ fn is_hop_by_hop(name: &str) -> bool {
     )
 }
 
-/// 路由匹配:模型名经 norm_model 双向归一后比对([Nm] 后缀容差,归一在 normalize)
-fn find_route<'a>(routes: &'a [GatewayRoute], model: &str) -> Option<&'a GatewayRoute> {
-    let target = norm_model(model);
-    routes
-        .iter()
-        .find(|r| r.models.iter().any(|m| norm_model(m) == target))
-}
-
-fn available_models(routes: &[GatewayRoute], protocol: Protocol) -> String {
-    let mut names: Vec<&str> = Vec::new();
-    for r in routes {
-        if protocol.upstream_base(r).trim().is_empty() {
-            continue;
-        }
-        names.extend(r.models.iter().map(|m| norm_model(m)));
-    }
-    if names.is_empty() {
-        "（无——请在 AI 提供商中声明对应端点）".to_string()
-    } else {
-        names.join(", ")
-    }
-}
-
 // ─── 响应构造 ─────────────────────────────────────────────
 
 fn error_response(status: StatusCode, kind: &str, message: &str, protocol: Protocol) -> Response {
@@ -899,6 +863,7 @@ fn empty_error() -> Response {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::extensions::ai_gateway::state::LOG_NAME;
 
     pub(in crate::extensions::ai_gateway) fn route(
         id: &str,
@@ -908,9 +873,10 @@ pub(super) mod tests {
         GatewayRoute {
             provider_id: id.to_string(),
             name: id.to_string(),
-            anthropic_url: anthropic.to_string(),
-            responses_url: String::new(),
-            chat_url: String::new(),
+            endpoints: ProviderEndpoints {
+                anthropic: (!anthropic.is_empty()).then(|| Url::parse(anthropic).unwrap()),
+                ..Default::default()
+            },
             models: models.iter().map(|s| s.to_string()).collect(),
             keys: vec![GatewayKey {
                 label: "k1".into(),
@@ -921,34 +887,55 @@ pub(super) mod tests {
 
     #[test]
     fn find_route_matches_with_1m_tolerance() {
-        let routes = vec![route(
+        let routes = Routes::from(vec![route(
             "zhipu",
             "https://x.cn/api/anthropic",
             &["glm-5.3[1m]"],
-        )];
-        assert!(find_route(&routes, "glm-5.3").is_some());
-        assert!(find_route(&routes, "glm-5.3[1m]").is_some());
-        assert!(find_route(&routes, "glm-5.3-flash").is_none());
+        )]);
+        let find = |name| routes.resolve(Protocol::Anthropic, name);
+        assert_eq!(find("glm-5.3"), Ok(0));
+        assert_eq!(find("glm-5.3[1m]"), Ok(0));
+        assert_eq!(find("glm-5.3-flash"), Err(RouteError::Unknown));
     }
 
     #[test]
     fn upstream_base_selects_per_protocol() {
         let r = GatewayRoute {
-            anthropic_url: "https://a".into(),
-            responses_url: "https://r".into(),
-            chat_url: "https://c".into(),
+            endpoints: ProviderEndpoints {
+                anthropic: Some(Url::parse("https://a").unwrap()),
+                responses: Some(Url::parse("https://r").unwrap()),
+                chat: Some(Url::parse("https://c").unwrap()),
+            },
             ..route("x", "", &[])
         };
-        assert_eq!(Protocol::Anthropic.upstream_base(&r), "https://a");
-        assert_eq!(Protocol::Responses.upstream_base(&r), "https://r");
-        assert_eq!(Protocol::Chat.upstream_base(&r), "https://c");
+        assert_eq!(
+            Protocol::Anthropic.upstream_base(&r),
+            Some(&Url::parse("https://a").unwrap())
+        );
+        assert_eq!(
+            Protocol::Responses.upstream_base(&r),
+            Some(&Url::parse("https://r").unwrap())
+        );
+        assert_eq!(
+            Protocol::Chat.upstream_base(&r),
+            Some(&Url::parse("https://c").unwrap())
+        );
+    }
+
+    fn upstream_url(protocol: Protocol, base: &str, path: &str) -> String {
+        join_upstream_url(
+            protocol,
+            &crate::http::validate_endpoint_url(base).unwrap(),
+            &path.parse().unwrap(),
+        )
+        .into()
     }
 
     #[test]
     fn upstream_path_avoids_duplicate_v1() {
         // Chat/Responses 端点自带 /v1:客户端 /v1/chat/completions → 端点 + /chat/completions
         assert_eq!(
-            join_upstream_url(
+            upstream_url(
                 Protocol::Chat,
                 "https://api.example.com/v1",
                 "/v1/chat/completions?x=1"
@@ -957,7 +944,7 @@ pub(super) mod tests {
         );
         // 客户端路径不带 /v1(base_url 已含)同样正确
         assert_eq!(
-            join_upstream_url(
+            upstream_url(
                 Protocol::Chat,
                 "https://api.example.com/v1",
                 "/chat/completions"
@@ -967,10 +954,30 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn upstream_queries_preserve_both_sides_and_the_encoded_path() {
+        assert_eq!(
+            upstream_url(
+                Protocol::Anthropic,
+                "http://[::1]:8070/api%2Fv1/v1/?project=a%2Bb#ignore",
+                "/v1/messages/count_tokens?beta=x&beta=y"
+            ),
+            "http://[::1]:8070/api%2Fv1/v1/messages/count_tokens?project=a%2Bb&beta=x&beta=y"
+        );
+        assert_eq!(
+            upstream_url(
+                Protocol::Chat,
+                "https://api.example.com:443/v1/chat/completions/?v=1",
+                "/chat/completions"
+            ),
+            "https://api.example.com/v1/chat/completions?v=1"
+        );
+    }
+
+    #[test]
     fn join_upstream_url_dedups_endpoint_suffixes() {
         // 表单示例是完整端点:基目录拼接会双路径,防重剥掉端点尾部
         assert_eq!(
-            join_upstream_url(
+            upstream_url(
                 Protocol::Responses,
                 "https://api.example.com/v1/responses",
                 "/v1/responses"
@@ -978,7 +985,7 @@ pub(super) mod tests {
             "https://api.example.com/v1/responses"
         );
         assert_eq!(
-            join_upstream_url(
+            upstream_url(
                 Protocol::Chat,
                 "https://x.com/v1/chat/completions",
                 "/v1/chat/completions"
@@ -987,7 +994,7 @@ pub(super) mod tests {
         );
         // Anthropic 端点带 /v1 的自然写法:剥掉防 /v1/v1/messages
         assert_eq!(
-            join_upstream_url(
+            upstream_url(
                 Protocol::Anthropic,
                 "https://api.anthropic.com/v1",
                 "/v1/messages"
@@ -996,7 +1003,7 @@ pub(super) mod tests {
         );
         // 常规基目录不受影响
         assert_eq!(
-            join_upstream_url(
+            upstream_url(
                 Protocol::Anthropic,
                 "https://open.bigmodel.cn/api/anthropic",
                 "/v1/messages"
@@ -1176,9 +1183,13 @@ pub(super) mod tests {
             ],
             ..route("zhipu", "", &[])
         };
-        g.update(false, vec![multi.clone()], &dir).await.unwrap();
+        g.update(false, vec![multi.clone()].into(), &dir)
+            .await
+            .unwrap();
         g.bind_session(42, "zhipu", 1);
-        g.update(false, vec![multi.clone()], &dir).await.unwrap();
+        g.update(false, vec![multi.clone()].into(), &dir)
+            .await
+            .unwrap();
         assert_eq!(
             g.key_order(&multi, Some(42)),
             vec![1, 0],
@@ -1195,7 +1206,7 @@ pub(super) mod tests {
                 api_key: "9".into(),
             },
         );
-        g.update(false, vec![changed], &dir).await.unwrap();
+        g.update(false, vec![changed].into(), &dir).await.unwrap();
         assert_eq!(g.key_order(&multi, Some(42)), vec![0, 1], "换表清亲和");
         assert_eq!(g.usage_snapshot().len(), 1, "换表保留使用统计");
         let _ = std::fs::remove_dir_all(&dir);
@@ -1239,7 +1250,7 @@ pub(super) mod tests {
         routes: Vec<GatewayRoute>,
     ) -> Arc<Gateway> {
         let g = Arc::new(Gateway::bare());
-        *g.routes.write().unwrap() = Arc::new(routes);
+        *g.routes.write().unwrap() = Arc::new(routes.into());
         g
     }
 
@@ -1252,12 +1263,69 @@ pub(super) mod tests {
             .unwrap()
     }
 
+    #[tokio::test]
+    async fn same_name_routes_by_protocol_and_rejects_ambiguity_after_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = Arc::default();
+        let b = Arc::default();
+        let chat = spawn_upstream(200, b"{}", vec![], Arc::clone(&a)).await;
+        let messages = spawn_upstream(200, b"{}", vec![], Arc::clone(&b)).await;
+        let mut first = route("A", "", &["shared", "shared[1m]"]);
+        first.endpoints.chat = Some(Url::parse(&chat).unwrap());
+        let second = route("B", &messages, &["shared[2m]", "unique"]);
+        let gateway = gateway_with(vec![first.clone(), second.clone()]);
+        let post = || anthropic_post(r#"{"model":"shared[1m]","messages":[]}"#);
+        let send = || proxy(gateway.clone(), Protocol::Anthropic, post());
+        assert_eq!(send().await.status(), StatusCode::OK);
+        assert!(a.lock().unwrap().is_empty());
+        let received = b.lock().unwrap().pop().unwrap();
+        assert_eq!(extract_model(&received).as_deref(), Some("shared"));
+
+        let list = list_models(State(gateway.clone())).await;
+        let bytes = axum::body::to_bytes(list.into_body(), MAX_BODY_BYTES)
+            .await
+            .unwrap();
+        let list: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let items = list["data"].as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0]["owned_by"], "A");
+        assert_eq!(items[1]["owned_by"], "B");
+
+        first.endpoints.anthropic = first.endpoints.chat.clone();
+        let mut providers = vec![first, second];
+        for _ in 0..2 {
+            providers.reverse();
+            gateway
+                .update(false, providers.clone().into(), dir.path())
+                .await
+                .unwrap();
+            let response = send().await;
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+            let bytes = axum::body::to_bytes(response.into_body(), MAX_ERROR_BODY)
+                .await
+                .unwrap();
+            let error: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(error["type"], "error");
+            assert!(error["error"]["message"].as_str().unwrap().contains("重名"));
+            let routes = gateway.routes_snapshot();
+            assert_eq!(routes.available_models(Protocol::Anthropic), "unique");
+            assert_eq!(routes.available_models(Protocol::Chat), "shared");
+        }
+        assert!(a.lock().unwrap().is_empty() && b.lock().unwrap().is_empty());
+        assert_eq!(gateway.usage_snapshot().len(), 1);
+        let log = std::fs::read_to_string(dir.path().join(LOG_NAME)).unwrap();
+        assert_eq!(log.lines().count(), 2);
+        assert!(log
+            .lines()
+            .all(|line| line.ends_with("] route model_conflict")));
+    }
+
     /// 配额文案 → 30min 长冷却 + 禁原地重试(轮换策略端到端接线:词表判定在
     /// normalize 单测覆盖,此处验证 proxy 主流程消费判定结果)
     #[tokio::test]
     async fn quota_wording_gets_long_cooldown_without_inplace_retry() {
         let quota_body: &'static [u8] =
-            r#"{"error":{"message":"已达到今日额度上限,今日额度已用完"}}"#.as_bytes();
+            r#"{"error":{"message":"已达到今日额度上限,今日额度已用完 PRIVATE-echo"}}"#.as_bytes();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let base = spawn_upstream(
             429,
@@ -1266,7 +1334,14 @@ pub(super) mod tests {
             Arc::clone(&seen),
         )
         .await;
-        let g = gateway_with(vec![route("plain", &base, &["glm-5.3"])]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut provider = route("plain", &base, &["glm-5.3"]);
+        provider.name = "PRIVATE-provider".into();
+        provider.keys[0].label = "PRIVATE-label".into();
+        let g = gateway_with(vec![]);
+        g.update(false, vec![provider].into(), dir.path())
+            .await
+            .unwrap();
         let resp = proxy(
             Arc::clone(&g),
             Protocol::Anthropic,
@@ -1274,6 +1349,16 @@ pub(super) mod tests {
         )
         .await;
         assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        let body = axum::body::to_bytes(resp.into_body(), MAX_ERROR_BODY)
+            .await
+            .unwrap();
+        assert_eq!(body.as_ref(), quota_body);
+        let log = std::fs::read_to_string(dir.path().join(LOG_NAME)).unwrap();
+        assert!(log.contains("upstream 429 quota=true") && log.contains("replay 429"));
+        assert!(
+            !log.contains("PRIVATE-") && !log.contains("glm-5.3"),
+            "{log}"
+        );
         assert_eq!(seen.lock().unwrap().len(), 1, "配额型不做原地重试");
         let cooled = g
             .cooldowns
@@ -1286,5 +1371,41 @@ pub(super) mod tests {
             .saturating_duration_since(std::time::Instant::now())
             .as_secs();
         assert!(remain >= 1700, "30min 配额长冷却(remain={remain})");
+    }
+
+    #[tokio::test]
+    async fn unavailable_log_does_not_change_rotation_retries_or_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(LOG_NAME)).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let base = spawn_upstream(
+            503,
+            b"PRIVATE-response",
+            vec![("retry-after", "0".into())],
+            Arc::clone(&seen),
+        )
+        .await;
+        let mut provider = route("plain", &base, &["test"]);
+        provider.keys.push(GatewayKey {
+            label: "k2".into(),
+            api_key: "sk-2".into(),
+        });
+        let g = gateway_with(vec![]);
+        g.update(false, vec![provider].into(), dir.path())
+            .await
+            .unwrap();
+        let resp = proxy(
+            Arc::clone(&g),
+            Protocol::Anthropic,
+            anthropic_post(r#"{"model":"test"}"#),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(resp.into_body(), MAX_ERROR_BODY)
+            .await
+            .unwrap();
+        assert_eq!(body.as_ref(), b"PRIVATE-response");
+        assert_eq!(g.cooldowns.lock().unwrap().len(), 2);
+        assert_eq!(seen.lock().unwrap().len(), 2 + INPLACE_RETRIES as usize);
     }
 }

@@ -3,16 +3,15 @@ import Bindings
 import Launcher
 
 extension Feature {
-  private func observe(_ job: WorkTask) async -> WorkProgress? {
+  private func observe(_ job: WorkTask) async -> WorkProgress {
     task = job
     defer { task = nil }
-    while let event = await job.next() {
-      if Task.isCancelled { return nil }
+    let result = await job.wait { event in
       state = event
-      if event.state != .running { return event }
       page?.updateProgress()
     }
-    return nil
+    state = result
+    return result
   }
 
   func install() {
@@ -27,8 +26,9 @@ extension Feature {
         runner = nil
         loadStatus()
       }
-      guard !Task.isCancelled, !cancelled, let result = await observe(service.install()), !cancelled
-      else { return }
+      guard !Task.isCancelled, !cancelled else { return }
+      let result = await observe(service.install())
+      guard !Task.isCancelled, !cancelled else { return }
       switch result.state {
       case .completed: panel?.message(localized("FFmpeg 已就绪", "FFmpeg is ready"))
       case .failed:
@@ -73,9 +73,8 @@ extension Feature {
         let request = VideoRequest(
           inputPath: file.path, outputDir: folder, params: params,
           durationSecs: metadata[file]?.durationSecs ?? 0)
-        guard let result = await observe(service.encode(request: request)),
-          result.state != .cancelled
-        else {
+        let result = await observe(service.encode(request: request))
+        if result.state == .cancelled {
           cancelled = true
           break
         }

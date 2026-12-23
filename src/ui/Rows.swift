@@ -109,21 +109,6 @@ package final class SettingsView: NSScrollView {
     setHeader(header)
     update(items)
   }
-  package func update(
-    panel: Panel, id: String, clearName: String, extra: (String, Button)? = nil,
-    clear: @escaping () -> Void
-  ) {
-    let section = localized("通用", "General")
-    var items = [
-      Item(localized("快捷键", "Shortcut"), group: section, control: Button.shortcut(panel, id))
-    ]
-    if let extra { items.append(Item(extra.0, group: section, control: extra.1)) }
-    items.append(
-      Item(
-        clearName, group: localized("数据", "Data"),
-        control: Button.action(localized("清空", "Clear"), danger: true, perform: clear)))
-    update(items)
-  }
   @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
   package func update(_ items: [Item], selected: String? = nil) {
     let keep = selected ?? selection
@@ -146,12 +131,7 @@ package final class SettingsView: NSScrollView {
     list.update(items, index: items.firstIndex { $0.id == keep } ?? 0)
     needsLayout = true
   }
-  package func key(_ event: NSEvent, editing field: InlineField? = nil) -> Bool {
-    if let field, field.editing {
-      guard event.isReturn || event.keyCode == 53 else { return false }
-      (field.window as? Panel)?.focus()
-      return true
-    }
+  package func key(_ event: NSEvent) -> Bool {
     let n = list.entries.count
     guard n > 0 else { return false }
     switch event.keyCode {

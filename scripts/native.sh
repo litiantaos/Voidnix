@@ -2,10 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD"
-xcode=$(<.xcode-version)
-if [[ -d "/Applications/Xcode_$xcode.app" ]]; then
-  export DEVELOPER_DIR="/Applications/Xcode_$xcode.app/Contents/Developer"
-fi
+source scripts/native-xcode.sh
 selected=$(xcodebuild -version)
 if [[ "$selected" != "Xcode $xcode"$'\n'* ]]; then
   echo "本项目需要 Xcode ${xcode}，请通过 DEVELOPER_DIR 指定。当前为 $selected" >&2
@@ -44,16 +41,19 @@ case "$mode" in
     ;;
 esac
 output="$root/.native"
-bun scripts/native-catalog.ts
 if [[ "$mode" == test-core || "$mode" == test-all ]]; then
+  bun scripts/native-catalog.ts --check
+  cmp assets/icon.png site/public/app-icon.png
   find src/app/macos src/ui src/ai/swift src/launcher/swift src/platform/macos/swift extensions/*/swift \
     -name '*.swift' -print0 | xargs -0 xcrun swift-format lint --strict --parallel Package.swift
-  find src/app/engine/src src/{launcher,platform/macos}/rust src/ai src/runtime extensions/*/rust \
+  find src/app/engine/src src/{ai,launcher,platform/macos}/rust src/runtime extensions/*/rust \
     -name '*.rs' -print0 | xargs -0 rustfmt --edition 2021 --check --config skip_children=true
   for crate in src/app/engine extensions/zsh-autosuggestions/cli; do
     (cd "$crate" && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings)
   done
   cargo test --locked --manifest-path extensions/zsh-autosuggestions/cli/Cargo.toml
+else
+  bun scripts/native-catalog.ts
 fi
 case "$mode" in
   test|test-core|test-all) (cd src/app/engine && cargo test --locked --lib) ;;
@@ -70,14 +70,16 @@ build_rust_release() {
 flags=(-c release --manifest-cache none)
 verify=0
 case "$mode" in
-  build|run) app="$output/Voidnix Native.app" ;;
+  build|run) app="$output/Voidnix Native.app"; variant=preview ;;
   candidate)
     app="$output/Native Candidate.app"
+    variant=candidate
     flags+=(--scratch-path .native/candidate-build -Xswiftc -DVOIDNIX_RELEASE)
     ;;
   *)
     verify=1
     app="$output/Native Verify.app"
+    variant=verify
     flags+=(--scratch-path .native/test-build -Xswiftc -DVERIFY)
     ;;
 esac
@@ -124,16 +126,15 @@ source_cli="$cli/target/release/zsh-autosuggestions"
 target_cli="$app/Contents/MacOS/zsh-autosuggestions"
 install -m 755 "$source_cli" "$target_cli"
 codesign --force --sign - "$target_cli"
-cp assets/bar_icon.png assets/icon.icns "$resources/"
 cp src/app/macos/Info.plist "$app/Contents/"
 version=$(plutil -extract version raw package.json)
-plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
+plist="$app/Contents/Info.plist"
+identifier=$(plutil -extract "$variant" raw "$output/identifiers.json")
+plutil -insert CFBundleIdentifier -string "$identifier" "$plist"
+plutil -replace CFBundleShortVersionString -string "$version" "$plist"
+# 候选应用编译正式入口，打包签名前仍使用独立标识。
 if [[ "$mode" == candidate ]]; then
-  # 未经正式签名的生产编译产物永远不能取得生产数据目录。
-  plutil -replace CFBundleIdentifier -string com.litiantao.voidnix.native.candidate "$app/Contents/Info.plist"
-  plutil -replace CFBundleName -string Voidnix "$app/Contents/Info.plist"
-elif (( verify )); then
-  plutil -replace CFBundleIdentifier -string com.litiantao.voidnix.native.verify "$app/Contents/Info.plist"
+  plutil -replace CFBundleName -string Voidnix "$plist"
 fi
 product="$(swift build "${flags[@]}" --show-bin-path)/NativeLauncher"
 swift build "${flags[@]}" --product NativeLauncher

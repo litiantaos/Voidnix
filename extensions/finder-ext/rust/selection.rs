@@ -1,7 +1,6 @@
 //! 两个入口共用访达的系统查询、路径校验和无覆盖文件创建。
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 pub(super) fn open_with_apps_inner(path: &str) -> Result<Vec<String>, String> {
     // 入参来自 finder_selected_paths（已经 path_guard 校验）；此处仅存在性防抖，
@@ -87,7 +86,7 @@ function run() {
 }
 "#;
 
-    let output = Command::new("/usr/bin/osascript")
+    let output = crate::platform::process::osascript()
         .args(["-l", "JavaScript", "-e", SCRIPT])
         .output()
         .map_err(|e| format!("osascript 调用失败: {e}"))?;

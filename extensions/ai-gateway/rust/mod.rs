@@ -6,12 +6,14 @@ mod server;
 mod state;
 mod usage;
 
-use crate::ai::ProviderDefinition;
+use crate::ai::{ProviderDefinition, ProviderEndpoints};
 use crate::launcher::Ticket;
-use crate::runtime::{storage::atomic_write, ServiceResult, TASKS};
+use crate::runtime::storage::{check_version, read_json, write_json, JsonVersion};
+use crate::runtime::{blocking, ServiceResult, TASKS};
 use cc_settings::{CcApplyPayload, CcPickerRow};
+use normalize::norm_model;
 use serde::{Deserialize, Serialize};
-use server::{Gateway, GatewayKey, GatewayRoute};
+use server::{Gateway, GatewayKey, GatewayRoute, Protocol, RouteError, Routes};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -21,13 +23,13 @@ use std::{
 };
 use tokio::sync::Mutex;
 
-#[derive(Clone, Default, Serialize, Deserialize, uniffi::Record)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
 pub struct GatewayAlias {
     pub provider_id: String,
     pub model: String,
 }
-#[derive(Clone, Default, Serialize, Deserialize, uniffi::Record)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
 #[serde(rename_all = "camelCase")]
 pub struct GatewayOptions {
     pub enabled: bool,
@@ -36,6 +38,31 @@ pub struct GatewayOptions {
     pub sonnet: Option<GatewayAlias>,
     pub opus: Option<GatewayAlias>,
     pub haiku: Option<GatewayAlias>,
+}
+
+#[derive(uniffi::Enum)]
+pub enum GatewayResolution {
+    Reload { version: Option<Vec<u8>> },
+    Overwrite { version: Option<Vec<u8>> },
+}
+
+#[derive(Default)]
+struct SavedOptions {
+    options: GatewayOptions,
+    version: JsonVersion,
+}
+
+impl SavedOptions {
+    fn read(path: &Path) -> ServiceResult<Self> {
+        let (options, version) = read_json(path)?;
+        Ok(Self {
+            options: options.unwrap_or_else(|| GatewayOptions {
+                cc_context: "1m".into(),
+                ..Default::default()
+            }),
+            version,
+        })
+    }
 }
 
 #[derive(uniffi::Record)]
@@ -59,12 +86,12 @@ pub struct GatewayActivity {
     pub timestamp: i64,
 }
 
-fn routes(providers: Vec<ProviderDefinition>) -> Result<Vec<GatewayRoute>, String> {
+fn routes(providers: Vec<ProviderDefinition>) -> Result<Routes, String> {
     let mut active = Vec::new();
     for provider in providers {
         let mut keys: Vec<GatewayKey> = provider
             .keys
-            .into_iter()
+            .iter()
             .filter(|k| !k.api_key.trim().is_empty())
             .map(|k| GatewayKey {
                 label: k.label.trim().to_owned(),
@@ -75,7 +102,7 @@ fn routes(providers: Vec<ProviderDefinition>) -> Result<Vec<GatewayRoute>, Strin
             .models
             .iter()
             .map(|m| m.trim().to_owned())
-            .filter(|m| !m.is_empty())
+            .filter(|m| !norm_model(m).is_empty())
             .collect();
         if keys.is_empty() || models.is_empty() {
             continue;
@@ -85,35 +112,30 @@ fn routes(providers: Vec<ProviderDefinition>) -> Result<Vec<GatewayRoute>, Strin
                 key.label = "Key".into()
             }
         }
-        let chat = provider.chat_endpoint.trim();
-        let messages = provider.anthropic_endpoint.trim();
-        let responses = provider.responses_endpoint.trim();
-        if [chat, messages, responses].iter().all(|s| s.is_empty()) {
+        let endpoints = provider.endpoints()?;
+        if endpoints == ProviderEndpoints::default() {
             continue;
         }
-        for url in [chat, messages, responses] {
-            if !url.is_empty() {
-                crate::http::validate_endpoint_url(url)?;
-            }
-        }
         let name = if provider.name.trim().is_empty() {
-            crate::http::parse_scheme_host(chat)
-                .map_or("AI", |(_, host)| host)
-                .to_string()
+            endpoints
+                .chat
+                .as_ref()
+                .and_then(|url| url.host_str())
+                .unwrap_or("AI")
+                .trim_matches(['[', ']'])
+                .to_owned()
         } else {
             provider.name
         };
         active.push(GatewayRoute {
             provider_id: provider.id,
             name,
-            chat_url: chat.into(),
-            responses_url: responses.into(),
-            anthropic_url: messages.into(),
+            endpoints,
             keys,
             models,
         });
     }
-    Ok(active)
+    Ok(active.into())
 }
 
 /// 列表、流向图与实际转发共用路由过滤和模型归一。返回值不携带端点或密钥。
@@ -126,74 +148,101 @@ pub struct GatewayModel {
 }
 
 #[uniffi::export]
+pub fn gateway_model_label(model: &str) -> String {
+    norm_model(model).to_owned()
+}
+
+#[uniffi::export]
 pub fn gateway_models(providers: Vec<ProviderDefinition>) -> ServiceResult<Vec<GatewayModel>> {
-    let mut entries = Vec::new();
-    for r in routes(providers)? {
-        for model in r.models {
-            entries.push(GatewayModel {
-                label: normalize::norm_model(&model).into(),
-                alias: GatewayAlias {
-                    provider_id: r.provider_id.clone(),
-                    model,
-                },
-                provider: r.name.clone(),
-                anthropic: !r.anthropic_url.is_empty(),
-            });
-        }
-    }
-    Ok(entries)
+    let routes = routes(providers)?;
+    Ok(routes
+        .models()
+        .map(|(id, route, model)| GatewayModel {
+            label: gateway_model_label(model),
+            alias: GatewayAlias {
+                provider_id: route.provider_id.clone(),
+                model: model.to_owned(),
+            },
+            provider: route.name.clone(),
+            anthropic: routes.resolve(Protocol::Anthropic, model) == Ok(id),
+        })
+        .collect())
 }
 
 fn client_payload(
-    routes: &[GatewayRoute],
+    routes: &Routes,
     opts: &mut GatewayOptions,
     port: u16,
-) -> Option<CcApplyPayload> {
+) -> Result<Option<CcApplyPayload>, String> {
     if !opts.enabled || !opts.cc_takeover {
-        return None;
+        return Ok(None);
     }
-    let mut rows = Vec::new();
-    let mut models = Vec::new();
-    for r in routes.iter().filter(|r| !r.anthropic_url.is_empty()) {
-        for model in &r.models {
-            let label = normalize::norm_model(model);
-            let name = if opts.cc_context == "1m" {
-                format!("{label}[1m]")
-            } else {
-                label.to_string()
-            };
-            models.push((&r.provider_id, model, name.clone()));
-            rows.push(CcPickerRow {
-                model: name,
-                label: label.into(),
-            });
-        }
-    }
-    let first = models.first()?;
-    // 只在首次接管或某一档缺失时补齐。用户选中的模型暂时下线时保留原选择。
-    for slot in [&mut opts.sonnet, &mut opts.opus, &mut opts.haiku] {
-        slot.get_or_insert_with(|| GatewayAlias {
-            provider_id: first.0.clone(),
-            model: first.1.clone(),
-        });
-    }
-    let alias = |key: &Option<GatewayAlias>| {
-        key.as_ref()
-            .and_then(|sel| {
-                models.iter().find(|(provider, model, _)| {
-                    *provider == &sel.provider_id && model.as_str() == sel.model.trim()
-                })
-            })
-            .map(|(_, _, name)| name.clone())
-            .unwrap_or_default()
+    let protocol = Protocol::Anthropic;
+    let models: Vec<_> = routes.available(protocol).collect();
+    // 只有已选档位冲突或所有候选都冲突时才暂停。其余重名项不进入选择器。
+    let conflict = |name: &str| routes.resolve(protocol, name) == Err(RouteError::Conflict);
+    let blocked = if models.is_empty() {
+        routes
+            .models()
+            .map(|(_, _, model)| model)
+            .find(|m| conflict(m))
+    } else {
+        [&opts.sonnet, &opts.opus, &opts.haiku]
+            .into_iter()
+            .flatten()
+            .map(|sel| sel.model.as_str())
+            .find(|m| conflict(m))
     };
-    Some(CcApplyPayload {
+    if let Some(model) = blocked {
+        return Err(format!(
+            "模型 {} 在多个提供商中重名，已暂停同步",
+            norm_model(model)
+        ));
+    }
+    let Some(&(first, model)) = models.first() else {
+        return Ok(None);
+    };
+
+    let long = opts.cc_context == "1m";
+    let name = |label: &str| {
+        if long {
+            format!("{label}[1m]")
+        } else {
+            label.to_owned()
+        }
+    };
+    // 只补齐缺失档位。已选提供商下线时保留选择，不借用另一家的同名模型。
+    let tier = |slot: &mut Option<GatewayAlias>| {
+        let sel = slot.get_or_insert_with(|| GatewayAlias {
+            provider_id: first.provider_id.clone(),
+            model: model.to_owned(),
+        });
+        let label = norm_model(&sel.model);
+        if models
+            .iter()
+            .any(|(route, raw)| route.provider_id == sel.provider_id && norm_model(raw) == label)
+        {
+            name(label)
+        } else {
+            String::new()
+        }
+    };
+    Ok(Some(CcApplyPayload {
         port,
-        sonnet_model: alias(&opts.sonnet),
-        opus_model: alias(&opts.opus),
-        haiku_model: alias(&opts.haiku),
-        picker_rows: rows,
-    })
+        sonnet_model: tier(&mut opts.sonnet),
+        opus_model: tier(&mut opts.opus),
+        haiku_model: tier(&mut opts.haiku),
+        picker_rows: models
+            .into_iter()
+            .map(|(_, raw)| {
+                let label = norm_model(raw);
+                CcPickerRow {
+                    model: name(label),
+                    label: label.into(),
+                }
+            })
+            .collect(),
+    }))
 }
 
 #[derive(uniffi::Object)]
@@ -201,7 +250,7 @@ pub struct GatewayService {
     server: Arc<Gateway>,
     directory: PathBuf,
     settings: PathBuf,
-    changes: Mutex<()>,
+    changes: Mutex<SavedOptions>,
     closed: AtomicBool,
 }
 
@@ -227,74 +276,112 @@ impl GatewayService {
             server: Arc::new(Gateway::new(port)),
             directory: directory.into(),
             settings: client_settings.into(),
-            changes: Mutex::new(()),
+            changes: Mutex::default(),
             closed: AtomicBool::new(false),
         }
     }
 
     pub fn options(&self) -> ServiceResult<GatewayOptions> {
-        match crate::runtime::storage::read_private(&self.directory.join("config.json")) {
-            Ok(data) => Ok(serde_json::from_str(&data)?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(GatewayOptions {
-                cc_context: "1m".into(),
-                ..Default::default()
-            }),
-            Err(e) => Err(e.into()),
-        }
+        let mut saved = self
+            .changes
+            .try_lock()
+            .map_err(|_| "网关正在更新".to_owned())?;
+        *saved = SavedOptions::read(&self.directory.join("config.json"))?;
+        Ok(saved.options.clone())
     }
 
     pub async fn configure(
         self: Arc<Self>,
-        options: GatewayOptions,
+        mut options: GatewayOptions,
         providers: Vec<ProviderDefinition>,
+        resolution: Option<GatewayResolution>,
     ) -> ServiceResult<GatewayReport> {
-        crate::runtime::run(async move {
-            let _guard = self.changes.lock().await;
-            if self.closed.load(Ordering::Acquire) {
-                return Err("网关已停止".into());
-            }
-            // 关闭时丢弃所有路由与密钥。冷启动从提供商快照重建，无需第二份凭据。
-            let routes = if options.enabled {
-                routes(providers)?
-            } else {
-                vec![]
-            };
-            let mut options = options;
-            let payload = client_payload(&routes, &mut options, self.server.status().port);
-            let file = self.directory.join("config.json");
-            let data = serde_json::to_string(&options).map_err(|e| e.to_string())?;
-            tokio::task::spawn_blocking(move || atomic_write(&file, &data))
-                .await
-                .map_err(|e| e.to_string())??;
-            self.server
-                .update(options.enabled, routes, &self.directory)
-                .await?;
-            let status = self.server.status();
-            let payload = if status.running && status.bind_error.is_none() {
-                payload
-            } else {
-                None
-            };
-            let (dir, client) = (self.directory.clone(), self.settings.clone());
-            let (managed, failure) = tokio::task::spawn_blocking(move || {
-                match reconcile(&dir, &client, status.port, payload) {
-                    Ok(active) => (active, None),
-                    Err(e) => (cc_settings::backup_exists(&dir), Some(e)),
+        TASKS
+            .spawn(async move {
+                let mut saved = self.changes.lock().await;
+                if self.closed.load(Ordering::Acquire) {
+                    return Err("网关已停止".to_owned().into());
                 }
+                let file = self.directory.join("config.json");
+                let reload = if let Some(GatewayResolution::Reload { version }) = &resolution {
+                    let path = file.clone();
+                    let disk = tokio::task::spawn_blocking(move || SavedOptions::read(&path))
+                        .await
+                        .map_err(|e| e.to_string())??;
+                    check_version(version, &disk.version)?;
+                    options = disk.options.clone();
+                    Some(disk)
+                } else {
+                    None
+                };
+                // 关闭时丢弃所有路由与密钥。冷启动从提供商快照重建，无需第二份凭据。
+                // 恢复配置后可能尚未补录密钥。保留接管文件，其他可用路由仍正常更新。
+                let missing_keys = options.enabled
+                    && options.cc_takeover
+                    && providers.iter().any(|p| {
+                        !p.anthropic_endpoint.trim().is_empty()
+                            && !p.models.is_empty()
+                            && p.keys.iter().all(|k| k.api_key.trim().is_empty())
+                    });
+                let routes = if options.enabled {
+                    routes(providers)?
+                } else {
+                    Routes::default()
+                };
+                let payload = if missing_keys {
+                    Err("请在 AI 提供商中重新填写密钥".to_string())
+                } else {
+                    client_payload(&routes, &mut options, self.server.status().port)
+                };
+                // 必须先补齐档位。纯路由同步仍更新监听和客户端，但不改写网关配置。
+                let baseline = reload.as_ref().unwrap_or(&saved);
+                if options != baseline.options {
+                    let expected = match resolution {
+                        Some(GatewayResolution::Overwrite { version }) => version,
+                        _ => baseline.version.clone(),
+                    };
+                    let next = options.clone();
+                    let version =
+                        tokio::task::spawn_blocking(move || write_json(&file, &next, &expected))
+                            .await
+                            .map_err(|e| e.to_string())??;
+                    *saved = SavedOptions {
+                        options: options.clone(),
+                        version,
+                    };
+                } else if let Some(disk) = reload {
+                    *saved = disk;
+                }
+                self.server
+                    .update(options.enabled, routes, &self.directory)
+                    .await?;
+                let status = self.server.status();
+                let payload = if missing_keys || (status.running && status.bind_error.is_none()) {
+                    payload
+                } else {
+                    Ok(None)
+                };
+                let (dir, client) = (self.directory.clone(), self.settings.clone());
+                let (managed, failure) = tokio::task::spawn_blocking(move || {
+                    match payload.and_then(|p| reconcile(&dir, &client, status.port, p)) {
+                        Ok(active) => (active, None),
+                        Err(e) => (cc_settings::backup_exists(&dir), Some(e)),
+                    }
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+                Ok(GatewayReport {
+                    running: status.running,
+                    port: status.port,
+                    routes: status.route_count as u32,
+                    managed,
+                    error: status.bind_error,
+                    client_error: failure,
+                    options,
+                })
             })
             .await
-            .map_err(|e| e.to_string())?;
-            Ok(GatewayReport {
-                running: status.running,
-                port: status.port,
-                routes: status.route_count as u32,
-                managed,
-                error: status.bind_error,
-                client_error: failure,
-                options,
-            })
-        })
-        .await
+            .map_err(|e| e.to_string())?
     }
 
     pub fn managed(&self) -> bool {
@@ -330,22 +417,18 @@ impl GatewayService {
     }
 
     /// 退出保留启用意愿，停止监听并解除本实例接管。调用方在退出阶段等待收尾。
-    pub fn shutdown(&self) -> ServiceResult<()> {
+    pub async fn shutdown(&self) -> ServiceResult<()> {
         if !self.closed.swap(true, Ordering::AcqRel) {
             self.server.usage.changed.notify_waiters();
         }
         // 首次收尾即停止监听。若客户端文件暂时无法写入，保留快照允许再次归还。
-        TASKS.block_on(async {
-            let _guard = self.changes.lock().await;
-            let result = reconcile(
-                &self.directory,
-                &self.settings,
-                self.server.status().port,
-                None,
-            );
-            self.server.shutdown().await;
-            result.map(|_| ()).map_err(Into::into)
-        })
+        let _guard = self.changes.lock().await;
+        let directory = self.directory.clone();
+        let settings = self.settings.clone();
+        let port = self.server.status().port;
+        let result = blocking(move || reconcile(&directory, &settings, port, None)).await;
+        self.server.shutdown().await;
+        result.map(|_| ())
     }
 }
 

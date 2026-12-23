@@ -13,6 +13,7 @@
 //   controls（默认 true）：是否渲染下方控制栏（段切换 / 连播 / 暂停 / 进度）。false 时自动连续播放
 //   lang（默认 zh）：演示语言，驱动 data-lang 属性 + 静态 HTML 文案
 import './demo/demo-stage.css'
+import { CLIPBOARD_EXAMPLE, SEGMENTS, WIDTH, HEIGHT } from './demo/demo-utils'
 import { getDemoText } from '../i18n/demo'
 import type { Lang } from '../i18n/translations'
 
@@ -26,7 +27,7 @@ const T = getDemoText(lang)
 
 <div class="demo-stage" data-scale="auto" data-controls={controls ? '1' : '0'} data-lang={lang}>
   <div class="stage-frame" id="stageFrame">
-    <div class="stage" id="stage">
+    <div class="stage" id="stage" style={`width:${WIDTH}px;height:${HEIGHT}px`}>
       <!-- ══ 桌面舞台（始终在场）══ -->
       <div class="fog" aria-hidden="true">
         <span class="fog-a" id="fogA"></span>
@@ -264,7 +265,7 @@ const T = getDemoText(lang)
                   <div class="result-item-inner">
                     <div class="result-icon icon-text"><i class="ri-t-box-line"></i></div>
                     <div class="result-text">
-                      <div class="result-title">const FPS = 30</div>
+                      <div class="result-title">{CLIPBOARD_EXAMPLE}</div>
                       <div class="result-sub">VS Code · 14:28</div>
                     </div>
                   </div>
@@ -429,8 +430,8 @@ const T = getDemoText(lang)
   {controls && (
     <div class="demo-controls" id="demoControls">
     <div class="seg-btns" id="segBtns">
-      {T.segBtns.map((label, i) => (
-        <button class={`seg-btn ${i === 0 ? 'active' : ''}`} data-i={i}>{label}</button>
+      {SEGMENTS.map(({ id }, i) => (
+        <button class={`seg-btn ${i === 0 ? 'active' : ''}`} data-i={i}>{T.segBtns[id]}</button>
       ))}
     </div>
     <span class="ctrl-sep"></span>
@@ -447,8 +448,8 @@ const T = getDemoText(lang)
 
   if (!window.__demoStageInit) {
     window.__demoStageInit = true
-    const $ = (id) => document.getElementById(id)
-    const stage = document.querySelector('.demo-stage')!
+    const $ = (id: string) => document.getElementById(id)
+    const stage = document.querySelector<HTMLElement>('.demo-stage')!
     const controls = stage.dataset.controls !== '0'
     const renderer = createRenderer($)
     createPlayer({ renderer, $, controls })

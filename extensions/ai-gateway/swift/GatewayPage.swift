@@ -15,6 +15,7 @@ import Launcher
   #endif
   private var watch: Task<Void, Never>?
   private var active = true
+  private var models = [GatewayModel]()
   var body: NSView { root }
   var preferredHeight: CGFloat { list.superview == nil ? Style.height : list.preferredHeight }
   var accessory: NSView {
@@ -29,7 +30,7 @@ import Launcher
     self.feature = feature
     list = SettingsView(header: stage)
     feature.page = self
-    refresh()
+    refresh(reloadModels: true)
   }
   private func guide() {
     let url = "http://127.0.0.1:\(feature.report.port)"
@@ -64,17 +65,15 @@ import Launcher
         """))
   }
 
-  private func change(_ apply: (inout GatewayOptions) -> Void) {
-    var options = feature.options
-    apply(&options)
-    feature.update(options)
-  }
-  func refresh() {
-    let models = feature.models
+  func refresh(reloadModels: Bool = false) {
+    guard active else { return }
+    if reloadModels, let updated = feature.loadModels() { models = updated }
     let report = feature.report
     let options = feature.options
     let go: () -> Void = { [weak panel] in panel?.open("ai-providers") }
-    if models.isEmpty && !options.enabled && !report.managed && feature.failure == nil {
+    if models.isEmpty && !options.enabled && !report.managed && feature.failure == nil
+      && feature.conflict == nil
+    {
       root.subviews = []
       root.cover(
         setupState(
@@ -100,22 +99,23 @@ import Launcher
         : localized("已停止", "Stopped"))
     let group = localized("网关", "Gateway")
     let toggle = Button.toggle(options.enabled) { [weak self] enabled in
-      self?.change {
+      self?.feature.change {
         $0.enabled = enabled
         if !enabled { $0.ccTakeover = false }
       }
     }
     let cc = Button.toggle(options.ccTakeover) { [weak self] enabled in
-      self?.change {
+      self?.feature.change {
         $0.ccTakeover = enabled
         if enabled { $0.enabled = true }
       }
     }
     var items = [
       Item(
-        localized("开启网关", "Enable Gateway"), status, group: group,
+        localized("开启网关", "Enable Gateway"), feature.conflict?.title ?? status, group: group,
         icon: report.running ? "broadcast-line" : "stop-circle-line",
-        control: toggle, color: feature.failure == nil ? Style.primary : Style.danger),
+        control: toggle,
+        color: feature.failure == nil && feature.conflict == nil ? Style.primary : Style.danger),
       Item(
         localized("AI 提供商", "AI Providers"),
         localized("管理提供商、Key 与模型", "Manage providers, keys and models"),
@@ -139,7 +139,7 @@ import Launcher
       let context = Button.select(
         panel, options.ccContext,
         [("default", localized("默认", "Default")), ("1m", "1M")]
-      ) { [weak self] value in self?.change { $0.ccContext = value } }
+      ) { [weak self] value in self?.feature.change { $0.ccContext = value } }
       items.append(
         Item(
           localized("上下文", "Context"),
@@ -147,27 +147,33 @@ import Launcher
             "1M 档追加 [1m] 后缀启用百万 token 上下文，默认为裸名",
             "1M appends the [1m] suffix for million-token context; Default uses bare ids"),
           group: "Claude Code", icon: "expand-width-line", control: context))
-      items.append(
-        tier("Sonnet", localized("新会话开局默认模型", "Default model for new sessions"), \.sonnet))
-      items.append(
+      let choices = models.filter(\.anthropic)
+      items += [
+        tier("Sonnet", localized("新会话开局默认模型", "Default model for new sessions"), \.sonnet, choices),
         tier(
           "Opus", localized("旗舰档，经 /model 手动切换", "Flagship tier, switched manually via /model"),
-          \.opus))
-      items.append(
+          \.opus, choices),
         tier(
-          "Haiku", localized("后台小任务（标题生成等）", "Background tasks (title generation, etc.)"), \.haiku))
+          "Haiku", localized("后台小任务（标题生成等）", "Background tasks (title generation, etc.)"),
+          \.haiku, choices),
+      ]
     }
     list.update(items)
-    if report.running && active { listen() } else { stop() }
-    if active { stage.update(models: models, report: report) }
+    if report.running { listen() } else { stop() }
+    stage.update(models: models, report: report)
     if panel.activePage === self { panel.resizeForContent() }
   }
   private func tier(
-    _ name: String, _ hint: String, _ path: WritableKeyPath<GatewayOptions, GatewayAlias?>
+    _ name: String, _ hint: String, _ path: WritableKeyPath<GatewayOptions, GatewayAlias?>,
+    _ models: [GatewayModel]
   ) -> Item {
-    let models = feature.models.filter(\.anthropic)
-    let stored = feature.options[keyPath: path]
-    let current = stored == nil ? models.first : models.first { $0.alias == stored }
+    let current: GatewayModel?
+    if let stored = feature.options[keyPath: path] {
+      let label = gatewayModelLabel(model: stored.model)
+      current = models.first { $0.alias.providerId == stored.providerId && $0.label == label }
+    } else {
+      current = models.first
+    }
     let label =
       current?.alias.model
       ?? (models.isEmpty
@@ -178,13 +184,14 @@ import Launcher
       guard let self else { return }
       if models.isEmpty {
         panel.menu(
-          [Choice(label) { [weak self] in self?.change { $0[keyPath: path] = nil } }], from: button)
+          [Choice(label) { [weak self] in self?.feature.change { $0[keyPath: path] = nil } }],
+          from: button)
         return
       }
       panel.menu(
         models, from: button, selected: current, group: \.provider, label: { $0.alias.model },
         choose: { [weak self] item in
-          self?.change { $0[keyPath: path] = item.alias }
+          self?.feature.change { $0[keyPath: path] = item.alias }
         })
     }
     return Item(
@@ -213,8 +220,13 @@ import Launcher
   func input(_ query: String) {
     if !active {
       active = true
-      refresh()
+      refresh(reloadModels: true)
     }
+    if feature.conflict != nil { Task { [weak self] in self?.showConflict() } }
+  }
+  func showConflict() {
+    guard active, panel.activePage === self, let conflict = feature.conflict else { return }
+    panel.resolve(conflict)
   }
   func key(_ event: NSEvent) -> Bool {
     if list.superview == nil && event.isReturn { return panel.open("ai-providers") }

@@ -15,15 +15,19 @@ package final class Panel: NSPanel, NSTextFieldDelegate {
   private let queue = DispatchQueue(label: "voidnix.query", qos: .userInteractive)
   private var pages = PageHost()
   private var page: (any Page)?
+  private var checkDocument = [String: () -> Void]()
   package private(set) var generation = 0
-  private var subview: Screen?
+  private weak var settingsControl: Button?
+  private var subview: Screen? {
+    didSet { settingsControl?.symbol = Screen.settingsIcon(selected: isSettings) }
+  }
   private var returnTo: Tool?
   // 仅从扩展内部进入子视图时才有上一级现场。外部直达和最近屏的 Esc 回主界面。
   private var parentFilter: String?
   private var placement = Placement()
   package var currentScreen: String? { subview?.id }
-  package var isSettings: Bool { currentScreen == "config" }
-  package var onShow: (() -> Void)?
+  package var isSettings: Bool { currentScreen == Screen.settingsID }
+  private let onShow: ((Panel) -> Void)?
   package var onDismiss: (() -> Void)?
   private enum ListMode: Equatable {
     case home, tools, web
@@ -38,7 +42,6 @@ package final class Panel: NSPanel, NSTextFieldDelegate {
     }
   }
   package var menuChanged: (() -> Void)?
-  package var action: [String: (Hit) -> Void] = [:]
   package var recentText: (() -> String?)?
   package let keys = Shortcuts()
   var overlay: Overlay?
@@ -85,7 +88,8 @@ package final class Panel: NSPanel, NSTextFieldDelegate {
   override package var canBecomeKey: Bool { true }
   override package var canBecomeMain: Bool { false }
 
-  package init(tools: [Tool], provider: @escaping Provider) {
+  package init(tools: [Tool], onShow: ((Panel) -> Void)? = nil, provider: @escaping Provider) {
+    self.onShow = onShow
     self.provider = provider
     catalog = Catalog(tools: tools)
     super.init(
@@ -97,7 +101,7 @@ package final class Panel: NSPanel, NSTextFieldDelegate {
     isReleasedWhenClosed = false
     hidesOnDeactivate = false
     isOpaque = false
-    // 界面色值与 CSS 均使用 sRGB，避免宽色域屏上为滚动文字分配半精度浮点缓冲。
+    // 面板使用 sRGB，避免宽色域屏上为滚动文字分配半精度浮点缓冲。
     colorSpace = .sRGB
     backgroundColor = .clear
     hasShadow = true
@@ -123,13 +127,14 @@ package final class Panel: NSPanel, NSTextFieldDelegate {
   package func present(_ destination: String? = nil, fill: Bool = false) {
     if !presented { targetPID = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0 }
     if let destination, tool?.id != destination { closeOverlay() }
-    if let destination, let target = catalog.tools.first(where: { $0.id == destination }) {
+    if let target = catalog[destination] {
       if tool?.id != destination {
         unmount()
         returnTo = nil
         home = nil
         enter(target)
       } else if overlay == nil {
+        checkDocument[target.id]?()
         refresh(keep: true)
       }
     } else if overlay == nil {
@@ -143,7 +148,7 @@ package final class Panel: NSPanel, NSTextFieldDelegate {
       }
       if fill, let recent = recentText?() { replaceQuery(recent) } else { refresh(keep: atHome) }
     }
-    onShow?()
+    onShow?(self)
     if let screen = NSScreen.atPointer {
       let area = screen.visibleFrame
       // 以可见区域为基准，给面板留出向下展开的空间。
@@ -248,7 +253,7 @@ package final class Panel: NSPanel, NSTextFieldDelegate {
     var next = Catalog(tools: tools)
     for row in catalog.recent.reversed() {
       guard case .enter(let previous, let query, let screen, let filter) = row.action,
-        let tool = tools.first(where: { $0.id == previous.id })
+        let tool = next[previous.id]
       else { continue }
       next.remember(
         tool, query: query, screen: tool.screens.first { $0.id == screen },
@@ -256,8 +261,8 @@ package final class Panel: NSPanel, NSTextFieldDelegate {
     }
     catalog = next
     home?.rows = nil
-    tool = tools.first { $0.id == tool?.id }
-    returnTo = tools.first { $0.id == returnTo?.id }
+    tool = catalog[tool?.id]
+    returnTo = catalog[returnTo?.id]
     subview = tool?.screens.first { $0.id == subview?.id }
     if tool == nil { chrome.configure(nil) } else { refreshAccessory() }
     reload()
@@ -534,8 +539,8 @@ package final class Panel: NSPanel, NSTextFieldDelegate {
         return
       }
       guard hit.kind != .problem else { return }
-      if let apply = action[hit.owner] {
-        apply(hit)
+      if let action = catalog[hit.owner]?.action {
+        action(self, hit)
       } else if hit.kind == .instant || hit.kind == .answer {
         copyAnswer(hit.value.isEmpty ? hit.title : hit.value)
       }
@@ -551,6 +556,7 @@ package final class Panel: NSPanel, NSTextFieldDelegate {
     tool = target
     // 最近屏仅恢复扩展自己保存的状态，不持有窗口、控件和图层。
     page = target.factory?(self, resume || row?.group == .recent)
+    checkDocument[target.id]?()
     results.isHidden = page != nil
     if let page {
       let view = page.body
@@ -588,7 +594,17 @@ package final class Panel: NSPanel, NSTextFieldDelegate {
     chrome.accessory = page?.accessory
     chrome.configure(tool, screen: subview)
   }
-  package func settings(_ enabled: Bool) { showScreen(enabled ? "config" : nil) }
+  package func settings(_ enabled: Bool) { showScreen(enabled ? Screen.settingsID : nil) }
+
+  // 入口可以独立显示，也可以在工具自己排列的按钮组中。选中状态跟随实际导航。
+  package func settingsButton(hint: String = Screen.settingsTitle) -> Button {
+    let button = Button(Screen.settingsIcon(selected: isSettings), hint: hint) { [weak self] in
+      guard let self else { return }
+      settings(!isSettings)
+    }
+    settingsControl = button
+    return button
+  }
 
   package func showScreen(_ id: String?, filter: String = "", direct: Bool = false) {
     guard let page, let tool else { return }
@@ -605,6 +621,7 @@ package final class Panel: NSPanel, NSTextFieldDelegate {
       parentFilter = subview == nil ? query : ""
     }
     subview = next
+    checkDocument[tool.id]?()
     page.configure(id)
     chrome.accessory = page.accessory
     chrome.configure(tool, screen: next)
@@ -613,12 +630,15 @@ package final class Panel: NSPanel, NSTextFieldDelegate {
     focus()
   }
 
+  package func hasTool(_ id: String) -> Bool { catalog[id] != nil }
+  package func fileTypes(for id: String) -> FileTypes { catalog[id]?.fileTypes ?? .none }
+
   /// 先交付，再显示。外部窗口接手时不激活主窗，失败时原页面不动。
   @discardableResult package func open(
     _ id: String, screen: String? = nil, input: Transfer? = nil,
     remember: Bool = true
   ) -> Bool {
-    guard overlay == nil, let target = catalog.tools.first(where: { $0.id == id }) else {
+    guard overlay == nil, let target = catalog[id] else {
       return false
     }
     if let input {
@@ -633,6 +653,8 @@ package final class Panel: NSPanel, NSTextFieldDelegate {
       if tool?.id != id { returnTo = remember ? tool : nil }
       unmount()
       enter(target)
+    } else if screen == currentScreen {
+      checkDocument[id]?()
     }
     showScreen(screen, direct: true)
     return true
@@ -685,9 +707,7 @@ package final class Panel: NSPanel, NSTextFieldDelegate {
   }
   @discardableResult package func copy(_ value: String, notice: String? = nil) -> Bool {
     let version = pasteboard.changeCount
-    let item = NSPasteboardItem()
-    guard item.setString(value, forType: .string), pasteboard.writeItem(item, replacing: version)
-    else {
+    guard pasteboard.writeItem(NSPasteboardItem(text: value), replacing: version) else {
       message(localized("复制失败", "Copy failed"), error: true)
       return false
     }
@@ -700,4 +720,48 @@ package final class Panel: NSPanel, NSTextFieldDelegate {
     return true
   }
   package var pasteboard = NSPasteboard.general
+}
+
+extension Panel {
+  /// 仅当前工具响应自己的写入失败。后台修改仍由退出前的保存检查兜底。
+  package func watch<Value>(_ document: Document<Value>, reloaded: (() -> Void)? = nil) {
+    checkDocument[document.owner] = { [weak self, weak document] in
+      guard let self, let page else { return }
+      document?.refresh { [weak self, weak page] in
+        guard let self, let page else { return false }
+        return self.page === page && presented && !modal && !recordingShortcut
+      }
+    }
+    document.reloaded = reloaded
+    document.canReload = { [weak self] in self?.composing != true }
+    document.failure = { [weak self, weak document] reason in
+      guard let self, let document else { return }
+      if let conflict = document.conflict {
+        resolve(conflict)
+      } else {
+        message(reason, error: true)
+      }
+    }
+  }
+
+  package func resolve(_ conflict: DocumentConflict) {
+    guard currentTool == conflict.owner, presented, !modal, !retainingFocus,
+      !recordingShortcut, !composing, attachedSheet == nil
+    else { return message(conflict.title, error: true) }
+    let choose: (DocumentConflict.Choice) -> Void = { [weak self] choice in
+      Task { [weak self] in
+        do { try await conflict.resolve(choice) } catch let newer as DocumentConflict {
+          self?.resolve(newer)
+        } catch { self?.message(error.localizedDescription, error: true) }
+      }
+    }
+    let write = Button.action(conflict.overwriteTitle, danger: true) { [weak self] in
+      self?.closeOverlay()
+      choose(.overwrite)
+    }
+    dialog(
+      conflict.title, conflict.detail, size: .medium, confirmTitle: conflict.reloadTitle,
+      leading: write
+    ) { _ in choose(.reload) }
+  }
 }

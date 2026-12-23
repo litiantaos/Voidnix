@@ -8,12 +8,14 @@ private struct Options: Codable, Sendable { var menubarVisible = true }
   private let options: Document<Options>
   weak var panel: Panel?
   private var menuTask: Task<Void, Never>?
-  private var summary = ""
+  private var summary: MenuSample?
+  private static let menuInterval = Duration.seconds(5)
+  private static let temperatureEvery = 6
   private var showsMenu = false
   private weak var page: Dashboard?
   package var visible: Bool { options.value.menubarVisible }
-  package init(directory: URL) throws {
-    options = try Document(directory.appendingPathComponent("config.json"), initial: Options())
+  package init(directory: URL) async throws {
+    options = try await Document(preferences: directory, initial: Options())
   }
   package var tool: Tool {
     Tool(
@@ -24,11 +26,12 @@ private struct Options: Codable, Sendable { var menubarVisible = true }
         "硬件", "内存", "电池", "网络", "磁盘", "监控",
       ],
       height: .fit,
-      screens: [Screen("config", localized("设置", "Settings"), height: .fit)],
+      screens: [.settings(height: .fit)],
       menu: MenuSection(localized("系统状态", "System Status"), order: 30) { [weak self] in
-        guard let self, visible, !summary.isEmpty else { return [] }
+        guard let self, visible, let summary else { return [] }
         return [
-          MenuAction(menuLabel, update: { [weak self] in self?.menuLabel ?? "" }) { [weak panel] in
+          MenuAction(summary.menuLabel, update: { [weak self] in self?.summary?.menuLabel ?? "" }) {
+            [weak panel] in
             panel?.present("system-status")
           }
         ]
@@ -40,19 +43,22 @@ private struct Options: Codable, Sendable { var menubarVisible = true }
       })
   }
 
-  package func connect(_ panel: Panel, desktop: Desktop) { self.panel = panel }
-  package func finish() {
+  package func connect(_ panel: Panel, desktop: Desktop) {
+    panel.watch(options) { [weak self] in
+      guard let self else { return }
+      setMenuVisible(showsMenu)
+      if self.panel?.isSettings == true { page?.configure(Screen.settingsID) }
+    }
+    self.panel = panel
+  }
+  package func finish() -> Task<Void, Never>? {
     page?.deactivate()
     setMenuVisible(false)
-    options.finish()
+    return nil
   }
   func change(_ value: Bool) {
     options.value.menubarVisible = value
     setMenuVisible(showsMenu)
-  }
-
-  private var menuLabel: String {
-    Language.english ? summary.replacingOccurrences(of: "内存", with: "Memory") : summary
   }
 
   /// 隐藏任一开关即取消整个任务。重建时只分配轻量计量器，不读磁盘或进程。
@@ -61,7 +67,7 @@ private struct Options: Codable, Sendable { var menubarVisible = true }
     guard showsMenu && visible else {
       menuTask?.cancel()
       menuTask = nil
-      summary = ""
+      summary = nil
       return
     }
     guard menuTask == nil else { return }
@@ -72,12 +78,12 @@ private struct Options: Codable, Sendable { var menubarVisible = true }
         var tick = 0
         repeat {
           try Task.checkCancellation()
-          let sample = try await meter.menuLine(sampleTemp: tick == 0, previous: temp)
+          let sample = try await meter.menuSample(sampleTemp: tick == 0, previous: temp)
           try Task.checkCancellation()
-          self?.summary = sample.line
+          self?.summary = sample
           temp = sample.temperature
-          tick = (tick + 1) % 6
-          try await Task.sleep(for: .seconds(5), tolerance: .milliseconds(250))
+          tick = (tick + 1) % Self.temperatureEvery
+          try await Task.sleep(for: Self.menuInterval, tolerance: .milliseconds(250))
         } while self != nil
       } catch {
         if !Task.isCancelled {
@@ -103,7 +109,6 @@ private struct Options: Codable, Sendable { var menubarVisible = true }
   private unowned let panel: Panel
   private let feature: Feature
   private let root = Canvas(frame: NSRect(origin: .zero, size: Style.size))
-  private let gear = Button("settings-3-line", hint: localized("设置", "Settings"))
   private let scroll = NSScrollView()
   private let list = SettingsView()
   let grid = StatusGrid(frame: NSRect(origin: .zero, size: Style.size))
@@ -112,13 +117,12 @@ private struct Options: Codable, Sendable { var menubarVisible = true }
   private(set) var rendered = 0
   var sampling: Bool { task != nil }
   var body: NSView { root }
-  var accessory: NSView { gear }
+  lazy var accessory: NSView = panel.settingsButton()
   var preferredHeight: CGFloat { settings ? list.preferredHeight : grid.frame.height }
 
   init(_ panel: Panel, _ feature: Feature) {
     self.panel = panel
     self.feature = feature
-    gear.click = { [weak panel] in if let panel { panel.settings(!panel.isSettings) } }
     scroll.drawsBackground = false
     scroll.hasVerticalScroller = true
     scroll.scrollerStyle = .overlay
@@ -131,8 +135,7 @@ private struct Options: Codable, Sendable { var menubarVisible = true }
   }
   func configure(_ screen: String?) {
     deactivate()
-    settings = screen == "config"
-    gear.symbol = settings ? "settings-3-fill" : "settings-3-line"
+    settings = screen == Screen.settingsID
     for view in root.subviews { view.removeFromSuperview() }
     if settings {
       root.cover(list)

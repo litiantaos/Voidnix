@@ -62,7 +62,8 @@
 
     package func verifyCapture(
       directory: URL, fixture: URL, check: (Bool, String) -> Void,
-      wait: (() -> Bool) -> Void, send: (NSWindow, UInt16, NSEvent.ModifierFlags) -> Void,
+      wait: (() -> Bool) -> Void, reopen: () throws -> Feature,
+      send: (NSWindow, UInt16, NSEvent.ModifierFlags) -> Void,
       snapshot: (String, NSView) throws -> Void
     ) throws {
       config.value.savePath = directory.path
@@ -293,12 +294,8 @@
         let screen = open()
         key(screen, 15)
         check(screen.selection == r, "R 恢复上次选区")
-        config.finish()
-        let reloaded = try Feature(
-          directory: directory.deletingLastPathComponent().appendingPathComponent(
-            "extensions/screenshot"))
+        let reloaded = try reopen()
         check(reloaded.config.value.lastSelection == r, "从磁盘重建扩展，按本地坐标恢复上次实际使用的选区")
-        reloaded.config.finish()
         screen.beginScroll()
         check(screen.scrolling, "切到滚动截屏")
         key(screen, 53)
@@ -569,8 +566,18 @@
         recorder.phase == .stopping && tool.menu?.build().first?.isEnabled == false, "收尾中禁用菜单停止操作")
       invoke()
       check(recorder.phase == .stopping, "重复停止只触发一次收尾")
+      var waiting = false
+      var stopped = false
+      Task {
+        waiting = true
+        await recorder.waitUntilIdle()
+        stopped = true
+      }
+      wait { waiting }
+      check(!stopped, "录屏回调抵达前不提前结束等待")
       recorder.completed(.init(success: false, duration: 3003, detail: "模拟非空文件异常收尾"))
       recorder.completed(.init(success: true, duration: 3003, detail: ""))
+      wait { stopped }
       let outputs = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter {
         $0.hasPrefix("recording_")
       }

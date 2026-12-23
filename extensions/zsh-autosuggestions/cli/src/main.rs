@@ -1,13 +1,15 @@
 //! zsh-as — Voidnix 终端命令补全 binary。
 //!
-//! 两个命令：
+//! 命令：
+//!   init     输出 zsh 集成脚本
 //!   rebuild  从 .zsh_history + signals.log 重建 sourceable zsh cache（含目录段）
 //!   stats    输出诊断信息
 //!
 //! 无 SQLite，无 daemon，无 IPC。stateless compute kernel。
 
-use clap::{Parser, Subcommand};
-use std::path::PathBuf;
+use clap::{Args, Parser, Subcommand};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 mod frecency;
@@ -33,14 +35,8 @@ enum Commands {
     Rebuild {
         #[arg(long)]
         out: PathBuf,
-        #[arg(long)]
-        history: PathBuf,
-        #[arg(long)]
-        signals: PathBuf,
-        #[arg(long, default_value_t = 7.0, value_parser = parse_half_life)]
-        half_life_days: f64,
-        #[arg(long, default_value_t = 0.8, value_parser = parse_fail_penalty)]
-        fail_penalty: f64,
+        #[command(flatten)]
+        inputs: Inputs,
         #[arg(long, default_value_t = 5000, value_parser = parse_limit)]
         limit: usize,
     },
@@ -48,25 +44,44 @@ enum Commands {
     Stats {
         #[arg(long)]
         cache: PathBuf,
-        #[arg(long)]
-        history: PathBuf,
-        #[arg(long)]
-        signals: PathBuf,
-        #[arg(long, default_value_t = 7.0, value_parser = parse_half_life)]
-        half_life_days: f64,
-        #[arg(long, default_value_t = 0.8, value_parser = parse_fail_penalty)]
-        fail_penalty: f64,
+        #[command(flatten)]
+        inputs: Inputs,
     },
 }
 
-fn parse_half_life(s: &str) -> Result<f64, String> {
-    let v: f64 = s
+#[derive(Args)]
+struct Inputs {
+    #[arg(long)]
+    history: PathBuf,
+    #[arg(long)]
+    signals: PathBuf,
+    /// 衰减时间常数（天），经过这段时间，时间权重降至约 36.8%。
+    #[arg(
+        long = "half-life-days",
+        value_name = "DAYS",
+        default_value = "7",
+        value_parser = parse_decay_secs
+    )]
+    decay_secs: f64,
+    /// 失败率惩罚系数，范围为 0 到 1。
+    #[arg(long, default_value_t = 0.8, value_parser = parse_fail_penalty)]
+    fail_penalty: f64,
+}
+
+const SECONDS_PER_DAY: i64 = 86_400;
+const MIN_DECAY_DAYS: f64 = 1e-6;
+
+fn parse_decay_secs(s: &str) -> Result<f64, String> {
+    let days: f64 = s
         .parse()
         .map_err(|_| format!("half-life-days: 无效数值 '{s}'"))?;
-    if v < 1e-6 {
-        return Err("half-life-days 必须为正数".into());
+    let seconds = days * SECONDS_PER_DAY as f64;
+    if days < MIN_DECAY_DAYS || !seconds.is_finite() {
+        return Err(format!(
+            "half-life-days 须至少为 {MIN_DECAY_DAYS}，且换算为秒后须为有限数"
+        ));
     }
-    Ok(v)
+    Ok(seconds)
 }
 
 fn parse_fail_penalty(s: &str) -> Result<f64, String> {
@@ -93,68 +108,41 @@ fn main() {
         Commands::Init => {
             print!("{}", include_str!("../zsh/init.zsh"));
         }
-        Commands::Rebuild {
-            out,
-            history,
-            signals,
-            half_life_days,
-            fail_penalty,
-            limit,
-        } => {
-            if let Err(e) = run_rebuild(
-                &out,
-                &history,
-                &signals,
-                half_life_days,
-                fail_penalty,
-                limit,
-            ) {
+        Commands::Rebuild { out, inputs, limit } => {
+            if let Err(e) = run_rebuild(&out, &inputs, limit) {
                 eprintln!("rebuild: {e}");
                 std::process::exit(1);
             }
         }
-        Commands::Stats {
-            cache,
-            history,
-            signals,
-            half_life_days,
-            fail_penalty,
-        } => {
-            run_stats(&cache, &history, &signals, half_life_days, fail_penalty);
-        }
+        Commands::Stats { cache, inputs } => run_stats(&cache, &inputs),
     }
 }
 
-fn run_rebuild(
-    out: &std::path::Path,
-    history_path: &std::path::Path,
-    signals_path: &std::path::Path,
-    half_life_days: f64,
-    fail_penalty: f64,
-    limit: usize,
-) -> Result<(), String> {
+impl Inputs {
+    /// 缓存与诊断共用同一次信号叠加和全局、目录评分。
+    fn rank(
+        &self,
+        mut stats: HashMap<String, frecency::CommandStat>,
+        now: SystemTime,
+    ) -> (Vec<(String, f64)>, Vec<DirSection>) {
+        let records = signals::load(&self.signals);
+        signals::apply(&mut stats, &records);
+        let scored =
+            frecency::compute(stats.into_values(), now, self.decay_secs, self.fail_penalty);
+        let dirs = dir_sections(&records, now, self.decay_secs, self.fail_penalty);
+        (scored, dirs)
+    }
+}
+
+fn run_rebuild(out: &Path, inputs: &Inputs, limit: usize) -> Result<(), String> {
     let now = SystemTime::now();
-    let half_life_secs = half_life_days * 86400.0;
-
-    // 先 compact/rotate signals.log：过滤无效行+ 超大时截断。
-    rotate_signals_if_needed(signals_path);
-
-    let mut stats = history::parse(history_path);
+    rotate_signals_if_needed(&inputs.signals);
+    let stats = history::parse(&inputs.history);
     let history_total = stats.len();
-    let records = signals::load(signals_path);
-    signals::apply(&mut stats, &records);
-
-    let mut scored = frecency::compute(
-        &stats.values().cloned().collect::<Vec<_>>(),
-        now,
-        half_life_secs,
-        fail_penalty,
-    );
+    let (mut scored, dirs) = inputs.rank(stats, now);
     scored.truncate(limit);
 
-    let dirs = dir_sections(&records, now, half_life_secs, fail_penalty);
-
-    let content = render_cache(&scored, &dirs, history_path, now);
+    let content = render_cache(&scored, &dirs, &inputs.history, now);
     // tmp 名带 pid：多 shell 并发 rebuild 时不会共享同一 tmp 产生写覆盖竞态。
     let tmp = out.with_extension(format!("tmp.{}", std::process::id()));
     std::fs::write(&tmp, content).map_err(|e| format!("write {}: {}", tmp.display(), e))?;
@@ -187,19 +175,14 @@ struct DirSection {
 fn dir_sections(
     records: &[signals::SignalRecord],
     now: SystemTime,
-    half_life_secs: f64,
+    decay_secs: f64,
     fail_penalty: f64,
 ) -> Vec<DirSection> {
     let mut sections: Vec<DirSection> = signals::dir_stats(records)
         .into_iter()
         .map(|(pwd, cmds)| {
             let total: u64 = cmds.values().map(|s| s.count).sum();
-            let mut scored = frecency::compute(
-                &cmds.values().cloned().collect::<Vec<_>>(),
-                now,
-                half_life_secs,
-                fail_penalty,
-            );
+            let mut scored = frecency::compute(cmds.into_values(), now, decay_secs, fail_penalty);
             scored.truncate(DIR_CMD_LIMIT);
             DirSection {
                 pwd,
@@ -216,7 +199,7 @@ fn dir_sections(
 fn render_cache(
     scored: &[(String, f64)],
     dirs: &[DirSection],
-    history_path: &std::path::Path,
+    history_path: &Path,
     now: SystemTime,
 ) -> String {
     let now_secs = now
@@ -287,13 +270,10 @@ fn count_cache_entries(text: &str) -> usize {
         .count()
 }
 
-fn run_stats(
-    cache: &std::path::Path,
-    history: &std::path::Path,
-    signals: &std::path::Path,
-    half_life_days: f64,
-    fail_penalty: f64,
-) {
+fn run_stats(cache: &Path, inputs: &Inputs) {
+    let Inputs {
+        history, signals, ..
+    } = inputs;
     let cache_exists = cache.exists();
     let cache_size = std::fs::metadata(cache).map(|m| m.len()).unwrap_or(0);
     let cache_lines = if cache_exists {
@@ -305,7 +285,7 @@ fn run_stats(
     };
 
     let hist_size = std::fs::metadata(history).map(|m| m.len()).unwrap_or(0);
-    let mut stats = history::parse(history);
+    let stats = history::parse(history);
     let unique = stats.len();
     let total: u64 = stats.values().map(|s| s.count).sum();
 
@@ -340,25 +320,12 @@ fn run_stats(
             println!("  且多行命令续行会被当作独立命令。建议 `setopt EXTENDED_HISTORY`。");
         }
 
-        // 与 run_rebuild 一致：先 fold signals（fail/accept/reject 计数），再算分。
-        // 否则诊断分数与实际 cache 排序不一致，误导排查。
-        let records = signals::load(signals);
-        signals::apply(&mut stats, &records);
-
-        let now = SystemTime::now();
-        let mut scored = frecency::compute(
-            &stats.values().cloned().collect::<Vec<_>>(),
-            now,
-            half_life_days * 86400.0,
-            fail_penalty,
-        );
-        scored.truncate(5);
+        let (scored, dirs) = inputs.rank(stats, SystemTime::now());
         println!("\ntop-5 by frecency:");
-        for (cmd, score) in scored {
+        for (cmd, score) in scored.into_iter().take(5) {
             println!("  {:.4}  {}", score, cmd);
         }
 
-        let dirs = dir_sections(&records, now, half_life_days * 86400.0, fail_penalty);
         if dirs.is_empty() {
             println!("\ndirs:     0 tracked（signals.log 无有效带目录记录）");
         } else {
@@ -388,7 +355,7 @@ fn exists_label(exists: bool) -> &'static str {
 ///
 /// 注意：rename 会覆盖 rebuild 期间 zsh append 的新行；race 窗口 = rebuild 耗时
 /// （通常 <150ms），交互式场景丢失少量 signal，frecency 统计近似不受影响。
-fn rotate_signals_if_needed(path: &std::path::Path) {
+fn rotate_signals_if_needed(path: &Path) {
     let Ok(text) = std::fs::read_to_string(path) else {
         return;
     };
@@ -435,6 +402,60 @@ fn rotate_signals_if_needed(path: &std::path::Path) {
 mod tests {
     use super::*;
 
+    fn parse_inputs(cmd: &str, options: &[&str]) -> Result<Inputs, clap::Error> {
+        let file = if cmd == "stats" {
+            "--cache=c"
+        } else {
+            "--out=c"
+        };
+        let base = ["zsh-as", cmd, file, "--history=h", "--signals=s"];
+        let cli = Cli::try_parse_from(base.into_iter().chain(options.iter().copied()))?;
+        match cli.command {
+            Commands::Stats { inputs, .. } | Commands::Rebuild { inputs, .. } => Ok(inputs),
+            Commands::Init => unreachable!(),
+        }
+    }
+
+    pub(super) fn default_inputs() -> Inputs {
+        parse_inputs("stats", &[]).unwrap()
+    }
+
+    fn sections(records: &[signals::SignalRecord]) -> Vec<DirSection> {
+        let inputs = default_inputs();
+        dir_sections(
+            records,
+            SystemTime::now(),
+            inputs.decay_secs,
+            inputs.fail_penalty,
+        )
+    }
+
+    #[test]
+    fn ranking_arguments_validate_before_reading_or_writing() {
+        for cmd in ["stats", "rebuild"] {
+            let defaults = parse_inputs(cmd, &[]).unwrap();
+            assert_eq!(defaults.decay_secs, (7 * SECONDS_PER_DAY) as f64);
+            assert_eq!(defaults.fail_penalty, 0.8);
+            let parse = |days: &str, penalty: &str| {
+                parse_inputs(cmd, &["--half-life-days", days, "--fail-penalty", penalty])
+            };
+            for invalid in ["NaN", "inf", "-inf", "0", "1e-7", "1e304", "1e400"] {
+                assert!(parse(invalid, "0.8").is_err(), "{cmd} {invalid}");
+            }
+            for invalid in ["NaN", "inf", "-inf", "-0.1", "1.01"] {
+                assert!(parse("7", invalid).is_err(), "{cmd} {invalid}");
+            }
+            for (days, penalty) in [("0.000001", "0"), ("1e300", "1"), ("2.5", "0.35")] {
+                let inputs = parse(days, penalty).unwrap();
+                assert_eq!(
+                    inputs.decay_secs,
+                    days.parse::<f64>().unwrap() * SECONDS_PER_DAY as f64
+                );
+                assert_eq!(inputs.fail_penalty, penalty.parse::<f64>().unwrap());
+            }
+        }
+    }
+
     fn rec(ts: i64, exit: i32, state: u8, pwd: &str, cmd: &str) -> signals::SignalRecord {
         signals::SignalRecord {
             ts,
@@ -453,12 +474,7 @@ mod tests {
             total: 9,
             cmds: vec!["cargo test".to_string(), "git's status".to_string()],
         }];
-        let out = render_cache(
-            &scored,
-            &dirs,
-            std::path::Path::new("/h"),
-            SystemTime::now(),
-        );
+        let out = render_cache(&scored, &dirs, Path::new("/h"), SystemTime::now());
         assert!(out.contains("typeset -gi _ZSH_AUTOSUGGESTIONS_IDX_VERSION=2\n"));
         assert!(out.contains("_zsh_autosuggestions_dir_index=(\n"));
         assert!(out.contains("  '/Users/x/pro ject' d0\n"));
@@ -469,7 +485,7 @@ mod tests {
 
     #[test]
     fn render_cache_no_dirs_still_declares_index() {
-        let out = render_cache(&[], &[], std::path::Path::new("/h"), SystemTime::now());
+        let out = render_cache(&[], &[], Path::new("/h"), SystemTime::now());
         assert!(out.contains("typeset -gA _zsh_autosuggestions_dir_index\n"));
         assert!(!out.contains("_zsh_autosuggestions_dir_index=("));
     }
@@ -482,7 +498,7 @@ mod tests {
             rec(1700000002, 0, 0, "/b", "git status"),
             rec(1700000003, 0, 0, "/b", "git status"),
         ];
-        let sections = dir_sections(&records, SystemTime::now(), 7.0 * 86400.0, 0.8);
+        let sections = sections(&records);
         assert_eq!(sections.len(), 2);
         assert_eq!(sections[0].pwd, "/b", "总次数多的目录在前");
         assert_eq!(sections[0].total, 3);
@@ -496,7 +512,7 @@ mod tests {
             rec(1700000000, 0, 0, "/a", "ls"),
             rec(1700000001, 0, 0, "/a", "make all"),
         ];
-        let sections = dir_sections(&records, SystemTime::now(), 7.0 * 86400.0, 0.8);
+        let sections = sections(&records);
         assert_eq!(sections.len(), 1);
         assert_eq!(sections[0].cmds.len(), 2);
         assert!(sections[0].cmds.contains(&"make all".to_string()));
@@ -509,7 +525,7 @@ mod tests {
             rec(1700000000, 0, 0, "/b", "ls"),
             rec(1700000001, 0, 0, "/a", "ls"),
         ];
-        let sections = dir_sections(&records, SystemTime::now(), 7.0 * 86400.0, 0.8);
+        let sections = sections(&records);
         assert_eq!(sections[0].pwd, "/a");
         assert_eq!(sections[1].pwd, "/b");
     }

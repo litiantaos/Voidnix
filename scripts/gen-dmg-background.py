@@ -1,51 +1,50 @@
 #!/usr/bin/env python3
-"""生成 DMG 安装背景（拖拽引导：一个箭头 + 一句话）。
-
-- 逻辑尺寸 660×400pt，与 assets/release.json dmg.windowSize 同步
-- @2x 输出 1320×800px + pHYs 144dpi：Finder 按内嵌 DPI 折算逻辑尺寸，retina 屏全分辨率渲染
-- 图标槽位不画进背景（Finder 渲染真实图标）：中心位与 dmg.appPosition / applicationFolderPosition 同步，
-  icon size 128 为 Finder 固定值
-- 改动布局须同步 assets/release.json 的 dmg 段，反向亦然
-
-bun run generate:dmg-bg
-"""
+"""从发布配置生成 Finder 安装背景。只需在调整安装窗口时运行 bun run generate:dmg-bg。"""
 
 import glob
+import json
+from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+ROOT = Path(__file__).resolve().parent.parent
+DMG = json.loads((ROOT / "assets/release.json").read_bytes())["dmg"]
+OUT = ROOT / DMG["background"]
+W, H = DMG["windowSize"]["width"], DMG["windowSize"]["height"]
+APP, FOLDER = DMG["appPosition"], DMG["applicationFolderPosition"]
+ICON_RADIUS = DMG["iconSize"] / 2
+
 SCALE = 2
+DPI = 72 * SCALE
 SS = 4  # 箭头超采样倍率（8x 物理 → LANCZOS 缩回 2x，圆角边缘平滑）
-W, H = 660, 400  # pt
 
 # 磁盘映像使用浅色背景，保持与 Finder 图标区的衔接。
 ACCENT = (61, 130, 240)  # --color-accent #3d82f0
 INK = (40, 40, 50)  # --shadow-ink
 TEXT_PRIMARY = (30, 35, 50, 0.92)  # --color-text-primary
 BG_TOP = (244, 246, 249)
-BG_WHITE_Y = 320  # 渐变在此淡出到纯白：下方与窗口白带无缝衔接
-
-# 实测窗口几何（macOS 26，toolbar/statusbar 均 hidden）：660×400pt 窗口 = 32pt 标题栏
-# + 340pt 背景绘制区（图标位置即此区坐标）+ 28pt 隐藏状态栏白带。全部内容须落在顶部 340pt 内。
-DRAWABLE_H = 340
+# Finder 隐藏工具栏与状态栏后仍保留 32pt 标题栏和 28pt 白带，渐变提前 20pt 淡出。
+DRAWABLE_H = H - 32 - 28
+BG_WHITE_Y = DRAWABLE_H - 20
 
 SENTENCE = "将 Voidnix 拖入 Applications 文件夹"
-SENTENCE_CENTER = (330, 88)  # 光学中心
+SENTENCE_CENTER = (W / 2, 88)  # 保留垂直光学微调
 SENTENCE_SIZE = 16  # pt，与 Finder 图标标签字号（Finder 固定 text size 16）同阶
 
-# 箭头：两图标中心连线高度，图标内缘 244/416，长 120pt 居中，全形状圆角（尾端平头只圆角不圆帽）
-ARROW_Y = 210  # = 图标中心 y（dmg.appPosition.y）
-ARROW_X0 = 270
-ARROW_TIP = 390
+# 箭头居中于两图标之间，维持现有的长度和箭头比例。
+ARROW_CENTER = (APP["x"] + FOLDER["x"]) / 2
+ARROW_Y = APP["y"]
+ARROW_LENGTH = 120
+ARROW_X0 = ARROW_CENTER - ARROW_LENGTH / 2
+ARROW_TIP = ARROW_CENTER + ARROW_LENGTH / 2
 ARROW_STROKE = 6
-ARROW_HEAD_BASE = 372
+ARROW_HEAD_BASE = ARROW_TIP - 18
 ARROW_HEAD_HALF = 10
 ARROW_R_TAIL = 2  # 尾端角（< 线宽一半，保留平头）
 ARROW_R_JOINT = 2  # 杆身 → 箭头过渡凹角
 ARROW_R_BACK = 3  # 箭头后角
 ARROW_R_TIP = 2.5  # 顶角
 
-OUT = "assets/dmg-background.png"
 
 
 def load_font(size_px):
@@ -81,7 +80,7 @@ def accent_mist():
     sw, sh = W // 4, H // 4
     mask = Image.new("L", (sw, sh), 0)
     px = mask.load()
-    cx, cy, r = 330 / 4, -100 / 4, 320 / 4
+    cx, cy, r = W / 2 / 4, -100 / 4, 320 / 4
     for y in range(sh):
         for x in range(sw):
             d = ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5 / r
@@ -142,7 +141,11 @@ def arrow_layer(fill):
 
 
 def main():
-    assert ARROW_Y + 64 + 22 < DRAWABLE_H, "图标 + 标签超出背景绘制区（340pt）"
+    if ARROW_Y != FOLDER["y"] or not (APP["x"] + ICON_RADIUS < ARROW_X0 < ARROW_TIP < FOLDER["x"] - ICON_RADIUS):
+        raise SystemExit("请将两个图标水平排列，并为引导箭头留出空间")
+    if not (ICON_RADIUS <= APP["x"] and FOLDER["x"] + ICON_RADIUS <= W
+            and ICON_RADIUS <= ARROW_Y < DRAWABLE_H - ICON_RADIUS - 22):
+        raise SystemExit("安装图标或标签超出窗口可绘制范围")
     img = gradient().convert("RGBA")
     img.alpha_composite(accent_mist())
 
@@ -166,9 +169,9 @@ def main():
         anchor="mm",
     )
 
-    img.convert("RGB").save(OUT, dpi=(144, 144))
+    img.convert("RGB").save(OUT, dpi=(DPI, DPI))
     bbox = draw.textbbox((0, 0), SENTENCE, font=font)
-    print(f"{OUT}: {W * SCALE}x{H * SCALE}px @{144}dpi (逻辑 {W}x{H}pt), 句宽 {(bbox[2] - bbox[0]) / SCALE:.0f}pt")
+    print(f"{OUT.relative_to(ROOT)}: {W * SCALE}x{H * SCALE}px @{DPI}dpi (逻辑 {W}x{H}pt), 句宽 {(bbox[2] - bbox[0]) / SCALE:.0f}pt")
 
 
 if __name__ == "__main__":

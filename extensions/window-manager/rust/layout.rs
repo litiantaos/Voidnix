@@ -1,6 +1,9 @@
 use super::geometry::{ScreenInfo, HEIGHT_BOUNDS, WIDTH_BOUNDS};
-use core_foundation::array::CFArray;
-use core_foundation::base::TCFType;
+use crate::platform::ax::{
+    self, AxElement,
+    Geometry::{Position, Size},
+    ENHANCED_UI, WINDOW_TIMEOUT,
+};
 use core_foundation::dictionary::CFDictionary;
 use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
@@ -8,256 +11,30 @@ use objc2_app_kit::NSScreen;
 use objc2_foundation::MainThreadMarker;
 use std::ffi::c_void;
 
-pub type AXUIElementRef = *mut c_void;
-type AXError = i32;
-pub const AX_ERROR_SUCCESS: AXError = 0;
-pub const AX_VALUE_CGPOINT: u32 = 1;
-pub const AX_VALUE_CGSIZE: u32 = 2;
-
-#[link(name = "ApplicationServices", kind = "framework")]
-extern "C" {
-    pub fn AXIsProcessTrusted() -> bool;
-    pub fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
-    fn AXUIElementCopyAttributeValue(
-        element: AXUIElementRef,
-        attribute: *mut c_void,
-        value: *mut *mut c_void,
-    ) -> AXError;
-    fn AXUIElementSetAttributeValue(
-        element: AXUIElementRef,
-        attribute: *mut c_void,
-        value: *mut c_void,
-    ) -> AXError;
-    fn AXUIElementIsAttributeSettable(
-        element: AXUIElementRef,
-        attribute: *mut c_void,
-        settable: *mut bool,
-    ) -> AXError;
-    fn AXValueCreate(the_type: u32, value_ptr: *const c_void) -> *mut c_void;
-    fn AXValueGetValue(value: *mut c_void, the_type: u32, value_ptr: *mut c_void) -> bool;
-    pub fn CFRelease(cf: *mut c_void);
-    pub fn CFRetain(cf: *mut c_void) -> *mut c_void;
-    fn CFStringCreateWithCString(
-        alloc: *mut c_void,
-        c_str: *const i8,
-        encoding: u32,
-    ) -> *mut c_void;
-    /// CoreFoundation 常量（Get 规则，无需 release），用于 AXEnhancedUserInterface 写入。
-    static kCFBooleanTrue: *const c_void;
-    static kCFBooleanFalse: *const c_void;
+/// macOS 会按当前屏钳制尺寸。先缩放、移动后再缩放，防止旧尺寸把窗口挤回原屏。
+fn set_ax_frame(window: &AxElement, x: f64, y: f64, width: f64, height: f64) {
+    window.set_geometry(Size, width, height);
+    window.set_geometry(Position, x, y);
+    window.set_geometry(Size, width, height);
 }
 
-const CF_STRING_ENCODING_UTF8: u32 = 0x08000100;
+/// Chromium 的增强界面会触发布局动画。只暂停原先已开启的属性，所有返回路径都恢复。
+struct EnhancedUiGuard<'a>(&'a AxElement);
 
-pub fn cf_str(s: &str) -> *mut c_void {
-    let Ok(c) = std::ffi::CString::new(s) else {
-        return std::ptr::null_mut();
-    };
-    // SAFETY: CFStringCreateWithCString：c 来自 CString::new（NUL 结尾合法），
-    // allocator 传 null（使用默认 kCFAllocatorDefault），UTF8 编码常量正确。
-    // 返回 Create 规则所有权（调用方 release，本函数返回裸指针由调用方管理）。
-    unsafe { CFStringCreateWithCString(std::ptr::null_mut(), c.as_ptr(), CF_STRING_ENCODING_UTF8) }
-}
-
-#[repr(C)]
-struct CGPoint {
-    x: f64,
-    y: f64,
-}
-#[repr(C)]
-struct CGSize {
-    width: f64,
-    height: f64,
-}
-
-pub unsafe fn make_ax_value_point(x: f64, y: f64) -> *mut c_void {
-    // AXValue 不是 ObjC 类，必须走 C API AXValueCreate
-    let pt = CGPoint { x, y };
-    AXValueCreate(AX_VALUE_CGPOINT, &pt as *const CGPoint as *const c_void)
-}
-
-pub unsafe fn make_ax_value_size(w: f64, h: f64) -> *mut c_void {
-    let sz = CGSize {
-        width: w,
-        height: h,
-    };
-    AXValueCreate(AX_VALUE_CGSIZE, &sz as *const CGSize as *const c_void)
-}
-
-pub unsafe fn ax_value_to_point(val: *mut c_void) -> Option<(f64, f64)> {
-    let mut pt = CGPoint { x: 0.0, y: 0.0 };
-    if AXValueGetValue(
-        val,
-        AX_VALUE_CGPOINT,
-        &mut pt as *mut CGPoint as *mut c_void,
-    ) {
-        Some((pt.x, pt.y))
-    } else {
-        None
-    }
-}
-
-pub unsafe fn ax_value_to_size(val: *mut c_void) -> Option<(f64, f64)> {
-    let mut sz = CGSize {
-        width: 0.0,
-        height: 0.0,
-    };
-    if AXValueGetValue(val, AX_VALUE_CGSIZE, &mut sz as *mut CGSize as *mut c_void) {
-        Some((sz.width, sz.height))
-    } else {
-        None
-    }
-}
-
-pub unsafe fn ax_copy_attr(element: AXUIElementRef, attr: &str) -> Option<*mut c_void> {
-    let key = cf_str(attr);
-    let mut val: *mut c_void = std::ptr::null_mut();
-    let err = AXUIElementCopyAttributeValue(element, key, &mut val);
-    CFRelease(key);
-    if err == AX_ERROR_SUCCESS && !val.is_null() {
-        Some(val)
-    } else {
-        None
-    }
-}
-
-pub unsafe fn set_ax_position(win_ref: *mut c_void, px: f64, py: f64) {
-    let pos_val = make_ax_value_point(px, py);
-    if pos_val.is_null() {
-        return;
-    }
-    let pos_key = cf_str("AXPosition");
-    AXUIElementSetAttributeValue(win_ref, pos_key, pos_val);
-    CFRelease(pos_key);
-    CFRelease(pos_val);
-}
-
-pub unsafe fn set_ax_size(win_ref: *mut c_void, pw: f64, ph: f64) {
-    let size_val = make_ax_value_size(pw, ph);
-    if size_val.is_null() {
-        return;
-    }
-    let size_key = cf_str("AXSize");
-    AXUIElementSetAttributeValue(win_ref, size_key, size_val);
-    CFRelease(size_key);
-    CFRelease(size_val);
-}
-
-/// 读 CFString 类型属性（如 AXSubrole / AXRole）。
-unsafe fn ax_copy_string_attr(element: AXUIElementRef, attr: &str) -> Option<String> {
-    let val = ax_copy_attr(element, attr)?;
-    let result = {
-        let cf = core_foundation::string::CFString::wrap_under_get_rule(val as *const _);
-        cf.to_string()
-    };
-    CFRelease(val);
-    Some(result)
-}
-
-/// 判断窗口是否处于原生全屏（Rectangle 同款判定）：读 `AXFullScreenButton` 子元素
-/// 的 `AXSubrole`，`AXZoomButton` = 全屏中（绿色按钮变为退出语义）。
-unsafe fn ax_is_fullscreen(win_ref: *mut c_void) -> bool {
-    let fs_btn = ax_copy_attr(win_ref, "AXFullScreenButton");
-    let result = fs_btn
-        .as_ref()
-        .and_then(|btn| ax_copy_string_attr(*btn, "AXSubrole"))
-        .is_some_and(|s| s == "AXZoomButton");
-    if let Some(v) = fs_btn {
-        CFRelease(v);
-    }
-    result
-}
-
-/// 判断窗口是否可缩放：`AXSize` 是否 settable。查询失败时假设可缩放（大多数应用
-/// 可缩放，且部分应用对该属性查询会失败但实际可缩放——Rectangle 同款保守策略）。
-unsafe fn ax_is_resizable(win_ref: *mut c_void) -> bool {
-    let key = cf_str("AXSize");
-    let mut settable = true;
-    // SAFETY: win_ref 非 null（调用方保证）；AXUIElementIsAttributeSettable 为 AX C API，
-    // key 为合法 AX 属性名，settable 出参为 bool
-    let err = unsafe { AXUIElementIsAttributeSettable(win_ref, key, &mut settable) };
-    CFRelease(key);
-    // 查询失败（err != SUCCESS）→ 假设可缩放（true）；成功 → 看 settable
-    err != AX_ERROR_SUCCESS || settable
-}
-
-/// AX 只能分别写 size / position；macOS 会按**当前屏**钳制尺寸。
-/// 下半/左下/右下若先 position 再 size，窗口会以旧高度短暂跨出副屏底边
-///（竖排副屏时直接压到主屏）。顺序：size → position → size（Rectangle 同款）。
-pub unsafe fn set_ax_frame(win_ref: *mut c_void, px: f64, py: f64, pw: f64, ph: f64) {
-    set_ax_size(win_ref, pw, ph);
-    set_ax_position(win_ref, px, py);
-    set_ax_size(win_ref, pw, ph);
-}
-
-/// 读 app 级 `AXEnhancedUserInterface`（布尔）。None = 属性不存在/读取失败。
-unsafe fn get_ax_enhanced_ui(app_ref: *mut c_void) -> Option<bool> {
-    let v = ax_copy_attr(app_ref, "AXEnhancedUserInterface")?;
-    // CFBoolean 与 CFNumber 均可能出现；统一归一为 bool
-    let b = {
-        let cf = core_foundation::base::CFType::wrap_under_get_rule(v as *const _);
-        let as_bool = cf.downcast::<core_foundation::boolean::CFBoolean>();
-        let as_num = cf.downcast::<core_foundation::number::CFNumber>();
-        as_bool
-            .map(|val| val == core_foundation::boolean::CFBoolean::true_value())
-            .or_else(|| as_num.and_then(|n| n.to_i64()).map(|n| n != 0))
-    };
-    CFRelease(v);
-    b
-}
-
-/// 设 app 级 `AXEnhancedUserInterface`。
-unsafe fn set_ax_enhanced_ui(app_ref: *mut c_void, on: bool) {
-    let key = cf_str("AXEnhancedUserInterface");
-    // CFBoolean true/false 作为 AXUIElementSetAttributeValue 的 value（Get 规则拷贝即可）
-    let val: *mut c_void = if on {
-        kCFBooleanTrue as *mut _
-    } else {
-        kCFBooleanFalse as *mut _
-    };
-    AXUIElementSetAttributeValue(app_ref, key, val);
-    CFRelease(key);
-}
-
-/// RAII guard：构造时创建 app ref 并（若 `AXEnhancedUserInterface == true`）关 false；
-/// drop 时恢复原值并释放 app ref。Chromium 系（Chrome 等）默认开启该属性，导致 AX
-/// 写窗口触发异步动画（~250ms）且 position 被吞、size 漂移；关闭后写入瞬时精确
-///（Rectangle 同款策略）。属性不存在/读取失败时为 no-op（大多数应用无此属性）。
-struct EnhancedUiGuard {
-    app_ref: *mut c_void,
-    prev: Option<bool>,
-}
-
-impl EnhancedUiGuard {
-    /// app_ref 由调用方在 drop 前保持有效；guard 接管其所有权并在 drop 时 release。
-    /// 先构造 guard（prev: None）确保任意阶段 panic 经 Drop 回收 app_ref，再读写 EnhancedUI。
-    unsafe fn new(app_ref: *mut c_void) -> Self {
-        let mut guard = EnhancedUiGuard {
-            app_ref,
-            prev: None,
-        };
-        if app_ref.is_null() {
-            return guard;
+impl<'a> EnhancedUiGuard<'a> {
+    fn pause(app: &'a AxElement) -> Option<Self> {
+        if !app.enhanced_ui()? {
+            return None;
         }
-        guard.prev = unsafe { get_ax_enhanced_ui(app_ref) };
-        if guard.prev == Some(true) {
-            unsafe { set_ax_enhanced_ui(app_ref, false) };
-        }
-        guard
+        let guard = Self(app);
+        app.set_bool(ENHANCED_UI, false);
+        Some(guard)
     }
 }
 
-impl Drop for EnhancedUiGuard {
+impl Drop for EnhancedUiGuard<'_> {
     fn drop(&mut self) {
-        if self.app_ref.is_null() {
-            return;
-        }
-        if self.prev == Some(true) {
-            // SAFETY: app_ref 有效（new 时由 AXUIElementCreateApplication 创建）
-            unsafe { set_ax_enhanced_ui(self.app_ref, true) };
-        }
-        // SAFETY: app_ref 为 Create 规则（AXUIElementCreateApplication），release 配平
-        unsafe { CFRelease(self.app_ref) };
+        self.0.set_bool(ENHANCED_UI, true);
     }
 }
 
@@ -616,25 +393,18 @@ pub fn find_topmost_window_pid() -> Option<i32> {
     None
 }
 
-unsafe fn try_get_window_for_pid(pid: i32) -> Option<*mut c_void> {
-    let ax_app = AXUIElementCreateApplication(pid);
-    let win = ax_copy_attr(ax_app, "AXMainWindow")
-        .or_else(|| ax_copy_attr(ax_app, "AXFocusedWindow"))
-        .or_else(|| {
-            let arr = ax_copy_attr(ax_app, "AXWindows")?;
-            let cf_arr: CFArray<*const c_void> = CFArray::wrap_under_get_rule(arr as *mut _);
-            let first = cf_arr.get(0).filter(|w| !w.is_null())?;
-            let win_ptr = *first as *mut c_void;
-            CFRetain(win_ptr);
-            CFRelease(arr);
-            Some(win_ptr)
-        });
-    CFRelease(ax_app);
-    win
+fn try_get_window_for_pid(pid: i32) -> Option<(AxElement, AxElement)> {
+    let app = AxElement::application(pid, WINDOW_TIMEOUT)?;
+    let window = app
+        .element("AXMainWindow")
+        .ok()
+        .or_else(|| app.element("AXFocusedWindow").ok())
+        .or_else(|| app.elements("AXWindows")?.next().flatten())?;
+    Some((app, window))
 }
 
 fn get_process_name(pid: i32) -> Option<String> {
-    let output = std::process::Command::new("ps")
+    let output = crate::platform::process::ps()
         .args(["-p", &pid.to_string(), "-o", "comm="])
         .output()
         .ok()?;
@@ -672,7 +442,7 @@ fn applescript_set_window_bounds(
         w as i32,
         h as i32,
     );
-    let output = std::process::Command::new("osascript")
+    let output = crate::platform::process::osascript()
         .arg("-e")
         .arg(&script)
         .output()
@@ -698,28 +468,12 @@ pub(super) fn apply_layout(
         .or(cg_pid)
         .ok_or("无法确定目标窗口")?;
 
-    // SAFETY: AXIsProcessTrusted 是 Accessibility C API，无参数，仅查询当前进程可信状态
-    if unsafe { AXIsProcessTrusted() } {
-        // SAFETY: primary_pid > 0（上方过滤）；try_get_window_for_pid 为 unsafe fn，
-        // 内部 AXUIElementCreateApplication/AXUIElementCopyAttributeValue 均 null-safe
-        // 且对返回值 CFRelease 配平
-        let win_ref = unsafe { try_get_window_for_pid(primary_pid) }
-            .map(|w| (w, primary_pid))
-            .or_else(|| {
-                let fb = cg_pid.filter(|&p| p != primary_pid)?;
-                // SAFETY: fb > 0（cg_pid 为 i32 pid）；同 try_get_window_for_pid 契约
-                unsafe { try_get_window_for_pid(fb) }.map(|w| (w, fb))
-            });
-
-        if let Some((win_ref, pid)) = win_ref {
-            let result =
-                // SAFETY: win_ref 非 null（Some 分支）；apply_ax_layout 为 unsafe fn，
-                // 所有 AX 读写均经 ax_copy_attr/set_ax_* 封装（内部 null 检查 + CFRelease 配平）
-                unsafe { apply_ax_layout(win_ref, pid, layout, custom_width, custom_height,screens) };
-            // SAFETY: win_ref 由 AXUIElementCreateApplication + CFRetain 创建（+1 retain），
-            // 此处 release 配平，避免泄漏
-            unsafe { CFRelease(win_ref) };
-            return result;
+    if ax::trusted() {
+        let target = try_get_window_for_pid(primary_pid)
+            .or_else(|| try_get_window_for_pid(cg_pid.filter(|&pid| pid != primary_pid)?));
+        if let Some((app, window)) = target {
+            apply_ax_layout(&app, &window, layout, custom_width, custom_height, screens);
+            return Ok(());
         }
     }
 
@@ -759,7 +513,7 @@ fn applescript_get_window_geom(app_name: &str) -> Result<((f64, f64), (f64, f64)
          end tell",
         escaped,
     );
-    let output = std::process::Command::new("osascript")
+    let output = crate::platform::process::osascript()
         .arg("-e")
         .arg(&script)
         .output()
@@ -813,54 +567,35 @@ fn applescript_apply_layout(
     applescript_set_window_bounds(app_name, px, py, pw, ph)
 }
 
-unsafe fn apply_ax_layout(
-    win_ref: *mut c_void,
-    pid: i32,
+fn apply_ax_layout(
+    app: &AxElement,
+    window: &AxElement,
     layout: &str,
     custom_width: f64,
     custom_height: f64,
     screens: &[ScreenInfo],
-) -> Result<(), String> {
-    // 全屏窗口跳过：原生全屏窗口 AX 写 frame 行为不可预测（静默忽略 / 退出全屏后错位）。
-    // SAFETY: win_ref 非 null（调用方保证）
-    if unsafe { ax_is_fullscreen(win_ref) } {
-        return Ok(());
+) {
+    // 原生全屏时绿色按钮变成退出全屏，跳过会被系统吞掉或改变退出位置的操作。
+    if window
+        .element("AXFullScreenButton")
+        .ok()
+        .and_then(|button| button.string("AXSubrole"))
+        .as_deref()
+        == Some("AXZoomButton")
+    {
+        return;
     }
 
-    // EnhancedUI guard：Chromium 系默认开启，致 AX 写窗口触发异步动画 + position 丢失。
-    // 关闭后写入瞬时精确；drop 自动恢复。无此属性的应用（大多数）为 no-op。
-    // SAFETY: pid > 0（调用方 set_layout_on_main_thread 保证）；AXUIElementCreateApplication
-    // 接受任意 pid，返回 Create 规则 app ref，guard 生命周期内有效，drop 后手动 release
-    let app_ref = unsafe { AXUIElementCreateApplication(pid) };
-    let _ui_guard = unsafe { EnhancedUiGuard::new(app_ref) };
-
-    let current_pos = {
-        let pos = ax_copy_attr(win_ref, "AXPosition");
-        let result = pos.as_ref().and_then(|v| ax_value_to_point(*v));
-        if let Some(v) = pos {
-            CFRelease(v);
-        }
-        result
-    };
-    let current_size = {
-        let sz = ax_copy_attr(win_ref, "AXSize");
-        let result = sz.as_ref().and_then(|v| ax_value_to_size(*v));
-        if let Some(v) = sz {
-            CFRelease(v);
-        }
-        result
-    };
-
+    let _guard = EnhancedUiGuard::pause(app);
+    let current_pos = window.geometry(Position);
+    let current_size = window.geometry(Size);
     let screen = screen_for_window(screens, current_pos, current_size);
-
-    // 可缩放检测：固定尺寸窗口（FaceTime / 系统弹窗等）AXSize 写入静默失败，
-    // 会导致「位置变了但尺寸没变」。不可缩放时只写 position（Rectangle 同款策略）。
-    // SAFETY: win_ref 非 null
-    let resizable = unsafe { ax_is_resizable(win_ref) };
+    // 尺寸写入能力查询失败时仍尝试缩放，明确固定尺寸时只移动。
+    let resizable = window.settable(Size).unwrap_or(true);
 
     if layout == "next-display" || layout == "prev-display" {
         let Some(target) = adjacent_screen(screens, &screen, layout == "next-display") else {
-            return Ok(());
+            return;
         };
         let (wx, wy) = current_pos.unwrap_or((screen.layout_x, screen.layout_y));
         let (ww, wh) =
@@ -868,7 +603,7 @@ unsafe fn apply_ax_layout(
         if resizable {
             let (px, py, pw, ph) = map_window_to_screen(wx, wy, ww, wh, &screen, target);
             let (px, py, pw, ph) = clamp_to_layout(px, py, pw, ph, target);
-            set_ax_frame(win_ref, px, py, pw, ph);
+            set_ax_frame(window, px, py, pw, ph);
         } else {
             // 固定尺寸：只按比例迁移位置，尺寸不动
             let fw = screen.layout_width.max(1.0);
@@ -877,9 +612,9 @@ unsafe fn apply_ax_layout(
             let rel_y = (wy - screen.layout_y) / fh;
             let px = target.layout_x + rel_x * target.layout_width;
             let py = target.layout_y + rel_y * target.layout_height;
-            set_ax_position(win_ref, px, py);
+            window.set_geometry(Position, px, py);
         }
-        return Ok(());
+        return;
     }
 
     if layout == "center" {
@@ -887,22 +622,21 @@ unsafe fn apply_ax_layout(
         let (cw, ch) = current_size.unwrap_or((1200.0, 800.0));
         let px = screen.layout_x + (screen.layout_width - cw) / 2.0;
         let py = screen.layout_y + (screen.layout_height - ch) / 2.0;
-        set_ax_position(win_ref, px, py);
-        return Ok(());
+        window.set_geometry(Position, px, py);
+        return;
     }
 
     let (px, py, pw, ph) = compute_target(layout, &screen, custom_width, custom_height);
     let (px, py, pw, ph) = clamp_to_layout(px, py, pw, ph, &screen);
     if resizable {
-        set_ax_frame(win_ref, px, py, pw, ph);
+        set_ax_frame(window, px, py, pw, ph);
     } else {
         // 固定尺寸：定位到区域左上角，尺寸不动。用真实尺寸重新 clamp 防越屏
         //（clamp_to_layout 上方用的是区域尺寸，固定窗口可能比区域大）
         let (cw, ch) = current_size.unwrap_or((pw, ph));
         let (fx, fy, _, _) = clamp_to_layout(px, py, cw, ch, &screen);
-        set_ax_position(win_ref, fx, fy);
+        window.set_geometry(Position, fx, fy);
     }
-    Ok(())
 }
 
 #[cfg(test)]

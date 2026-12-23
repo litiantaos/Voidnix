@@ -1,10 +1,15 @@
 use crate::launcher::{Hit, SearchBatch};
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 
-fn year_month(year: &str, month: &str) -> Option<DateTime<Local>> {
-    Utc.with_ymd_and_hms(year.parse().ok()?, month.parse().ok()?, 1, 0, 0, 0)
-        .single()
-        .map(|d| d.with_timezone(&Local))
+// 时区切换点可能带着旧偏移解析成功。从实际时刻反查，拒绝跳过的本地时间。
+fn local_time(value: NaiveDateTime) -> Option<DateTime<Local>> {
+    let time = Local.from_local_datetime(&value).earliest()?;
+    let actual = Local.from_utc_datetime(&time.naive_utc());
+    (actual.naive_local() == value).then_some(actual)
+}
+
+fn midnight(date: NaiveDate) -> Option<DateTime<Local>> {
+    local_time(date.and_hms_opt(0, 0, 0)?)
 }
 
 fn parse(q: &str) -> Option<DateTime<Local>> {
@@ -12,40 +17,24 @@ fn parse(q: &str) -> Option<DateTime<Local>> {
         let ms = match q.len() {
             10 => q.parse::<i64>().ok()? * 1000,
             13 => q.parse::<i64>().ok()?,
-            1..=4 => return year_month(q, "1"),
+            1..=4 => return midnight(NaiveDate::from_ymd_opt(q.parse().ok()?, 1, 1)?),
             _ => return None,
         };
         return Local.timestamp_millis_opt(ms).single();
     }
-    // 原版仅对 YYYY-MM-DD 使用本地构造器。保留进位与 0–99 年偏移语义。
-    if q.len() == 10
-        && q.bytes().enumerate().all(|(i, ch)| {
-            if i == 4 || i == 7 {
-                ch == b'-'
-            } else {
-                ch.is_ascii_digit()
-            }
-        })
-    {
-        let y = q[..4].parse::<i32>().ok()?;
-        let m = q[5..7].parse::<i32>().ok()? - 1;
-        let day = q[8..].parse::<i64>().ok()?;
-        let year = if y < 100 { 1900 + y } else { y } + m.div_euclid(12);
-        let date = NaiveDate::from_ymd_opt(year, (m.rem_euclid(12) + 1) as u32, 1)?
-            .checked_add_signed(chrono::Duration::days(day - 1))?;
-        return Local
-            .from_local_datetime(&date.and_hms_opt(0, 0, 0)?)
-            .earliest();
-    }
+
     if let Some((year, month)) = q.split_once('-') {
         if year.len() == 4 && month.len() == 2 {
-            return year_month(year, month);
+            return midnight(NaiveDate::from_ymd_opt(
+                year.parse().ok()?,
+                month.parse().ok()?,
+                1,
+            )?);
         }
     }
     if let Ok(d) = DateTime::parse_from_rfc3339(q).or_else(|_| DateTime::parse_from_rfc2822(q)) {
         return Some(d.with_timezone(&Local));
     }
-    // 无显式时区时与本地日期选择器一致。夏令时重叠选择较早的时刻。
     let normalized = q.replace('/', "-").replace('T', " ");
     for fmt in [
         "%Y-%m-%d %H:%M:%S%.f",
@@ -53,22 +42,28 @@ fn parse(q: &str) -> Option<DateTime<Local>> {
         "%m-%d-%Y %H:%M:%S",
     ] {
         if let Ok(value) = NaiveDateTime::parse_from_str(&normalized, fmt) {
-            return Local.from_local_datetime(&value).earliest();
+            return local_time(value);
         }
     }
     let date = NaiveDate::parse_from_str(&normalized, "%Y-%m-%d")
         .or_else(|_| NaiveDate::parse_from_str(&normalized, "%m-%d-%Y"))
         .ok()?;
-    Local
-        .from_local_datetime(&date.and_hms_opt(0, 0, 0)?)
-        .earliest()
+    midnight(date)
+}
+
+fn now() -> DateTime<Local> {
+    #[cfg(feature = "fixtures")]
+    if *crate::fixtures::VISUAL {
+        return Local.timestamp_millis_opt(1_704_067_200_123).unwrap();
+    }
+    Local::now()
 }
 
 #[uniffi::export]
 pub fn time_answers(input: String, english: bool) -> SearchBatch {
     let q = input.trim();
     let d = if q.is_empty() {
-        Local::now()
+        now()
     } else if let Some(d) = parse(q) {
         d
     } else {
@@ -145,14 +140,53 @@ pub fn time_answers(input: String, english: bool) -> SearchBatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn partial_year_is_utc_and_calendar_days_roll_forward() {
-        assert_eq!(parse("2024"), parse("2024-01-01T00:00:00Z"));
-        assert_eq!(parse("2024-02"), parse("2024-02-01T00:00:00Z"));
-        assert_eq!(parse("2024-02-30"), parse("2024-03-01"));
-        assert_eq!(parse("0023-01-01"), parse("1923-01-01"));
-        assert_eq!(parse("2024-00-01"), parse("2023-12-01"));
+    fn partial_dates_start_at_local_midnight_and_keep_the_literal_year() {
+        for (input, expected) in [
+            ("2024", "2024-01-01"),
+            ("2024-02", "2024-02-01"),
+            ("2024-02-29", "2024-02-29"),
+            ("23", "0023-01-01"),
+            ("0023-01", "0023-01-01"),
+            ("0000-01-01", "0000-01-01"),
+            ("0099-12-31", "0099-12-31"),
+        ] {
+            let date = parse(input).unwrap();
+            assert_eq!(
+                date.format("%Y-%m-%dT%H:%M:%S").to_string(),
+                format!("{expected}T00:00:00"),
+                "{input}"
+            );
+            assert_eq!(Some(date), parse(expected));
+        }
     }
+
+    #[test]
+    fn invalid_calendar_dates_never_roll_over() {
+        for input in [
+            "2024-00",
+            "2024-13",
+            "2024-00-01",
+            "2024-13-01",
+            "2024-03-00",
+            "2024-02-30",
+            "2023-02-29",
+            "2024/02/30",
+            "2024-02-30 10:00",
+            "2024-02-30T00:00:00Z",
+        ] {
+            assert!(parse(input).is_none(), "{input}");
+        }
+    }
+
+    #[test]
+    fn explicit_offsets_distinguish_a_repeated_hour() {
+        let first = parse("2024-11-03T01:30:00-04:00").unwrap();
+        let second = parse("2024-11-03T01:30:00-05:00").unwrap();
+        assert_eq!(second - first, chrono::Duration::hours(1));
+    }
+
     #[test]
     fn times_preserve_offset_milliseconds_and_local_midnight() {
         for q in [

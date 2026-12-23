@@ -4,7 +4,7 @@ mod compose;
 mod layout;
 
 use crate::platform::{bitmap, path_guard};
-use crate::runtime::{blocking, work::WorkTask, ServiceResult};
+use crate::runtime::{blocking, storage::persist_unique, work::WorkTask, ServiceResult};
 use core_graphics::geometry::{CGPoint, CGRect, CGSize};
 use std::{path::Path, sync::Arc};
 use tempfile::NamedTempFile;
@@ -48,11 +48,11 @@ pub async fn image_stitch(
 }
 
 #[uniffi::export]
-pub async fn image_export(source: String, destination: String) -> ServiceResult<()> {
+pub async fn image_export(source: String, destination: String, batch: bool) -> ServiceResult<()> {
     blocking(move || {
         let target = Path::new(&destination);
         if !path_guard::validate(Path::new(&source))
-            || target.is_symlink()
+            || (!batch && target.is_symlink())
             || target.extension().is_none_or(|e| e != "png")
         {
             return Err("图片路径无效".into());
@@ -64,7 +64,11 @@ pub async fn image_export(source: String, destination: String) -> ServiceResult<
         let mut file = output(parent)?;
         let mut input = std::fs::File::open(&source).map_err(|e| e.to_string())?;
         std::io::copy(&mut input, file.as_file_mut()).map_err(|e| e.to_string())?;
-        file.persist(target).map_err(|e| e.to_string())?;
+        if batch {
+            persist_unique(file, target)?;
+        } else {
+            file.persist(target).map_err(|e| e.to_string())?;
+        }
         Ok(())
     })
     .await
@@ -131,17 +135,29 @@ pub fn image_bria(photo: Photo, token: String, max_edge: u32, cache: String) -> 
     })
 }
 
-fn route(url: &str) -> Result<String, String> {
-    #[cfg(not(feature = "fixtures"))]
-    {
-        Ok(url.to_owned())
-    }
-    #[cfg(feature = "fixtures")]
-    {
-        crate::http::fixture_url(if url == cloud::ENDPOINT {
-            "bria"
-        } else {
-            "result.png"
-        })
-    }
+#[test]
+fn batch_export_skips_links_and_occupied_numbers() {
+    use crate::runtime::TASKS;
+    use std::{fs, os::unix::fs::symlink};
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.png");
+    let target = dir.path().join("a.nobg.png");
+    let second = dir.path().join("a.nobg 2.png");
+    fs::write(&source, b"new").unwrap();
+    symlink(&source, &target).unwrap();
+    fs::write(&second, b"old").unwrap();
+
+    let export = |batch| {
+        TASKS.block_on(image_export(
+            source.to_str().unwrap().into(),
+            target.to_str().unwrap().into(),
+            batch,
+        ))
+    };
+    assert!(export(false).is_err());
+    export(true).unwrap();
+    assert_eq!(fs::read_link(target).unwrap(), source);
+    assert_eq!(fs::read(second).unwrap(), b"old");
+    assert_eq!(fs::read(dir.path().join("a.nobg 3.png")).unwrap(), b"new");
 }

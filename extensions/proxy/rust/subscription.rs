@@ -1,5 +1,8 @@
 use super::host::{self, Host};
-use crate::http;
+use crate::{
+    http,
+    runtime::storage::{private_directory, read_optional, FileEdit},
+};
 use serde_norway::{Mapping, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -13,23 +16,21 @@ use super::subconv;
 /// 订阅请求 UA：部分机场据此返回 Clash YAML 而非 Base64 订阅，与 mihomo 版本对齐。
 const SUB_UA: &str = "clash.meta/v1.19.27";
 
-fn sub_dir(app: &Host) -> Result<PathBuf, String> {
-    let dir = host::directory(app)?.join("subs");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    Ok(dir)
-}
-
 /// 订阅 id 合法性：非空且不含路径分隔符（id 来自命令参数，防 `../` 逃出 subs/ 目录；
 /// 前端自生成 id 不会违规，此为命令边界防御）。
-fn valid_sub_id(id: &str) -> bool {
+pub(super) fn valid_sub_id(id: &str) -> bool {
     !id.is_empty() && !id.contains('/') && !id.contains('\\')
 }
 
-fn sub_yaml_path(app: &Host, id: &str) -> Result<PathBuf, String> {
+pub(super) fn sub_yaml_path(app: &Host, id: &str) -> Result<PathBuf, String> {
     if !valid_sub_id(id) {
         return Err(format!("非法订阅 id: {id}"));
     }
-    Ok(sub_dir(app)?.join(format!("{id}.yaml")))
+    let root = host::directory(app)?;
+    root.symlink_metadata()
+        .and_then(private_directory)
+        .map_err(|e| e.to_string())?;
+    Ok(root.join("subs").join(format!("{id}.yaml")))
 }
 
 /// 拉取结果：proxies 数量 + 归一化后 YAML + 订阅到期时间（unix 秒，未提供为 None）
@@ -43,9 +44,8 @@ pub struct FetchedSub {
 
 /// 拉取订阅（SSRF 校验 + Clash UA + subscription-userinfo 到期解析）。
 pub async fn fetch(url: &str) -> Result<FetchedSub, String> {
-    http::validate_url(url)?;
     let resp = http::client()
-        .get(url)
+        .get(http::validate_url(url)?)
         .header(reqwest::header::USER_AGENT, SUB_UA)
         .timeout(Duration::from_secs(30))
         .send()
@@ -144,28 +144,34 @@ fn parse_expire(header: &str) -> Option<i64> {
 }
 
 /// 解析 YAML 统计 proxies 数量（非法 YAML 报错）。
-fn count_proxies(yaml_text: &str) -> Result<usize, String> {
+pub(super) fn count_proxies(yaml_text: &str) -> Result<usize, String> {
     let val: Value =
         serde_norway::from_str(yaml_text).map_err(|e| format!("非 Clash YAML: {e}"))?;
-    Ok(val
-        .get("proxies")
-        .and_then(|p| p.as_sequence())
-        .map(|s| s.len())
-        .unwrap_or(0))
-}
-
-/// 保存订阅原始 YAML（下次启动 mihomo 时合并入 config.yaml）。
-pub fn save(app: &Host, id: &str, yaml_text: &str) -> Result<(), String> {
-    crate::runtime::storage::atomic_write(&sub_yaml_path(app, id)?, yaml_text)
-}
-
-/// 删除订阅 YAML。
-pub fn remove(app: &Host, id: &str) -> Result<(), String> {
-    let p = sub_yaml_path(app, id)?;
-    if p.exists() {
-        std::fs::remove_file(p).map_err(|e| e.to_string())?;
+    let Some(nodes) = val.get("proxies").and_then(Value::as_sequence) else {
+        return Ok(0);
+    };
+    if nodes.iter().any(|node| node_identity(node).is_none()) {
+        return Err("订阅节点缺少名称或类型".into());
     }
-    Ok(())
+    Ok(nodes.len())
+}
+
+fn node_identity(node: &Value) -> Option<(&str, &str)> {
+    let name = node.get("name")?.as_str()?;
+    let protocol = node.get("type")?.as_str()?;
+    (!name.trim().is_empty() && !protocol.trim().is_empty()).then_some((name, protocol))
+}
+
+pub(super) fn cache(app: &Host, id: &str) -> Result<FileEdit, String> {
+    FileEdit::open(sub_yaml_path(app, id)?)
+}
+
+pub(super) fn available(app: &Host, id: &str) -> Result<FileEdit, String> {
+    let cache = cache(app, id)?;
+    if count_proxies(cache.before.as_deref().unwrap_or_default())? == 0 {
+        return Err("订阅没有可用节点，请先更新订阅".into());
+    }
+    Ok(cache)
 }
 
 /// 节点传输层详情（订阅 YAML 逐节点提取，节点行副标题展示「协议 · 网络层」等信息）。
@@ -236,9 +242,7 @@ pub fn parse_node_details(yaml_text: &str) -> HashMap<String, NodeDetail> {
         return out;
     };
     for p in proxies {
-        let name = p.get("name").and_then(|n| n.as_str());
-        let protocol = p.get("type").and_then(|t| t.as_str()).unwrap_or("");
-        let (Some(name), false) = (name, protocol.is_empty()) else {
+        let Some((name, protocol)) = node_identity(p) else {
             continue;
         };
         out.insert(
@@ -305,71 +309,19 @@ const MULTIMEDIA_DIRECT_RULES: &[&str] = &[
     "DOMAIN-SUFFIX,servicewechat.com,DIRECT",
 ];
 
-/// 读取激活订阅的原始 YAML（`subs/<active_sub_id>.yaml`）交 merge_yaml 合并生成 config.yaml 文本。
-///
-/// 单激活模型：同一时刻仅一个订阅生效（前端 config.activeSubscriptionId），未激活订阅的
-/// YAML 仅缓存于 `subs/` 待激活，不参与合并——避免多订阅节点/分组混杂，节点列表只呈现激活订阅。
+/// 只载入当前订阅的私有缓存。空草稿或尚未下载时生成基础配置。
 pub fn build_run_config(app: &Host, params: &RunParams) -> Result<String, String> {
-    let mut texts: Vec<String> = Vec::new();
-    if !params.active_sub_id.is_empty() {
+    let text = if params.active_sub_id.is_empty() {
+        None
+    } else {
         let path = sub_yaml_path(app, &params.active_sub_id)?;
-        if let Ok(t) = std::fs::read_to_string(&path) {
-            texts.push(t);
-        }
-    }
-    merge_yaml(&texts, params)
+        read_optional(&path).map_err(|e| format!("读取订阅缓存失败: {e}"))?
+    };
+    merge_yaml(text.as_deref(), params)
 }
 
-/// 合并 Clash YAML 文本 + 基础配置 → config.yaml 文本（纯函数，便于单测）。
-///
-/// 单激活模型下 texts 通常仅 1 份（激活订阅）；保留多文本合并与按 name 去重作为防御
-/// （单订阅内重名节点同样去重）。合并策略：
-/// - proxies：所有文本按 name 去重拼接
-/// - proxy-groups：取首个含非空 proxy-groups 的文本；否则自动生成 select + url-test
-/// - rules：取首个含非空 rules 的文本；否则 default_rules（私有直连 + GEOSITE/GEOIP CN 直连 + MATCH）
-pub fn merge_yaml(texts: &[String], params: &RunParams) -> Result<String, String> {
-    let mut all_proxies: Vec<Value> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut groups: Option<Value> = None;
-    let mut rules: Option<Value> = None;
-
-    for text in texts {
-        let val: Value = match serde_norway::from_str(text) {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
-        if let Some(proxies) = val.get("proxies").and_then(|p| p.as_sequence()) {
-            for p in proxies {
-                let name = p
-                    .get("name")
-                    .and_then(|n| n.as_str())
-                    .map(|x| x.to_string());
-                if let Some(n) = &name {
-                    if !seen.insert(n.clone()) {
-                        continue;
-                    }
-                }
-                all_proxies.push(p.clone());
-            }
-        }
-        if groups.is_none() {
-            if let Some(g) = val
-                .get("proxy-groups")
-                .filter(|g| g.as_sequence().map(|s| !s.is_empty()).unwrap_or(false))
-            {
-                groups = Some(g.clone());
-            }
-        }
-        if rules.is_none() {
-            if let Some(r) = val
-                .get("rules")
-                .filter(|r| r.as_sequence().map(|s| !s.is_empty()).unwrap_or(false))
-            {
-                rules = Some(r.clone());
-            }
-        }
-    }
-
+/// 只接受一份订阅。同名节点保留首次出现的定义，分组和规则缺失时按原策略补齐。
+pub(super) fn merge_yaml(text: Option<&str>, params: &RunParams) -> Result<String, String> {
     let mut root = Mapping::new();
     root.insert(s("mixed-port"), Value::from(i64::from(params.mixed_port)));
     root.insert(
@@ -463,17 +415,29 @@ pub fn merge_yaml(texts: &[String], params: &RunParams) -> Result<String, String
         root.insert(s("dns"), Value::Mapping(dns));
     }
 
-    if !all_proxies.is_empty() {
-        root.insert(s("proxies"), Value::Sequence(all_proxies.clone()));
-        let groups_val = match groups {
-            Some(v) => override_group_urls(v),
-            None => auto_groups(&all_proxies),
-        };
-        root.insert(s("proxy-groups"), groups_val);
-        root.insert(
-            s("rules"),
-            prepend_direct_rules(rules.unwrap_or_else(default_rules)),
-        );
+    let mut source = text
+        .and_then(|yaml| serde_norway::from_str::<Mapping>(yaml).ok())
+        .unwrap_or_default();
+    let mut sequence = |key: &str| {
+        source
+            .remove(key)
+            .filter(|value| value.as_sequence().is_some_and(|items| !items.is_empty()))
+    };
+    if let Some(Value::Sequence(mut proxies)) = sequence("proxies") {
+        let mut seen = HashSet::new();
+        proxies.retain(|proxy| {
+            proxy
+                .get("name")
+                .and_then(Value::as_str)
+                .is_none_or(|name| seen.insert(name.to_owned()))
+        });
+        let groups = sequence("proxy-groups")
+            .map(override_group_urls)
+            .unwrap_or_else(|| auto_groups(&proxies));
+        let rules = sequence("rules").unwrap_or_else(default_rules);
+        root.insert(s("proxies"), Value::Sequence(proxies));
+        root.insert(s("proxy-groups"), groups);
+        root.insert(s("rules"), prepend_direct_rules(rules));
     }
 
     serde_norway::to_string(&root).map_err(|e| format!("序列化 config.yaml 失败: {e}"))
@@ -683,12 +647,15 @@ proxy-groups:
         assert_eq!(count_proxies("mode: rule\n").unwrap(), 0);
         // 非法 YAML
         assert!(count_proxies("proxies: [unclosed").is_err());
+        for node in ["null", "{type: ss}", "{name: ' ', type: ss}", "{name: A}"] {
+            assert!(normalize_subscription(format!("proxies: [{node}]")).is_err());
+        }
     }
 
     #[test]
     fn merge_yaml_auto_groups_when_missing() {
         let yaml = "proxies:\n  - {name: HK-1, type: ss, server: a.com}\n  - {name: US-1, type: vmess, server: b.com}\n".to_string();
-        let out = merge_yaml(&[yaml], &params()).unwrap();
+        let out = merge_yaml(Some(&yaml), &params()).unwrap();
         // 基础字段
         assert!(out.contains("mixed-port: 7890"));
         assert!(out.contains("127.0.0.1:9090"));
@@ -704,7 +671,7 @@ proxy-groups:
     #[test]
     fn merge_yaml_reuses_subscription_groups() {
         let yaml = "proxies:\n  - {name: N1, type: ss}\nproxy-groups:\n  - {name: PROXY, type: select, proxies: [N1]}\nrules:\n  - MATCH,PROXY\n".to_string();
-        let out = merge_yaml(&[yaml], &params()).unwrap();
+        let out = merge_yaml(Some(&yaml), &params()).unwrap();
         assert!(out.contains("PROXY"));
         assert!(out.contains("MATCH,PROXY"));
         // 不应注入自动分组（订阅自带了）
@@ -724,7 +691,7 @@ proxy-groups:
   - {name: LB, type: load-balance, url: 'http://www.gstatic.com/generate_204', interval: 60, proxies: [N1]}
   - {name: SEL, type: select, proxies: [N1]}
 ".to_string();
-        let out = merge_yaml(&[yaml], &params()).unwrap();
+        let out = merge_yaml(Some(&yaml), &params()).unwrap();
         // HTTP URL 必须被全部清除
         assert!(!out.contains("gstatic.com"));
         assert!(!out.contains("http://"));
@@ -753,9 +720,9 @@ proxy-groups:
 
     #[test]
     fn merge_yaml_dedup_by_name() {
-        let a = "proxies:\n  - {name: DUP, type: ss}\n".to_string();
-        let b = "proxies:\n  - {name: DUP, type: ss}\n  - {name: OK, type: ss}\n".to_string();
-        let out = merge_yaml(&[a, b], &params()).unwrap();
+        let yaml =
+            "proxies: [{name: DUP, type: ss}, {name: DUP, type: vmess}, {name: OK, type: ss}]";
+        let out = merge_yaml(Some(yaml), &params()).unwrap();
         let v: Value = serde_norway::from_str(&out).unwrap();
         let count = v
             .get("proxies")
@@ -763,11 +730,13 @@ proxy-groups:
             .unwrap()
             .len();
         assert_eq!(count, 2); // DUP 去重，仅 DUP + OK
+        assert_eq!(v["proxies"][0]["type"], "ss");
+        assert_eq!(v["proxies"][1]["name"], "OK");
     }
 
     #[test]
     fn merge_yaml_no_proxies_minimal_config() {
-        let out = merge_yaml(&[], &params()).unwrap();
+        let out = merge_yaml(None, &params()).unwrap();
         assert!(out.contains("mixed-port: 7890"));
         assert!(!out.contains("proxies:"));
         assert!(!out.contains("proxy-groups"));
@@ -777,7 +746,7 @@ proxy-groups:
     fn merge_yaml_injects_global_perf_tunings() {
         // 全局性能开关恒注入（与 tun/订阅无关）—— unified-delay 缺失是测速数值偏高
         // 一个数量级的根因，tcp-concurrent/keep-alive-interval 降建连与复用开销
-        let out = merge_yaml(&[], &params()).unwrap();
+        let out = merge_yaml(None, &params()).unwrap();
         assert!(out.contains("unified-delay: true"));
         assert!(out.contains("tcp-concurrent: true"));
         assert!(out.contains("keep-alive-interval: 30"));
@@ -791,7 +760,7 @@ proxy-groups:
     fn merge_yaml_tun_section_when_enabled() {
         let mut p = params();
         p.tun = true;
-        let out = merge_yaml(&[], &p).unwrap();
+        let out = merge_yaml(None, &p).unwrap();
         assert!(out.contains("tun:"));
         assert!(out.contains("stack: system"));
         assert!(out.contains("auto-route: true"));
@@ -809,7 +778,7 @@ proxy-groups:
         assert!(out.contains("proxy-server-nameserver"));
         assert!(!out.contains("fallback"));
         // tun 关闭时不含 tun 段（idle 热重载）
-        let out2 = merge_yaml(&[], &params()).unwrap();
+        let out2 = merge_yaml(None, &params()).unwrap();
         assert!(!out2.contains("tun:"));
     }
 
@@ -817,7 +786,7 @@ proxy-groups:
     fn merge_yaml_prepends_multimedia_direct_rules() {
         // 订阅自带 rules 与默认 rules 均前置注入多媒体直连规则，且位于 MATCH 兜底之前
         let yaml = "proxies:\n  - {name: N1, type: ss}\nrules:\n  - MATCH,PROXY\n".to_string();
-        let out = merge_yaml(&[yaml], &params()).unwrap();
+        let out = merge_yaml(Some(&yaml), &params()).unwrap();
         let v: Value = serde_norway::from_str(&out).unwrap();
         let rules: Vec<String> = v
             .get("rules")
@@ -835,7 +804,7 @@ proxy-groups:
 
         // 无订阅 rules：默认规则同样前置注入
         let yaml2 = "proxies:\n  - {name: N1, type: ss}\n".to_string();
-        let out2 = merge_yaml(&[yaml2], &params()).unwrap();
+        let out2 = merge_yaml(Some(&yaml2), &params()).unwrap();
         let v2: Value = serde_norway::from_str(&out2).unwrap();
         let rules2: Vec<String> = v2
             .get("rules")
@@ -885,7 +854,7 @@ proxy-groups:
         // 默认规则口径（见 default_rules 注释）：私有直连在前、GEOSITE,cn 先于
         // GEOIP,CN、MATCH 兜底在最后；CGNAT（Tailscale）与 link-local 段必含
         let yaml = "proxies:\n  - {name: N1, type: ss}\n".to_string();
-        let out = merge_yaml(&[yaml], &params()).unwrap();
+        let out = merge_yaml(Some(&yaml), &params()).unwrap();
         let v: Value = serde_norway::from_str(&out).unwrap();
         let rules: Vec<String> = v
             .get("rules")
@@ -915,7 +884,9 @@ proxy-groups:
     fn merge_yaml_skips_invalid_yaml_keeps_valid() {
         let bad = "proxies: [unclosed".to_string();
         let good = "proxies:\n  - {name: OK, type: ss}\n".to_string();
-        let out = merge_yaml(&[bad, good], &params()).unwrap();
+        let invalid = merge_yaml(Some(&bad), &params()).unwrap();
+        assert!(!invalid.contains("proxies:"));
+        let out = merge_yaml(Some(&good), &params()).unwrap();
         assert!(out.contains("OK"));
         let v: Value = serde_norway::from_str(&out).unwrap();
         let count = v
@@ -935,8 +906,8 @@ proxy-groups:
         let mut idle = params();
         idle.tun = false;
         idle.mode = "direct".into();
-        let a = merge_yaml(std::slice::from_ref(&yaml), &active).unwrap();
-        let i = merge_yaml(&[yaml], &idle).unwrap();
+        let a = merge_yaml(Some(&yaml), &active).unwrap();
+        let i = merge_yaml(Some(&yaml), &idle).unwrap();
         assert!(a.contains("tun:"));
         assert!(a.contains("mode: rule"));
         assert!(!i.contains("tun:"));

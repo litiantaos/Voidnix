@@ -1,10 +1,9 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro'
 import Hero from './Hero.astro'
-import Philosophy from './Philosophy.astro'
+import CardSection from './CardSection.astro'
 import Capabilities from './Capabilities.astro'
 import ExtensionMatrix from './ExtensionMatrix.astro'
-import InstallNotes from './InstallNotes.astro'
 import Footer from './Footer.astro'
 import { getDict, type Lang } from '../i18n/translations'
 
@@ -18,10 +17,10 @@ const t = getDict(lang)
 <BaseLayout lang={lang}>
   <main>
     <Hero lang={lang} />
-    <Philosophy lang={lang} />
+    <CardSection section="philosophy" lang={lang} />
     <Capabilities lang={lang} />
     <ExtensionMatrix lang={lang} />
-    <InstallNotes lang={lang} />
+    <CardSection section="install" lang={lang} />
   </main>
   <Footer />
 

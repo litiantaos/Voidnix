@@ -124,9 +124,7 @@ const WHITE_CHANNEL_MIN: u8 = 235;
 /// cover-top 裁剪布局：把 `w×h` 源图按 `max_w:max_h` 目标宽高比从**顶部居中**裁剪，
 /// 再等比缩进目标框（不放大）。返回 `(源裁剪左缘 cx, 缩放系数, 输出宽, 输出高)`。
 ///
-/// 与前端瓦片 `object-fit: cover; object-position: top center` 完全一致：窗口顶部
-/// （标题栏 / 工具栏）信息优先，高窗裁底、宽窗裁两侧；先裁后缩，竖窗 / 超宽窗也
-/// 不会因为先整体 contain 再被 CSS 放大而发糊。
+/// 保留窗口顶部的标题栏和工具栏，高窗裁底，宽窗裁两侧。
 fn cover_top_layout(
     w: usize,
     h: usize,

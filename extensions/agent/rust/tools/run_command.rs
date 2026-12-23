@@ -14,23 +14,22 @@
 
 use async_trait::async_trait;
 use std::ffi::OsStr;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::process::Command;
 
 use crate::extensions::agent::engine::tool_registry::{AgentTool, ToolResult};
-use crate::extensions::agent::policy::ExecPolicy;
+use crate::extensions::agent::policy::AgentLimits;
 
 const TOOL_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin";
 
 pub struct RunCommandTool {
     /// 解析后的执行策略（clamp 后的资源上限）。
-    policy: ExecPolicy,
+    policy: AgentLimits,
 }
 
 impl RunCommandTool {
-    pub fn new(policy: ExecPolicy) -> Self {
+    pub fn new(policy: AgentLimits) -> Self {
         Self { policy }
     }
 
@@ -220,12 +219,8 @@ impl AgentTool for RunCommandTool {
         // 构造 Command（env_clear + kill_on_drop + rlimit）
         // 只查子进程的固定 PATH。缺失的程序在父进程确定，避免在多线程
         // 应用 fork 后再搜索路径，或意外使用启动器的开发环境。
-        let Some(executable) = std::env::split_paths(TOOL_PATH)
-            .map(|dir| dir.join(program))
-            .find(|p| {
-                p.metadata()
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            })
+        let Some(executable) =
+            crate::platform::process::find_executable(program, std::env::split_paths(TOOL_PATH))
         else {
             return ToolResult::err(format!("command not found: {program}"));
         };
@@ -244,7 +239,7 @@ impl AgentTool for RunCommandTool {
         }
 
         // rlimit（仅 Unix）：在 fork 后、exec 前设置（数值已 clamp）
-        let cpu = self.policy.max_cpu_secs;
+        let cpu = self.policy.max_cpu_seconds;
         let mem_mb = self.policy.max_memory_mb;
         let nofile = self.policy.max_open_files;
         unsafe {
@@ -264,8 +259,8 @@ impl AgentTool for RunCommandTool {
 
         // 超时 + 截断读 + kill + reap
         let timeout_result = tokio::time::timeout(
-            std::time::Duration::from_secs(self.policy.execution_timeout_secs),
-            read_with_cap(&mut child, self.policy.max_output_bytes),
+            std::time::Duration::from_secs(self.policy.execution_timeout),
+            read_with_cap(&mut child, self.policy.max_output_bytes as usize),
         )
         .await;
 
@@ -275,7 +270,7 @@ impl AgentTool for RunCommandTool {
                 let _ = child.wait().await;
                 ToolResult::err(format!(
                     "command timed out after {}s and was killed",
-                    self.policy.execution_timeout_secs
+                    self.policy.execution_timeout
                 ))
             }
             Ok(Err(e)) => {
@@ -308,7 +303,6 @@ impl AgentTool for RunCommandTool {
                 }
                 if exit_code != 0 {
                     output.push_str(&format!("\n[exit code: {}]", exit_code));
-                    // 非 0 仍把完整输出回灌 LLM；ok=false 仅驱动前端「失败」态
                     return ToolResult::err(output);
                 }
                 ToolResult::ok(output)
@@ -451,7 +445,7 @@ mod tests {
     use super::*;
 
     fn tool() -> RunCommandTool {
-        RunCommandTool::new(crate::extensions::agent::policy::ExecPolicy::default())
+        RunCommandTool::new(crate::extensions::agent::policy::agent_default_limits())
     }
 
     #[test]

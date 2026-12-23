@@ -56,7 +56,10 @@ fn gateway_bind_reload_cancel_restore_and_quit() {
     let providers = vec![provider(upstream)];
     let set = |s: &Arc<GatewayService>, enabled| {
         TASKS
-            .block_on(s.clone().configure(options(enabled), providers.clone()))
+            .block_on(
+                s.clone()
+                    .configure(options(enabled), providers.clone(), None),
+            )
             .unwrap()
     };
     let failed = set(&service, true);
@@ -113,7 +116,7 @@ fn gateway_bind_reload_cancel_restore_and_quit() {
         assert_eq!(read(), original);
         assert!(set(&service, true).running);
     }
-    service.shutdown().unwrap();
+    TASKS.block_on(service.shutdown()).unwrap();
     assert_eq!(read(), original);
     assert!(service.options().unwrap().enabled);
     let restored = create();
@@ -121,7 +124,7 @@ fn gateway_bind_reload_cancel_restore_and_quit() {
         .block_on(
             restored
                 .clone()
-                .configure(restored.options().unwrap(), providers),
+                .configure(restored.options().unwrap(), providers, None),
         )
         .unwrap();
     assert!(status.running && status.managed);
@@ -132,12 +135,12 @@ fn gateway_bind_reload_cancel_restore_and_quit() {
     let held = root.join("saved-client.json");
     fs::rename(&client, &held).unwrap();
     std::os::unix::fs::symlink(&held, &client).unwrap();
-    assert!(restored.shutdown().is_err());
+    assert!(TASKS.block_on(restored.shutdown()).is_err());
     assert!(restored.managed() && client.is_symlink());
     assert_stopped();
     fs::remove_file(&client).unwrap();
     fs::rename(&held, &client).unwrap();
-    restored.shutdown().unwrap();
+    TASKS.block_on(restored.shutdown()).unwrap();
     assert!(!restored.managed());
     assert_eq!(read(), original);
     assert_stopped();
@@ -155,7 +158,7 @@ fn tier_defaults_are_independent_and_survive_a_route_change() {
     let mut opts = options(true);
     opts.opus = Some(visible[1].alias.clone());
     let table = routes(vec![p.clone()]).unwrap();
-    let payload = client_payload(&table, &mut opts, 18788).unwrap();
+    let payload = client_payload(&table, &mut opts, 18788).unwrap().unwrap();
     assert_eq!(payload.sonnet_model, "first[1m]");
     assert_eq!(payload.opus_model, "next[1m]");
     assert_eq!(payload.haiku_model, "first[1m]");
@@ -163,17 +166,22 @@ fn tier_defaults_are_independent_and_survive_a_route_change() {
     opts.cc_context = "default".into();
     p.models.pop();
     let changed = routes(vec![p.clone()]).unwrap();
-    let payload = client_payload(&changed, &mut opts, 18788).unwrap();
+    let payload = client_payload(&changed, &mut opts, 18788).unwrap().unwrap();
     assert_eq!(payload.sonnet_model, "first");
     assert!(payload.opus_model.is_empty());
     assert_eq!(opts.opus.as_ref().unwrap().model, "next");
     assert_eq!(
-        client_payload(&table, &mut opts, 18788).unwrap().opus_model,
+        client_payload(&table, &mut opts, 18788)
+            .unwrap()
+            .unwrap()
+            .opus_model,
         "next"
     );
     p.anthropic_endpoint.clear();
     assert!(!gateway_models(vec![p.clone()]).unwrap()[0].anthropic);
-    assert!(client_payload(&routes(vec![p]).unwrap(), &mut opts, 18788).is_none());
+    assert!(client_payload(&routes(vec![p]).unwrap(), &mut opts, 18788)
+        .unwrap()
+        .is_none());
 }
 
 #[test]
@@ -205,4 +213,246 @@ fn usage_starts_with_empty_snapshot_then_delivers_first_event() {
         ticket.cancel();
         assert!(service.changes(Some(next[0].seq), ticket).await.is_empty());
     });
+}
+
+fn isolated_gateway(root: &std::path::Path) -> Arc<GatewayService> {
+    Arc::new(GatewayService::new(
+        root.to_string_lossy().into(),
+        root.join("client.json").to_string_lossy().into(),
+        0,
+    ))
+}
+
+#[test]
+fn ambiguous_tiers_preserve_the_client_until_the_selected_provider_is_unique() {
+    let root = tempfile::tempdir().unwrap();
+    let gateway = isolated_gateway(root.path());
+    let sync = |opts, rows| {
+        TASKS
+            .block_on(gateway.clone().configure(opts, rows, None))
+            .unwrap()
+    };
+    let first = provider("http://127.0.0.1:34567/v1".into());
+    let mut second = first.clone();
+    second.id = "second".into();
+    second.models = vec!["local-model[2m]".into()];
+    let both = vec![first.clone(), second.clone()];
+    let blocked = sync(options(true), both.clone());
+    assert!(blocked.running && blocked.client_error.is_some() && !blocked.managed);
+    assert!(!gateway.settings.exists() && blocked.options.sonnet.is_none());
+    let original = sync(blocked.options, vec![second.clone()]);
+    assert!(original.managed && original.client_error.is_none());
+    let mut opts = original.options;
+    assert_eq!(opts.opus.as_ref().unwrap().provider_id, second.id);
+    let record = root.path().join("cc-backup.json");
+    let before = || {
+        (
+            fs::read(&gateway.settings).unwrap(),
+            fs::read(&record).unwrap(),
+        )
+    };
+    let saved = before();
+    let mut unavailable = second.clone();
+    unavailable.keys[0].api_key.clear();
+    let paused = sync(opts.clone(), vec![first.clone(), unavailable]);
+    assert!(paused.running && paused.managed && paused.routes == 1);
+    assert!(paused.client_error.is_some() && paused.options == opts);
+    assert_eq!(before(), saved);
+    opts.cc_context = "default".into();
+    let blocked = sync(opts.clone(), both);
+    assert!(blocked.managed && blocked.client_error.is_some());
+    assert_eq!(before(), saved);
+
+    second.models.push("other".into());
+    let mixed = vec![first.clone(), second.clone()];
+    let visible = gateway_models(mixed.clone()).unwrap();
+    let mut choices = visible.iter().filter(|m| m.anthropic);
+    let other = choices.next().unwrap();
+    assert_eq!(other.label, "other");
+    assert!(choices.next().is_none());
+    opts.sonnet = Some(other.alias.clone());
+    opts.haiku = None;
+    let blocked = sync(opts.clone(), mixed.clone());
+    assert!(blocked.running && blocked.routes == 2 && blocked.managed);
+    assert!(blocked.options == opts && blocked.client_error.is_some());
+    assert_eq!(before(), saved);
+
+    let read = || {
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&gateway.settings).unwrap()).unwrap()
+    };
+    let resumed = sync(opts.clone(), vec![second.clone()]);
+    assert!(resumed.managed && resumed.client_error.is_none());
+    assert_eq!(read()["env"]["ANTHROPIC_DEFAULT_OPUS_MODEL"], "local-model");
+    let offline = sync(resumed.options, vec![first]);
+    assert_eq!(offline.options.opus.unwrap().provider_id, second.id);
+    assert!(read()["env"].get("ANTHROPIC_DEFAULT_OPUS_MODEL").is_none());
+
+    opts.opus = None;
+    let picked = sync(opts, mixed);
+    assert!(picked.managed && picked.client_error.is_none());
+    assert_eq!(picked.options.opus.unwrap().model, "other");
+    assert_eq!(
+        read()["modelPicker"]["options"].as_array().unwrap().len(),
+        1
+    );
+    TASKS.block_on(gateway.shutdown()).unwrap();
+}
+
+#[test]
+fn edited_client_pauses_the_whole_client_sync_but_not_route_updates() {
+    let root = tempfile::tempdir().unwrap();
+    let gateway = isolated_gateway(root.path());
+    let first = provider("http://127.0.0.1:34567/v1".into());
+    let sync = |opts, rows| {
+        TASKS
+            .block_on(gateway.clone().configure(opts, rows, None))
+            .unwrap()
+    };
+    let initial = sync(options(true), vec![first.clone()]);
+    assert!(initial.managed && initial.client_error.is_none() && initial.routes == 1);
+    let record = root.path().join("cc-backup.json");
+    let before = fs::read(&record).unwrap();
+    let read = || {
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&gateway.settings).unwrap()).unwrap()
+    };
+    let mut external = read();
+    external["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"] = serde_json::json!("manual");
+    let bytes = serde_json::to_vec(&external).unwrap();
+    fs::write(&gateway.settings, &bytes).unwrap();
+    let mut second = first.clone();
+    second.id = "second".into();
+    second.models = vec!["another-model".into()];
+    let updated = sync(initial.options, vec![first, second]);
+    assert!(updated.running && updated.routes == 2 && updated.managed);
+    assert!(updated.error.is_none() && updated.client_error.is_some());
+    assert_eq!(fs::read(&gateway.settings).unwrap(), bytes);
+    assert_eq!(fs::read(&record).unwrap(), before);
+    let stopped = sync(options(false), vec![]);
+    assert!(!stopped.managed && stopped.client_error.is_none());
+    assert_eq!(
+        read(),
+        serde_json::json!({"env":{"ANTHROPIC_DEFAULT_SONNET_MODEL":"manual"}})
+    );
+    TASKS.block_on(gateway.shutdown()).unwrap();
+}
+
+fn conflict(result: ServiceResult<GatewayReport>) -> JsonVersion {
+    match result {
+        Err(crate::runtime::ServiceError::ConfigChanged { version }) => version,
+        _ => panic!("expected a configuration conflict"),
+    }
+}
+
+#[test]
+fn route_refresh_keeps_the_original_file_and_live_options() {
+    use std::os::unix::fs::MetadataExt;
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("config.json");
+    let gateway = isolated_gateway(root.path());
+    let mut live = gateway.options().unwrap();
+    let sync = |options, providers| {
+        TASKS
+            .block_on(gateway.clone().configure(options, providers, None))
+            .unwrap()
+    };
+    assert!(!sync(live.clone(), vec![]).running);
+    assert!(!file.exists());
+    live.enabled = true;
+    assert!(sync(live.clone(), vec![]).running);
+    let external = serde_json::to_vec(&options(false)).unwrap();
+    fs::write(&file, &external).unwrap();
+    let inode = file.metadata().unwrap().ino();
+    let row = provider("http://127.0.0.1:34567/v1".into());
+    let refreshed = sync(live.clone(), vec![row]);
+    assert!(refreshed.running && !refreshed.managed && refreshed.routes == 1);
+    assert_eq!(fs::read(&file).unwrap(), external);
+    assert_eq!(file.metadata().unwrap().ino(), inode);
+    fs::remove_file(&file).unwrap();
+    assert_eq!(sync(live.clone(), vec![]).routes, 0);
+    assert!(!file.exists());
+    live.cc_context = "default".into();
+    assert!(conflict(TASKS.block_on(gateway.clone().configure(live, vec![], None))).is_none());
+    TASKS.block_on(gateway.shutdown()).unwrap();
+}
+
+#[test]
+fn only_confirmed_versions_can_replace_or_reload_a_config() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("config.json");
+    let gateway = isolated_gateway(root.path());
+    let mut edit = gateway.options().unwrap();
+    edit.cc_context = "default".into();
+    let save = |choice| TASKS.block_on(gateway.clone().configure(edit.clone(), vec![], choice));
+    let first = serde_json::to_vec(&options(true)).unwrap();
+    fs::write(&file, &first).unwrap();
+    let version = conflict(save(None));
+    assert!(version.is_some() && !gateway.server.status().running && !gateway.managed());
+    assert_eq!(version, conflict(save(None)));
+    let other = br#"{"enabled":false,"ccTakeover":false,"ccContext":"1m","other":1}"#;
+    fs::write(&file, other).unwrap();
+    let stale = GatewayResolution::Reload {
+        version: version.clone(),
+    };
+    let changed = conflict(save(Some(stale)));
+    assert_ne!(version, changed);
+    assert_eq!(
+        changed,
+        conflict(save(Some(GatewayResolution::Overwrite { version })))
+    );
+    assert_eq!(fs::read(&file).unwrap(), other);
+    let reload = save(Some(GatewayResolution::Reload { version: changed })).unwrap();
+    assert!(reload.options == options(false));
+    assert_eq!(fs::read(&file).unwrap(), other);
+    fs::remove_file(&file).unwrap();
+    let version = conflict(save(None));
+    assert!(version.is_none());
+    assert!(
+        save(Some(GatewayResolution::Overwrite { version }))
+            .unwrap()
+            .options
+            == edit
+    );
+    assert!(gateway.options().unwrap() == edit);
+    fs::remove_file(&file).unwrap();
+    let version = conflict(TASKS.block_on(gateway.clone().configure(options(true), vec![], None)));
+    let report = save(Some(GatewayResolution::Reload { version })).unwrap();
+    assert!(!report.running && report.options == options(false) && !file.exists());
+    TASKS.block_on(gateway.shutdown()).unwrap();
+}
+
+#[test]
+fn filling_missing_tiers_is_a_real_edit_before_takeover() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("config.json");
+    let gateway = isolated_gateway(root.path());
+    let initial = serde_json::to_vec(&options(true)).unwrap();
+    fs::write(&file, &initial).unwrap();
+    let opts = gateway.options().unwrap();
+    let row = provider("http://127.0.0.1:34567/v1".into());
+    let sync = || {
+        TASKS.block_on(
+            gateway
+                .clone()
+                .configure(opts.clone(), vec![row.clone()], None),
+        )
+    };
+    fs::write(&file, "{").unwrap();
+    assert!(matches!(
+        sync(),
+        Err(crate::runtime::ServiceError::Failed { .. })
+    ));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "{");
+    let external = serde_json::to_vec(&options(false)).unwrap();
+    fs::write(&file, &external).unwrap();
+    assert!(conflict(sync()).is_some());
+    assert_eq!(fs::read(&file).unwrap(), external);
+    assert!(!gateway.server.status().running && !gateway.managed() && !gateway.settings.exists());
+    fs::write(&file, initial).unwrap();
+    let report = sync().unwrap();
+    let persisted: GatewayOptions = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert!(report.options == persisted);
+    for tier in [persisted.sonnet, persisted.opus, persisted.haiku] {
+        assert_eq!(tier.unwrap().model, "local-model");
+    }
+    TASKS.block_on(gateway.shutdown()).unwrap();
 }

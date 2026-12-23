@@ -3,11 +3,10 @@
 //! 多段时逐段统一规格并回报进度。先保留无损音频，拼接时只编码一次 AAC，避免逐段插入编码延迟。
 //! 快速档仅允许单段（多段带裁剪的 copy 段直接 concat 会显形隐藏 GOP 前缀，实测不可用）。
 
-use super::{bins, media, output::Output};
+use super::{bins, media, output::Output, process};
 use crate::runtime::work::Reporter;
 use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 use tokio_util::sync::CancellationToken;
 /// 一个待导出片段（微秒时间轴）。
 #[derive(uniffi::Record, Debug, Clone)]
@@ -123,7 +122,7 @@ struct EncodeSpec {
     join: bool,
 }
 
-fn derive_spec(
+async fn derive_spec(
     bins: &bins::FfmpegBins,
     segments: &[ClipSegmentRequest],
     target_height: u32,
@@ -136,7 +135,9 @@ fn derive_spec(
         }
         let meta = match sources.entry(&seg.path) {
             Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(media::probe_one(bins, &seg.path)?),
+            Entry::Vacant(entry) => {
+                entry.insert(media::probe(bins, &seg.path, cancel).await?.clip()?)
+            }
         };
         // 出点允许按帧取整，不能让外部传入的异常时长无限补静音。
         let frame_us = i64::from(meta.fps_den) * 1_000_000 / i64::from(meta.fps_num) + 1;
@@ -181,7 +182,7 @@ async fn encode_segment(
     }
     let speed = clamp_speed(seg.speed);
     let retime = (speed - 1.0).abs() > f64::EPSILON;
-    let mut cmd = tokio::process::Command::new(&bins.ffmpeg);
+    let mut cmd = bins.ffmpeg();
     cmd.args([
         "-hide_banner",
         "-nostdin",
@@ -254,65 +255,32 @@ async fn encode_segment(
         cmd.args(["-movflags", "+faststart"]);
     }
     cmd.arg(out_path);
-    cmd.stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-
-    let mut child = cmd.spawn().map_err(|e| format!("编码进程启动失败：{e}"))?;
-    let stdout = child.stdout.take().ok_or("无法读取编码进度输出")?;
-    let mut stderr = child.stderr.take().ok_or("无法读取编码错误输出")?;
-    let stderr_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        let _ = stderr.read_to_end(&mut buf).await;
-        buf
-    });
-
-    let total = duration as f64;
-    let mut lines = tokio::io::BufReader::new(stdout).lines();
-    loop {
-        tokio::select! {
-            biased;
-            _ = cancel.cancelled() => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                let _ = stderr_task.await;
-                return Err("已取消".into());
+    let (status, diagnostic) = process::encode(&mut cmd, cancel, |line| {
+        if let Some(raw) = line.strip_prefix("out_time_us=") {
+            if let Ok(us) = raw.trim().parse::<u64>() {
+                on_progress((us as f64 / duration as f64).clamp(0.0, 1.0));
             }
-            line = lines.next_line() => {
-                match line {
-                    Ok(Some(line)) => {
-                        if let Some(raw) = line.strip_prefix("out_time_us=") {
-                            if let Ok(us) = raw.trim().parse::<i64>() {
-                                if us >= 0 {
-                                    on_progress((us as f64 / total).clamp(0.0, 1.0));
-                                }
-                            }
-                        } else if line.starts_with("progress=end") {
-                            on_progress(1.0);
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(_) => break,
-                }
-            }
+        } else if line.starts_with("progress=end") {
+            on_progress(1.0);
         }
-    }
-    let status = child
-        .wait()
-        .await
-        .map_err(|e| format!("编码进程等待失败：{e}"))?;
-    let stderr_bytes = stderr_task.await.unwrap_or_default();
+    })
+    .await?;
     if !status.success() {
-        let text = String::from_utf8_lossy(&stderr_bytes);
-        let tail: String = text.lines().rev().take(4).collect::<Vec<_>>().join(" / ");
+        let tail: String = diagnostic
+            .lines()
+            .rev()
+            .take(4)
+            .collect::<Vec<_>>()
+            .join(" / ");
         return Err(if tail.is_empty() {
             "编码失败".into()
         } else {
             format!("编码失败：{tail}")
         });
     }
-    if !out_path.is_file() || std::fs::metadata(out_path).map(|m| m.len()).unwrap_or(0) == 0 {
-        return Err("编码输出为空".into());
+    // 成片在提交时统一检查，只有中间片段需要在拼接前单独校验。
+    if spec.join {
+        Output::validate(out_path)?;
     }
     Ok(())
 }
@@ -324,7 +292,7 @@ async fn copy_segment(
     out_path: &Path,
     cancel: &CancellationToken,
 ) -> Result<(), String> {
-    let mut cmd = tokio::process::Command::new(&bins.ffmpeg);
+    let mut cmd = bins.ffmpeg();
     cmd.args(["-hide_banner", "-nostdin", "-y", "-loglevel", "error"])
         .arg("-ss")
         .arg(seconds(seg.in_us))
@@ -333,23 +301,10 @@ async fn copy_segment(
         .arg("-i")
         .arg(&seg.path)
         .args(["-c", "copy", "-movflags", "+faststart"])
-        .arg(out_path)
-        .kill_on_drop(true);
-    let mut child = cmd.spawn().map_err(|e| format!("导出进程启动失败：{e}"))?;
-    let status = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            return Err("已取消".into());
-        }
-        status = child.wait() => status.map_err(|e| format!("导出进程等待失败：{e}"))?,
-    };
+        .arg(out_path);
+    let (status, _) = process::encode(&mut cmd, cancel, |_| {}).await?;
     if !status.success() {
         return Err("快速导出失败（源文件可能不是 mp4/mov）".into());
-    }
-    if !out_path.is_file() || std::fs::metadata(out_path).map(|m| m.len()).unwrap_or(0) == 0 {
-        return Err("导出输出为空".into());
     }
     Ok(())
 }
@@ -361,7 +316,7 @@ async fn concat(
     with_audio: bool,
     cancel: &CancellationToken,
 ) -> Result<(), String> {
-    let mut cmd = tokio::process::Command::new(&bins.ffmpeg);
+    let mut cmd = bins.ffmpeg();
     cmd.args([
         "-hide_banner",
         "-nostdin",
@@ -378,19 +333,10 @@ async fn concat(
     if with_audio {
         cmd.args(AAC);
     }
-    cmd.args(["-movflags", "+faststart"])
-        .arg(destination)
-        .kill_on_drop(true);
-    let output = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => return Err("已取消".into()),
-        output = cmd.output() => output.map_err(|e| format!("拼接进程失败：{e}"))?,
-    };
-    if !output.status.success() {
-        return Err(format!(
-            "拼接失败：{}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+    cmd.args(["-movflags", "+faststart"]).arg(destination);
+    let (status, diagnostic) = process::encode(&mut cmd, cancel, |_| {}).await?;
+    if !status.success() {
+        return Err(format!("拼接失败：{}", diagnostic.trim()));
     }
     Ok(())
 }
@@ -446,17 +392,8 @@ pub(super) async fn run_export(
             .map_err(|e| format!("临时目录创建失败：{e}"))?;
         let work_dir = dir.path();
         // 每个源只调用一次 ffprobe，切换素材前响应取消。
-        let (segments, spec) = tokio::task::spawn_blocking({
-            let bins = bins.clone();
-            let segments = request.segments;
-            let target_height = request.target_height;
-            let cancel = cancel.clone();
-            move || {
-                derive_spec(&bins, &segments, target_height, &cancel).map(|spec| (segments, spec))
-            }
-        })
-        .await
-        .map_err(|e| e.to_string())??;
+        let segments = request.segments;
+        let spec = derive_spec(&bins, &segments, request.target_height, cancel).await?;
         let mut list = String::new();
         let mut completed_us: i64 = 0;
 

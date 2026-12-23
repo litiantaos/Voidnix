@@ -8,7 +8,7 @@ pub mod zhipu;
 /// GET 并返回 (status, body 文本)。空 body 与业务错误由调用方解释（各提供商语义不同）。
 async fn fetch_text(
     client: &reqwest::Client,
-    url: &str,
+    url: impl reqwest::IntoUrl,
     headers: reqwest::header::HeaderMap,
 ) -> Result<(reqwest::StatusCode, String), String> {
     let res = client

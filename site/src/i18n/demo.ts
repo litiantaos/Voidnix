@@ -1,9 +1,7 @@
-// Demo 动画双语文案。被 demo-utils / demo-scenes / demo-player / DemoStage 共用。
-// 与页面文案分离——demo 在浏览器端运行，按 data-lang 属性取值。
+// 舞台、渲染器和播放器按 data-lang 使用同一份演示文案。
 
+import type { SegId } from '../components/demo/demo-utils'
 import type { Lang } from './translations'
-
-type SegId = 'search' | 'clipboard' | 'agent' | 'shot' | 'snap' | 'finder'
 
 export interface DemoText {
   // demo-utils 段字幕
@@ -12,7 +10,6 @@ export interface DemoText {
   searchPlaceholder: string
   clipboardTag: string
   clipboardSearch: string
-  clipboardPasted: string
   agentTag: string
   agentSearch: string
   agentUser: string
@@ -49,7 +46,7 @@ export interface DemoText {
     copy: string
   }
   // demo-player 控件
-  segBtns: string[]
+  segBtns: Record<SegId, string>
   btnPlayAll: string
   btnPlaySeg: string
   playAria: string
@@ -67,7 +64,6 @@ const zh: DemoText = {
   searchPlaceholder: '搜索应用、文件、扩展等',
   clipboardTag: '剪贴板',
   clipboardSearch: '在 剪贴板 中搜索',
-  clipboardPasted: 'const FPS = 30',
   agentTag: 'Agent',
   agentSearch: '在 Agent 中搜索',
   agentUser: '列出 extensions 目录下的 Swift 入口',
@@ -103,7 +99,14 @@ const zh: DemoText = {
     close: '关闭',
     copy: '复制并关闭',
   },
-  segBtns: ['搜索', '剪贴板', 'Agent', '截屏', '窗口管理', '访达工具'],
+  segBtns: {
+    search: '搜索',
+    clipboard: '剪贴板',
+    agent: 'Agent',
+    shot: '截屏',
+    snap: '窗口管理',
+    finder: '访达工具',
+  },
   btnPlayAll: '连续播放',
   btnPlaySeg: '分段播放',
   playAria: '暂停/播放',
@@ -121,7 +124,6 @@ const en: DemoText = {
   searchPlaceholder: 'Search apps, files, extensions...',
   clipboardTag: 'Clipboard',
   clipboardSearch: 'Search in Clipboard',
-  clipboardPasted: 'const FPS = 30',
   agentTag: 'Agent',
   agentSearch: 'Search in Agent',
   agentUser: 'List the Swift entry points in extensions',
@@ -158,7 +160,14 @@ const en: DemoText = {
     close: 'Close',
     copy: 'Copy & close',
   },
-  segBtns: ['Search', 'Clipboard', 'Agent', 'Screenshot', 'Windows', 'Finder'],
+  segBtns: {
+    search: 'Search',
+    clipboard: 'Clipboard',
+    agent: 'Agent',
+    shot: 'Screenshot',
+    snap: 'Windows',
+    finder: 'Finder',
+  },
   btnPlayAll: 'Play all',
   btnPlaySeg: 'Per segment',
   playAria: 'Pause/Play',

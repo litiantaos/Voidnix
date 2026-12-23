@@ -45,25 +45,31 @@ struct Subscription: Codable, Sendable {
   }
 }
 struct Options: Codable, Sendable {
-  var mode = "rule", mixedPort = 7892, controllerPort = 9092
+  var mode: String
+  var mixedPort: Int, controllerPort: Int
   var secret = UUID().uuidString
   var subscriptions = [Subscription()]
   var activeSubscriptionId = ""
   var tunConfirmed = false, menubarVisible = false, autoUpdateEnabled = true
   var autoUpdateIntervalHours = 24
   init(production: Bool = false) {
-    if production {
-      mixedPort = 7890
-      controllerPort = 9090
-    }
+    let defaults = proxyDefaults(production: production)
+    mode = defaults.mode
+    mixedPort = Int(defaults.mixedPort)
+    controllerPort = Int(defaults.controllerPort)
     activeSubscriptionId = subscriptions[0].id
+  }
+  func sameRuntimeSettings(as other: Options) -> Bool {
+    activeSubscriptionId == other.activeSubscriptionId && active?.id == other.active?.id
+      && mode == other.mode && mixedPort == other.mixedPort
+      && controllerPort == other.controllerPort && secret == other.secret
   }
   var active: Subscription? {
     subscriptions.first { $0.id == activeSubscriptionId } ?? subscriptions.first
   }
 }
 
-@MainActor package final class Feature: NativeExtension {
+@MainActor package final class Feature: NativeExtension, ProxySelection {
   let document: Document<Options>
   let service: ProxyService
   weak var panel: Panel?
@@ -71,26 +77,42 @@ struct Options: Codable, Sendable {
   var state: ProxyUpdate
   var core: CoreStatus?
   var latest: UpdateInfo?
-  var operation: ProxyOperation?
+  var operation: ProxyOperation? { didSet { resumeIfIdle() } }
   var error = ""
   var live = false
   var pending = Set<String>()
   var manual: String?
-  var switching = false
+  var subscriptionChange: (current: String, removing: String?)? { didSet { resumeIfIdle() } }
+  var addressEdit: AddressEdit? { didSet { resumeIfIdle() } }
+  var switching: Bool { subscriptionChange != nil || addressEdit != nil }
   var menuRevision: UInt64 = 0
   var menuGroup: ProxyGroup?
   private var observer: Task<Void, Never>?
   var scheduled: Task<Void, Never>?
   private(set) var inspection: Task<Void, Never>?
-  private var changingMode = false
+  private var changingMode = false { didSet { resumeIfIdle() } }
+  private var stopped: CheckedContinuation<Void, Never>?
   var finished = false
 
-  package init(directory: URL) throws {
-    let file = directory.appendingPathComponent("config.json")
-    document = try Document(
-      file, initial: Options(production: Desktop.release))
+  package init(directory: URL) async throws {
+    let production = Desktop.release
+    document = try await Document(preferences: directory, initial: Options(production: production))
     service = ProxyService(directory: directory.path)
     state = service.current()
+    normalizeOptions()
+    document.validateReload = { [weak self] next in
+      guard let self else { throw CocoaError(.userCancelled) }
+      let changed = !next.sameRuntimeSettings(as: document.value)
+      if changed && (state.running || service.current().running) {
+        throw ServiceError.Failed(
+          reason: localized(
+            "代理运行参数已更改，请停止核心后重新载入设置",
+            "Proxy settings on disk affect the running core. Stop the core before reloading."))
+      }
+      if switching || (changed && changingMode) { throw CocoaError(.userCancelled) }
+    }
+  }
+  private func normalizeOptions() {
     if document.value.subscriptions.isEmpty { document.value.subscriptions = [Subscription()] }
     if let active = document.value.active, active.id != document.value.activeSubscriptionId {
       document.value.activeSubscriptionId = active.id
@@ -107,8 +129,7 @@ struct Options: Codable, Sendable {
       screens: [
         Screen(
           "subscriptions", localized("订阅", "Subscriptions")),
-        Screen(
-          "config", localized("设置", "Settings"), height: .fit),
+        .settings(height: .fit),
         Screen("connections", localized("连接", "Connections")),
         Screen("rules", localized("规则", "Rules")),
         Screen("logs", localized("日志", "Logs")),
@@ -118,7 +139,13 @@ struct Options: Codable, Sendable {
   }
   package func connect(_ panel: Panel, desktop: Desktop) {
     self.panel = panel
-    document.failure = { [weak panel] message in panel?.message(message, error: true) }
+    panel.watch(document) { [weak self] in
+      guard let self, !finished else { return }
+      normalizeOptions()
+      schedule(immediate: false)
+      refreshMenu()
+      page?.render()
+    }
     live = desktop.production
     guard live else { return }
     observer = Task { [weak self, service] in
@@ -180,8 +207,11 @@ struct Options: Codable, Sendable {
   }
   func report(_ error: Error) {
     guard !finished else { return }
-    let reason = error.localizedDescription
-    panel?.message(reason, error: true, seconds: 4)
+    if let conflict = error as? DocumentConflict {
+      panel?.resolve(conflict)
+    } else {
+      panel?.message(error.localizedDescription, error: true, seconds: 4)
+    }
   }
   func toggle() {
     guard operation == nil else { return }
@@ -299,18 +329,28 @@ struct Options: Codable, Sendable {
       do {
         try await service.changeMode(mode: value)
         document.value.mode = value
-        if finished { document.finish() } else { page?.render() }
+        if !finished { page?.render() }
       } catch { report(error) }
     }
   }
   package var finishing: Bool { operation != nil || switching || changingMode }
-  package func finish() {
+  private func resumeIfIdle() {
+    guard let stopped, !finishing else { return }
+    self.stopped = nil
+    stopped.resume()
+  }
+  package func finish() -> Task<Void, Never>? {
     finished = true
+    addressEdit?.cancel()
     scheduled?.cancel()
     observer?.cancel()
     inspection?.cancel()
     inspection = nil
     service.close()
-    document.finish()
+    guard finishing else { return nil }
+    return Task {
+      guard finishing else { return }
+      await withCheckedContinuation { stopped = $0 }
+    }
   }
 }

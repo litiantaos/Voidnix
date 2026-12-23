@@ -7,6 +7,7 @@
 //! 标签判据复用 contains_bytes。
 
 use super::server::Gateway;
+use super::state::Event;
 use axum::body::Bytes;
 use futures_util::{Stream, StreamExt};
 use std::pin::Pin;
@@ -31,14 +32,6 @@ impl GuardCommit {
     }
 }
 
-/// 2xx 应答流的守护参数:commit 恒挂(流完整结束才提交);sentinel 仅 Anthropic 面
-/// 填 Some(model, route) 且响应确为 SSE 时生效(非流式 JSON 无 message_stop 事件帧,
-/// 误判为噪声)
-pub(super) struct GuardCtx {
-    pub(super) commit: GuardCommit,
-    pub(super) sentinel: Option<(String, String)>,
-}
-
 /// 直 pipe 流的守护包装:chunk 原样透传 + 哨兵过路探测;流终止时一次性结算
 /// (take 即空,天然幂等)——
 /// ① 哨兵(Anthropic SSE)语义完整(内容 + stop_reason + message_stop)或无哨兵时
@@ -50,8 +43,7 @@ pub(super) struct GuardCtx {
 ///   内容已完整则无害收尾,内容残缺则由注入的 error 事件承载失败语义
 pub(super) struct GuardStream<S> {
     inner: S,
-    /// Anthropic 面 SSE 的哨兵观测 + 日志所需的 model/route
-    sentinel: Option<(TailWatch, String, String)>,
+    sentinel: Option<TailWatch>,
     /// 流完整结束才执行的提交
     commit: Option<GuardCommit>,
     /// 哨兵判异常后待注入的 error 事件字节(stream 协议 None 后不再 poll,须先行冲出)
@@ -67,10 +59,10 @@ where
     S: Stream<Item = Result<Bytes, E>> + Unpin,
     E: std::fmt::Display,
 {
-    pub(super) fn new(inner: S, commit: GuardCommit, meta: Option<(String, String)>) -> Self {
+    pub(super) fn new(inner: S, commit: GuardCommit, watch_tail: bool) -> Self {
         Self {
             inner,
-            sentinel: meta.map(|(model, route)| (TailWatch::new(), model, route)),
+            sentinel: watch_tail.then(TailWatch::new),
             commit: Some(commit),
             pending: None,
             ended: false,
@@ -83,15 +75,13 @@ where
             return false;
         };
         match self.sentinel.take() {
-            Some((watch, model, route)) => match watch.finish() {
+            Some(watch) => match watch.finish() {
                 None => {
                     commit.run();
                     true
                 }
                 Some(detail) => {
-                    commit
-                        .g
-                        .log_gateway("tail", &format!("{model} · {route} · {detail}"));
+                    commit.g.log_gateway(Event::IncompleteStream);
                     self.pending = Some(anthropic_error_event(&detail));
                     true
                 }
@@ -143,7 +133,7 @@ where
                 }
             }
             Poll::Ready(Some(Ok(bytes))) => {
-                if let Some((watch, _, _)) = this.sentinel.as_mut() {
+                if let Some(watch) = this.sentinel.as_mut() {
                     watch.observe(&bytes);
                 }
                 Poll::Ready(Some(Ok(bytes)))
@@ -240,7 +230,7 @@ impl TailWatch {
         }
     }
 
-    /// 异常判定:Some(日志详情) 才落 tail 行;
+    /// 异常详情仅用于客户端错误事件，stop_reason 来自上游。
     /// stop:具体值 / null(键在值空) / -(键缺席,未收到 message_delta)
     fn finish(&self) -> Option<String> {
         let ended = contains_bytes(&self.tail, b"\"message_stop\"");
@@ -389,11 +379,7 @@ mod tests {
                 .iter()
                 .map(|c| Ok::<Bytes, std::io::Error>(Bytes::copy_from_slice(c))),
         );
-        let guard = GuardStream::new(
-            inner,
-            guard_commit(&g, 1, Some(42)),
-            Some(("glm-5.3".into(), "zhipu".into())),
-        );
+        let guard = GuardStream::new(inner, guard_commit(&g, 1, Some(42)), true);
         let (out, saw_err) = drain(guard).await;
         assert!(!saw_err);
         assert_eq!(out.len(), FULL_STREAM.len(), "全部字节透传");
@@ -409,11 +395,7 @@ mod tests {
         let inner = futures_util::stream::iter(vec![Ok::<Bytes, std::io::Error>(Bytes::from(
             "data: {\"type\":\"message_start\"}\n\n".to_string(),
         ))]);
-        let guard = GuardStream::new(
-            inner,
-            guard_commit(&g, 1, Some(42)),
-            Some(("glm-5.3".into(), "zhipu".into())),
-        );
+        let guard = GuardStream::new(inner, guard_commit(&g, 1, Some(42)), true);
         let (out, saw_err) = drain(guard).await;
         assert!(!saw_err, "注入事件后干净收尾,不透出传输错误");
         let last = out.last().unwrap();
@@ -431,11 +413,7 @@ mod tests {
             "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"partial\"}}\n\n"
                 .to_string(),
         ))]);
-        let guard = GuardStream::new(
-            inner,
-            guard_commit(&g, 0, None),
-            Some(("glm-5.3".into(), "zhipu".into())),
-        );
+        let guard = GuardStream::new(inner, guard_commit(&g, 0, None), true);
         let (out, saw_err) = drain(guard).await;
         assert!(!saw_err);
         assert!(contains_bytes(out.last().unwrap(), b"event: error"));
@@ -455,7 +433,7 @@ mod tests {
         let guard = GuardStream::new(
             futures_util::stream::iter(items),
             guard_commit(&g, 2, Some(7)),
-            Some(("glm-5.3".into(), "zhipu".into())),
+            true,
         );
         let (out, saw_err) = drain(guard).await;
         assert!(!saw_err, "哨兵在场时传输错误一律吞掉");
@@ -475,7 +453,7 @@ mod tests {
                 format!("poll {polls}"),
             ))))
         });
-        let mut guard = GuardStream::new(inner, guard_commit(&g, 0, None), None);
+        let mut guard = GuardStream::new(inner, guard_commit(&g, 0, None), false);
         let first = guard.next().await;
         assert!(first.is_some_and(|r| r.is_err()), "首个 Err 原样透出");
         assert!(guard.next().await.is_none(), "终止后恒 None");
@@ -486,11 +464,7 @@ mod tests {
                 "broken",
             ))))
         });
-        let mut guard = GuardStream::new(
-            inner,
-            guard_commit(&g, 0, None),
-            Some(("glm-5.3".into(), "zhipu".into())),
-        );
+        let mut guard = GuardStream::new(inner, guard_commit(&g, 0, None), true);
         let (out, saw_err) = drain(&mut guard).await;
         assert!(!saw_err);
         assert!(contains_bytes(out.last().unwrap(), b"event: error"));
@@ -505,7 +479,7 @@ mod tests {
             Ok::<Bytes, std::io::Error>(Bytes::from_static(b"{\"id\":\"x\"}")),
             Err(std::io::Error::other("broken pipe")),
         ]);
-        let guard = GuardStream::new(inner, guard_commit(&g, 0, Some(9)), None);
+        let guard = GuardStream::new(inner, guard_commit(&g, 0, Some(9)), false);
         let (out, saw_err) = drain(guard).await;
         assert!(saw_err, "无哨兵的截断原样透出");
         assert_eq!(out.len(), 1);
@@ -515,7 +489,7 @@ mod tests {
         let inner = futures_util::stream::iter(vec![Ok::<Bytes, std::io::Error>(
             Bytes::from_static(b"{\"id\":\"x\"}"),
         )]);
-        let guard = GuardStream::new(inner, guard_commit(&g, 0, Some(10)), None);
+        let guard = GuardStream::new(inner, guard_commit(&g, 0, Some(10)), false);
         drain(guard).await;
         assert!(g.affinity_has(10));
     }

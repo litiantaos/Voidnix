@@ -3,10 +3,6 @@ import Bindings
 import Launcher
 
 extension Feature {
-  private struct Failure: LocalizedError {
-    let message: String
-    var errorDescription: String? { message }
-  }
   func start() {
     guard canRun else { return }
     if packing && (name.contains("/") || name.contains("\0") || ![1, 6, 9].contains(level)) {
@@ -42,24 +38,15 @@ extension Feature {
   private func observe(_ task: WorkTask) async throws -> (URL, WorkProgress) {
     job = task
     defer { job = nil }
-    while let event = await task.next() {
-      if Task.isCancelled { throw CancellationError() }
+    let result = await task.wait { event in
       fraction = event.fraction
       page?.progress.fraction = fraction
-      switch event.state {
-      case .running: continue
-      case .cancelled: throw CancellationError()
-      case .failed: throw Failure(message: event.detail)
-      case .completed:
-        guard let path = event.outputs.first else { throw CocoaError(.fileWriteUnknown) }
-        let url = URL(fileURLWithPath: path)
-        #if VERIFY
-          saved.append(url)
-        #endif
-        return (url, event)
-      }
     }
-    throw CancellationError()
+    let url = try result.outputURL
+    #if VERIFY
+      saved.append(url)
+    #endif
+    return (url, result)
   }
   private func outputFolder(_ url: URL) -> URL {
     destination.isEmpty

@@ -177,7 +177,10 @@ import Launcher
     page?.refresh()
     panel?.dismiss()
   }
-  package func finish() { disable() }
+  package func finish() -> Task<Void, Never>? {
+    disable()
+    return nil
+  }
 
   #if VERIFY
     package var displays = [NSRect]()

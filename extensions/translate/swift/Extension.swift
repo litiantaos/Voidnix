@@ -41,18 +41,17 @@ struct Answer {
   }
   var configured: Bool { config.value.youdao || !selected.isEmpty }
 
-  package init(directory: URL) throws {
-    config = try Document(directory.appendingPathComponent("config.json"), initial: Options())
+  package init(directory: URL) async throws {
+    config = try await Document(
+      preferences: directory, initial: Options(),
+      credentials: ["appKey": \.appKey, "appSecret": \.appSecret])
   }
   package var tool: Tool {
     Tool(
       id: "translate", order: 20, name: localized("翻译", "Translate"),
       description: localized("选中文字，马上翻译", "Translate selected text instantly"), icon: "translate-2",
       aliases: ["translate", "翻译", "翻譯", "fanyi", "youdao", "有道"], height: .fit,
-      screens: [
-        Screen(
-          "config", localized("设置", "Settings"))
-      ],
+      screens: [.settings()],
       shortcut: Shortcut("translate", "Alt+T", invoke: { [weak self] in self?.invoke($0) }),
       receive: { [weak self] _, screen, input in
         guard screen == nil, case .text(let source) = input, !source.isEmpty else { return .reject }
@@ -69,10 +68,10 @@ struct Answer {
   package func connect(_ panel: Panel, desktop: Desktop) {
     config.failure = { [weak panel] in panel?.message($0, error: true) }
   }
-  package func finish() {
+  package func finish() -> Task<Void, Never>? {
     selection?.cancel()
     cancel()
-    config.finish()
+    return nil
   }
   private func invoke(_ panel: Panel) {
     if let selection {
@@ -144,16 +143,16 @@ struct Answer {
     jobs.append(task)
     answers.append(Answer(engine: label))
     Task { [weak self, generation] in
-      while let event = await task.next(), let self, generation == self.generation {
-        answers[index].text = event.detail
-        answers[index].failed = event.state == .failed
-        answers[index].loading = event.state == .running
-        page?.update(index)
-        if event.state != .running {
-          if !running { jobs.removeAll(keepingCapacity: true) }
-          break
-        }
+      @MainActor func update(_ event: WorkProgress) {
+        guard let self, generation == self.generation else { return }
+        self.answers[index].text = event.detail
+        self.answers[index].failed = event.state == .failed
+        self.answers[index].loading = event.state == .running
+        self.page?.update(index)
+        if !self.running { self.jobs.removeAll(keepingCapacity: true) }
       }
+      let result = await task.wait(update)
+      update(result)
     }
   }
   func stopSpeaking() {
@@ -174,13 +173,10 @@ struct Answer {
     speaking = index
     page?.update(index)
     Task { [weak self] in
-      while let event = await task.next(), let self, task === speaker {
-        if event.state != .running {
-          stopSpeaking()
-          if event.state == .failed { page?.speechFailed() }
-          break
-        }
-      }
+      let result = await task.wait()
+      guard let self, task === speaker else { return }
+      stopSpeaking()
+      if result.state == .failed { page?.speechFailed() }
     }
   }
 }

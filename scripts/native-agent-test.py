@@ -32,6 +32,7 @@ class Chat(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         assert user in ('同意', '拒绝', '中断')
+        assert messages[0]['role'] == 'system' and '包括只读命令' in messages[0]['content']
         if last['role'] == 'tool':
             result = last['content'].strip()
             assert (user == '同意' and result == 'native-proof') or (user == '拒绝' and '拒绝' in result)

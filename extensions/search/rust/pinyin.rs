@@ -1,43 +1,37 @@
-//! CJK 拼音索引：启动时为文件名预计算拼音首字母 + 全拼，供 search_files 匹配拼音查询。
-//!
-//! 内嵌 U+4E00..U+9FFF 的全拼表，首字母直接取自对应读音。
+//! 文件只用基本汉字区的首选读音，工具搜索仍匹配全部读音。
+use crate::launcher::pinyin_readings;
 
-use std::sync::LazyLock;
-
-/// 空读音仍占一个位置，保持码点与数组下标一一对应。
-static READINGS: LazyLock<Vec<&'static str>> =
-    LazyLock::new(|| include_str!("data/pinyin_full.txt").split(' ').collect());
-
-const CJK_START: u32 = 0x4E00;
-const CJK_END: u32 = 0x9FFF;
-
-/// pinyin_key 内部分隔符：不可打印字符，杜绝含空格的查询跨首字母段与全拼段误匹配。
+const CJK_START: char = '\u{4e00}';
 const SEP: char = '\x1f';
 
-/// 为文件名计算拼音键：`"首字母串\x1f全拼串"`（如 "设计文档" → "sjwd\x1fshejiwendang"）。
-/// 非 CJK 文件名返回空串。用不可打印分隔符隔离首字母段与全拼段——ASCII 查询不含 \x1f，
-/// 不可能跨段匹配；首字母（sjwd）与全拼（sheji）各自独立命中。
-pub fn pinyin_key(name: &str) -> String {
+fn file_reading(c: char) -> Option<&'static str> {
+    if c < CJK_START {
+        return None;
+    }
+    // 文件名中的「了」沿用 liao，词表的第一读音是 le。
+    if c == '了' {
+        return Some("liao");
+    }
+    pinyin_readings(c)?.split(' ').next()
+}
+
+/// 分隔首字母和全拼，避免查询跨段匹配。
+pub(super) fn pinyin_key(name: &str) -> String {
     let mut initials = String::new();
     let mut full = String::new();
     let mut found_cjk = false;
-    for ch in name.chars() {
-        let cp = ch as u32;
-        if (CJK_START..=CJK_END).contains(&cp) {
-            found_cjk = true;
-            let idx = (cp - CJK_START) as usize;
-            let syllable = READINGS[idx];
-            if let Some(initial) = syllable.chars().next() {
-                initials.push(initial);
-                full.push_str(syllable);
-            }
+    for syllable in name.chars().filter_map(file_reading) {
+        found_cjk = true;
+        if let Some(initial) = syllable.chars().next() {
+            initials.push(initial);
+            full.push_str(syllable);
         }
     }
     if found_cjk {
-        format!("{initials}{SEP}{full}")
-    } else {
-        String::new()
+        initials.push(SEP);
+        initials.push_str(&full);
     }
+    initials
 }
 
 #[cfg(test)]
@@ -46,10 +40,22 @@ mod tests {
 
     #[test]
     fn readings_cover_cjk_range() {
-        assert_eq!(READINGS.len(), (CJK_END - CJK_START + 1) as usize);
-        assert!(READINGS
-            .iter()
-            .all(|s| s.bytes().all(|b| b.is_ascii_lowercase())));
+        for c in CJK_START..='\u{9fff}' {
+            let syllable = file_reading(c).unwrap();
+            assert!(syllable.bytes().all(|b| b.is_ascii_lowercase()));
+        }
+        assert_eq!(file_reading('\u{4dff}'), None);
+        assert_eq!(file_reading('\u{a000}'), None);
+    }
+
+    #[test]
+    fn file_keys_keep_preferred_readings_and_empty_slots() {
+        assert_eq!(
+            pinyin_key("了解重庆银行.md"),
+            "ljzqyx\x1fliaojiezhongqingyinxing"
+        );
+        assert_eq!(pinyin_key("乥"), "\x1f");
+        assert_eq!(pinyin_key("㑇"), "");
     }
 
     #[test]

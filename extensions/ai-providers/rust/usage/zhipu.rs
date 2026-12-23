@@ -142,15 +142,15 @@ async fn fetch_zhipu_usage(key: &str) -> (i64, i64, Vec<f64>) {
     let (status, text) =
         match super::fetch_text(crate::http::client(), &url, zhipu_usage_headers(key)).await {
             Ok(v) => v,
-            Err(e) => {
-                log::warn!("[ai-providers] model-usage request failed: {e}");
+            Err(_) => {
+                log::warn!("[ai-providers] model-usage request failed");
                 return (0, 0, vec![]);
             }
         };
     let body: serde_json::Value = match serde_json::from_str(&text) {
         Ok(v) => v,
-        Err(e) => {
-            log::warn!("[ai-providers] model-usage json failed ({status}): {e}");
+        Err(_) => {
+            log::warn!("[ai-providers] model-usage json failed ({status})");
             return (0, 0, vec![]);
         }
     };
@@ -159,8 +159,7 @@ async fn fetch_zhipu_usage(key: &str) -> (i64, i64, Vec<f64>) {
         .and_then(|s| s.as_bool())
         .unwrap_or(false);
     if !success {
-        let msg = body.get("msg").and_then(|m| m.as_str()).unwrap_or("");
-        log::warn!("[ai-providers] model-usage success=false status={status} msg={msg}");
+        log::warn!("[ai-providers] model-usage success=false status={status}");
         return (0, 0, vec![]);
     }
     let data = match body.get("data") {
@@ -200,10 +199,6 @@ async fn fetch_zhipu_usage(key: &str) -> (i64, i64, Vec<f64>) {
         }
         _ => vec![],
     };
-    log::info!(
-        "[ai-providers] model-usage ok calls={calls} tokens={tokens} series_len={}",
-        series.len()
-    );
     (calls, tokens, series)
 }
 

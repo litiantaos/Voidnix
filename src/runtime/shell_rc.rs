@@ -1,7 +1,5 @@
-//! 每条加载命令归上一行的 `# voidnix <scope>` 所有。只处理精确匹配的标记，
-//! 保留用户追加的行和原始换行。备份后原子写入。
-
-use crate::runtime::storage::read_private;
+//! 只有扩展登记的标记和紧随其后的完整命令同时匹配时，才允许修改。
+use crate::runtime::storage::{commit, FileEdit};
 use std::{
     path::Path,
     sync::{Mutex, MutexGuard},
@@ -13,30 +11,15 @@ pub(crate) fn edit_guard() -> MutexGuard<'static, ()> {
     crate::runtime::lock_or_recover(&EDIT)
 }
 
-/// 生成 marker 注释行：`# voidnix <scope>`
-pub fn marker_line(scope: &str) -> String {
-    format!("# voidnix {scope}")
-}
-
-/// 判断 content 是否已含指定 scope 的 marker。
-pub fn has_marker(content: &str, scope: &str) -> bool {
-    let m = marker_line(scope);
-    content.lines().any(|l| l.trim() == m)
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct StartupCommand {
+    pub scope: String,
+    pub body: String,
 }
 
 /// shell 单引号包裹（POSIX）。
 pub fn quote_shell(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('\'');
-    for c in s.chars() {
-        if c == '\'' {
-            out.push_str("'\\''");
-        } else {
-            out.push(c);
-        }
-    }
-    out.push('\'');
-    out
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 fn valid_scope(scope: &str) -> bool {
@@ -48,294 +31,418 @@ fn valid_scope(scope: &str) -> bool {
     })
 }
 
-/// 保留原始行尾，只移除自己插入的一对空行。
-fn strip_commands(content: &str, scope: Option<&str>) -> String {
-    fn command_length(lines: &[&str], scope: Option<&str>) -> usize {
-        let Some(name) = lines[0].trim().strip_prefix("# voidnix ") else {
-            return 0;
-        };
-        if !valid_scope(name) || scope.is_some_and(|only| name != only) {
-            return 0;
-        }
-        match lines.get(1).map(|s| s.trim()) {
-            Some(body) if !body.is_empty() && !body.starts_with('#') => 2,
-            _ => 1,
-        }
+#[derive(Debug, thiserror::Error)]
+pub enum StartupError {
+    #[error("{file} 中有未知的 Voidnix 标记")]
+    Unknown { file: String },
+    #[error("{file} 中的 Voidnix 加载行缺失或已被修改")]
+    Modified { file: String },
+    #[error("{0}")]
+    File(String),
+}
+
+impl From<String> for StartupError {
+    fn from(reason: String) -> Self {
+        Self::File(reason)
     }
+}
+
+fn validate(commands: &[StartupCommand]) -> Result<(), String> {
+    if commands.is_empty()
+        || commands.iter().any(|command| {
+            !valid_scope(&command.scope)
+                || command.body.trim().is_empty()
+                || command.body.trim_start().starts_with('#')
+                || command.body.contains(['\r', '\n'])
+        })
+    {
+        return Err("无效的配置标记或加载命令".into());
+    }
+    Ok(())
+}
+
+const PREFIX: &str = "# voidnix";
+
+fn marker(line: &str) -> Option<&str> {
+    let tail = line.trim().strip_prefix(PREFIX)?;
+    // 单个未知标识也要拦截，多词的普通注释仍归用户所有。
+    if tail.is_empty()
+        || (tail.starts_with(char::is_whitespace) && !tail.trim().contains(char::is_whitespace))
+    {
+        Some(tail.strip_prefix(' ').unwrap_or(tail))
+    } else {
+        None
+    }
+}
+
+/// 开关仅处理自己的标记。全局清理时，任何未登记的标记都应阻止整次操作。
+#[derive(Clone, Copy)]
+enum Operation {
+    Toggle,
+    Cleanup,
+}
+
+fn strip_commands(
+    file: &str,
+    content: &str,
+    commands: &[StartupCommand],
+    operation: Operation,
+) -> Result<String, StartupError> {
     let lines = content.split_inclusive('\n').collect::<Vec<_>>();
     let mut result = String::with_capacity(content.len());
     let mut index = 0;
     let blank = |s: &str| matches!(s, "\n" | "\r\n");
     while index < lines.len() {
         let padding = usize::from(blank(lines[index]) && index + 1 < lines.len());
-        let count = command_length(&lines[index + padding..], scope);
-        if count == 0 {
-            result.push_str(lines[index]);
-            index += 1;
-            continue;
+        let start = index + padding;
+        if let Some(name) = marker(lines[start]) {
+            let body = lines.get(start + 1).map(|s| s.trim());
+            if commands
+                .iter()
+                .any(|c| c.scope == name && Some(c.body.as_str()) == body)
+            {
+                index = start + 2;
+                if index < lines.len() && blank(lines[index]) {
+                    index += 1;
+                }
+                continue;
+            }
+            if commands.iter().any(|c| c.scope == name) {
+                return Err(StartupError::Modified { file: file.into() });
+            }
+            if matches!(operation, Operation::Cleanup) {
+                return Err(StartupError::Unknown { file: file.into() });
+            }
         }
-        index += count + padding;
-        if index < lines.len() && blank(lines[index]) {
-            index += 1;
+        result.push_str(lines[index]);
+        index += 1;
+    }
+    Ok(result)
+}
+
+pub struct ProfileEdit(FileEdit);
+
+impl ProfileEdit {
+    fn backup(rc: &Path, after: Option<String>) -> Result<FileEdit, String> {
+        let mut backup = FileEdit::open(rc.with_extension("voidnix-bak"))?;
+        backup.after = after;
+        Ok(backup)
+    }
+
+    fn load(
+        path: &Path,
+        commands: &[StartupCommand],
+        operation: Operation,
+    ) -> Result<Self, StartupError> {
+        validate(commands)?;
+        let mut edit = FileEdit::open(path)?;
+        let file = path.file_name().unwrap_or_default().to_string_lossy();
+        edit.after = edit
+            .before
+            .as_ref()
+            .map(|s| strip_commands(&file, s, commands, operation))
+            .transpose()?;
+        Ok(Self(edit))
+    }
+
+    pub fn open(path: &Path, command: &StartupCommand) -> Result<Self, String> {
+        Self::load(path, std::slice::from_ref(command), Operation::Toggle)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn active(&self) -> bool {
+        self.0.before != self.0.after
+    }
+
+    /// 使用解析时的原文作为备份和写入前的校验依据，避免覆盖并发编辑。
+    pub fn set(self, commands: &[StartupCommand]) -> Result<bool, String> {
+        let mut edit = self.0;
+        if !commands.is_empty() {
+            validate(commands)?;
+            let text = edit.after.get_or_insert_default();
+            if !text.is_empty() {
+                if !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                text.push('\n');
+            }
+            for command in commands {
+                text.push_str(&format!("{PREFIX} {}\n{}\n", command.scope, command.body));
+            }
+            text.push('\n');
         }
-    }
-    result
-}
-
-pub fn filter_scope(content: &str, scope: &str) -> String {
-    strip_commands(content, Some(scope))
-}
-
-pub fn filter_all_voidnix(content: &str) -> String {
-    strip_commands(content, None)
-}
-
-/// 摘除旧块后写入新块。`body` 为无首尾换行的一行或多行。
-/// 返回 `true` 表示文件有变更。
-pub fn upsert_block(rc_path: &Path, scope: &str, body: &str) -> Result<bool, String> {
-    let marker = marker_line(scope);
-    let body = body.trim_matches('\n');
-    if body.is_empty() {
-        return Err("shell_rc body 不能为空".into());
-    }
-    if !valid_scope(scope)
-        || body
-            .lines()
-            .any(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
-    {
-        return Err("无效的配置标记或加载命令".into());
-    }
-
-    let existing = if rc_path.exists() {
-        read_private(rc_path).map_err(|e| format!("读取 {} 失败: {e}", rc_path.display()))?
-    } else {
-        String::new()
-    };
-
-    let mut new_content = filter_scope(&existing, scope);
-    if !new_content.is_empty() {
-        if !new_content.ends_with('\n') {
-            new_content.push('\n');
+        if edit.before == edit.after {
+            return Ok(false);
         }
-        new_content.push('\n');
-    }
-    for command in body.lines() {
-        new_content.push_str(&marker);
-        new_content.push('\n');
-        new_content.push_str(command);
-        new_content.push('\n');
-    }
-    new_content.push('\n');
-
-    if new_content == existing {
-        return Ok(false);
-    }
-    atomic_write_rc(rc_path, &new_content)?;
-    Ok(true)
-}
-
-/// 摘除 scope 块。返回 `true` 表示有删除。
-pub fn remove_block(rc_path: &Path, scope: &str) -> Result<bool, String> {
-    if !rc_path.exists() {
-        return Ok(false);
-    }
-    let existing =
-        read_private(rc_path).map_err(|e| format!("读取 {} 失败: {e}", rc_path.display()))?;
-    if !has_marker(&existing, scope) {
-        return Ok(false);
-    }
-    let new_content = filter_scope(&existing, scope);
-    if new_content == existing {
-        return Ok(false);
-    }
-    atomic_write_rc(rc_path, &new_content)?;
-    Ok(true)
-}
-
-/// 原子写 rc：备份 `*.voidnix-bak` + tmp+rename。
-pub(crate) fn atomic_write_rc(rc_path: &Path, content: &str) -> Result<(), String> {
-    let parent = rc_path.parent().unwrap_or(Path::new("."));
-    let file_name = rc_path.file_name().and_then(|s| s.to_str()).unwrap_or("rc");
-    let bak = parent.join(format!("{file_name}.voidnix-bak"));
-    if rc_path.is_symlink() {
-        return Err(format!("拒绝改写符号链接 {}", rc_path.display()));
-    }
-    if rc_path.exists() {
-        let original = read_private(rc_path).map_err(|e| e.to_string())?;
-        crate::runtime::storage::atomic_write(&bak, &original)?;
-    }
-    crate::runtime::storage::atomic_write(rc_path, content)
-}
-
-fn clear_rc_file(rc_path: &Path) -> Result<bool, String> {
-    if rc_path.is_symlink() {
-        return Err(format!("拒绝改写符号链接 {}", rc_path.display()));
-    }
-    let mut touched = false;
-    if rc_path.exists() {
-        let existing =
-            read_private(rc_path).map_err(|e| format!("读取 {} 失败: {e}", rc_path.display()))?;
-        let cleaned = filter_all_voidnix(&existing);
-        if cleaned != existing {
-            atomic_write_rc(rc_path, &cleaned)?;
-            touched = true;
+        let mut changes = Vec::new();
+        if edit.before.is_some() {
+            changes.push(Self::backup(&edit.path, edit.before.clone())?);
         }
+        changes.push(edit);
+        commit(&changes)?;
+        Ok(true)
     }
-    // 备份路径镜像 atomic_write_rc 的拼接（dotfile 如 .zshrc 的 extension() 为 None）
-    let file_name = rc_path.file_name().and_then(|s| s.to_str()).unwrap_or("rc");
-    let bak = rc_path.with_file_name(format!("{file_name}.voidnix-bak"));
-    if bak.exists() && std::fs::remove_file(&bak).is_ok() {
-        touched = true;
-    }
-    Ok(touched)
 }
 
-/// 显式清理两个启动文件中的加载命令和对应备份。
-pub fn clear_injections(home: &Path) -> Result<Vec<String>, String> {
+pub fn clear_injections(
+    home: &Path,
+    commands: &[StartupCommand],
+) -> Result<Vec<String>, StartupError> {
     let _guard = edit_guard();
-    if home.is_symlink() {
-        return Err("拒绝通过符号链接清理用户目录".into());
-    }
-    let mut cleared: Vec<String> = Vec::new();
+    let mut cleared = Vec::new();
+    let mut profiles = Vec::new();
+    let mut backups = Vec::new();
     for name in [".zshrc", ".zprofile"] {
         let path = home.join(name);
-        match clear_rc_file(&path) {
-            Ok(true) => cleared.push(path.display().to_string()),
-            Ok(false) => {}
-            Err(e) => return Err(e),
+        let profile = ProfileEdit::load(&path, commands, Operation::Cleanup)?;
+        let backup = ProfileEdit::backup(&path, None)?;
+        if profile.active() || backup.before.is_some() {
+            cleared.push(path.display().to_string());
         }
+        profiles.push(profile.0);
+        backups.push(backup);
     }
+    profiles.extend(backups);
+    commit(&profiles)?;
     Ok(cleared)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use std::{fs, os::unix::fs::symlink};
 
-    #[test]
-    fn marker_format() {
-        assert_eq!(marker_line("sample"), "# voidnix sample");
-        assert_eq!(
-            marker_line("zsh-autosuggestions"),
-            "# voidnix zsh-autosuggestions"
-        );
+    fn command(scope: &str, body: &str) -> StartupCommand {
+        StartupCommand {
+            scope: scope.into(),
+            body: body.into(),
+        }
     }
 
-    #[test]
-    fn filter_all_voidnix_removes_every_scope() {
-        let raw = "export A=1\n\
-                   \n\
-                   # voidnix sample\n\
-                   source ~/sample.sh\n\
-                   \n\
-                   # user comment mentions voidnix marker\n\
-                   export B=2\n\
-                   \n\
-                   # voidnix zsh-autosuggestions\n\
-                   export ZSH_AS_DIR=/x\n\
-                   \n\
-                   export C=3\n";
-        let out = filter_all_voidnix(raw);
-        assert!(!out.contains("# voidnix"));
-        assert!(!out.contains("sample.sh"));
-        assert!(!out.contains("ZSH_AS_DIR"));
-        // 用户内容与提及 marker 的普通注释不受影响
-        assert!(out.contains("export A=1"));
-        assert!(out.contains("# user comment mentions voidnix marker"));
-        assert!(out.contains("export B=2"));
-        assert!(out.contains("export C=3"));
-    }
-
-    #[test]
-    fn clear_rc_file_strips_all_and_bak() {
-        let dir = std::env::temp_dir().join(format!("voidnix-shell-clear-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let rc = dir.join(".zshrc");
-        fs::write(&rc, "export A=1\n\n# voidnix sample\nsource x\n\n").unwrap();
-        fs::write(dir.join(".zshrc.voidnix-bak"), "backup").unwrap();
-
-        assert!(clear_rc_file(&rc).unwrap());
-        let text = fs::read_to_string(&rc).unwrap();
-        // 用户内容保留 + 尾部换行保持
-        assert_eq!(text, "export A=1\n");
-        assert!(!dir.join(".zshrc.voidnix-bak").exists());
-        // 幂等：再次清理无动作
-        assert!(!clear_rc_file(&rc).unwrap());
-
-        let _ = fs::remove_dir_all(&dir);
+    fn sample() -> StartupCommand {
+        command("sample", "source sample")
     }
 
     #[test]
     fn filter_and_upsert_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("voidnix-shell-rc-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let rc = dir.join(".zshrc");
-        fs::write(&rc, "# user stuff\nexport FOO=1\n").unwrap();
-
-        assert!(upsert_block(&rc, "sample", r#"[ -f "$HOME/x" ] && source "$HOME/x""#).unwrap());
-        let text = fs::read_to_string(&rc).unwrap();
-        assert!(text.contains("# voidnix sample"));
-        assert!(text.contains("export FOO=1"));
-
-        // idempotent
-        assert!(!upsert_block(&rc, "sample", r#"[ -f "$HOME/x" ] && source "$HOME/x""#).unwrap());
-
-        // replace body
-        assert!(upsert_block(&rc, "sample", "export BAR=2").unwrap());
-        let text = fs::read_to_string(&rc).unwrap();
-        assert_eq!(text.matches("# voidnix sample").count(), 1);
-        assert!(text.contains("export BAR=2"));
-        assert!(!text.contains("$HOME/x"));
-
-        assert!(remove_block(&rc, "sample").unwrap());
-        let text = fs::read_to_string(&rc).unwrap();
-        assert!(!text.contains("voidnix sample"));
-        assert!(text.contains("export FOO=1"));
-
-        let _ = fs::remove_dir_all(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let rc = dir.path().join(".zshrc");
+        let original = "# user stuff\nexport FOO=1\n";
+        fs::write(&rc, original).unwrap();
+        let first = command("sample", r#"[ -f "$HOME/x" ] && source "$HOME/x""#);
+        let second = command("sample", "export BAR=2");
+        let enable = || {
+            ProfileEdit::open(&rc, &first)
+                .unwrap()
+                .set(std::slice::from_ref(&first))
+                .unwrap()
+        };
+        assert!(enable());
+        assert!(!enable());
+        assert_eq!(
+            fs::read_to_string(&rc).unwrap(),
+            format!("{original}\n# voidnix sample\n{}\n\n", first.body)
+        );
+        assert!(ProfileEdit::open(&rc, &first)
+            .unwrap()
+            .set(std::slice::from_ref(&second))
+            .unwrap());
+        assert_eq!(
+            fs::read_to_string(&rc).unwrap(),
+            format!("{original}\n# voidnix sample\nexport BAR=2\n\n")
+        );
+        assert!(ProfileEdit::open(&rc, &second).unwrap().set(&[]).unwrap());
+        assert_eq!(fs::read_to_string(&rc).unwrap(), original);
     }
 
     #[test]
     fn upsert_shrink_multiline_body_removes_leftover() {
-        let dir =
-            std::env::temp_dir().join(format!("voidnix-shell-rc-shrink-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let rc = dir.join(".zshrc");
+        let dir = tempfile::tempdir().unwrap();
+        let rc = dir.path().join(".zshrc");
         fs::write(&rc, "export FOO=1\n").unwrap();
-
-        assert!(upsert_block(&rc, "sample", "export BAR=2\nexport BAZ=3").unwrap());
-        assert!(upsert_block(&rc, "sample", "export BAR=2").unwrap());
-        let text = fs::read_to_string(&rc).unwrap();
-        assert!(text.contains("export BAR=2"));
-        assert!(!text.contains("export BAZ=3"));
-
-        let _ = fs::remove_dir_all(&dir);
+        let commands = [
+            command("sample", "export BAR=2"),
+            command("sample", "export BAZ=3"),
+        ];
+        let open = || ProfileEdit::load(&rc, &commands, Operation::Toggle).unwrap();
+        assert!(open().set(&commands).unwrap());
+        assert!(open().set(&commands[..1]).unwrap());
+        assert_eq!(
+            fs::read_to_string(&rc).unwrap(),
+            "export FOO=1\n\n# voidnix sample\nexport BAR=2\n\n"
+        );
     }
 
     #[test]
     fn user_edits_after_a_managed_line_are_not_owned_by_the_marker() {
         let first = "alias ll=ls\r\n\r\n";
         let last = "export KEEP=1\r\n# voidnix is a user comment\nalias after=true";
-        let whole = format!("{first}\n# voidnix sample\nsource tool\n{last}");
+        let whole = format!("{first}\n# voidnix sample\r\nsource sample\r\n{last}");
         let expected = format!("{first}{last}");
-        assert_eq!(filter_scope(&whole, "sample"), expected);
-        assert_eq!(filter_all_voidnix(&whole), expected);
-        assert_eq!(filter_all_voidnix(&expected), expected);
-        assert_eq!(filter_scope(&whole, "another"), whole);
-        let broken = "# voidnix sample\n# user comment\nexport KEEP=1\n";
+        for scope in [Operation::Toggle, Operation::Cleanup] {
+            assert_eq!(
+                strip_commands(".zshrc", &whole, &[sample()], scope).unwrap(),
+                expected
+            );
+            assert_eq!(
+                strip_commands(".zshrc", &expected, &[sample()], scope).unwrap(),
+                expected
+            );
+        }
         assert_eq!(
-            filter_all_voidnix(broken),
-            "# user comment\nexport KEEP=1\n"
+            strip_commands(
+                ".zshrc",
+                &whole,
+                &[command("other", "cmd")],
+                Operation::Toggle
+            )
+            .unwrap(),
+            whole
         );
+        let commands = [command("one", "cmd"), command("two", "cmd")];
         for gap in ["", "\n", "\n\n"] {
             let text =
                 format!("alias user=true\n\n# voidnix one\ncmd\n{gap}# voidnix two\ncmd\n\n");
-            assert_eq!(filter_all_voidnix(&text), "alias user=true\n");
+            assert_eq!(
+                strip_commands(".zshrc", &text, &commands, Operation::Cleanup).unwrap(),
+                "alias user=true\n"
+            );
         }
+    }
+
+    #[test]
+    fn cleanup_stops_before_either_file_or_backup_changes() {
+        for problem in [
+            "# voidnix sample\nexport KEEP=1\n",
+            "# voidnix sample",
+            "# voidnix sample\n\nsource sample",
+            "# voidnix sample\nsource sample\n# voidnix sample\nexport KEEP=1",
+            "# voidnix sample\n# user note\n",
+            "# voidnix unknown\nsource unknown\n",
+            "# voidnix legacy_scope\nsource legacy",
+            "# voidnix",
+            "# voidnix sample\nsource sample && echo keep\n",
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let home = root.path();
+            let originals = [
+                (
+                    ".zshrc",
+                    "export HELLO=1\n\n# voidnix sample\nsource sample\n\n",
+                ),
+                (".zprofile", problem),
+                (".zshrc.voidnix-bak", "before rc"),
+                (".zprofile.voidnix-bak", "before profile"),
+            ];
+            for (name, original) in originals {
+                fs::write(home.join(name), original).unwrap();
+            }
+            let result = clear_injections(home, &[sample()]);
+            for (name, original) in originals {
+                assert_eq!(
+                    fs::read_to_string(home.join(name)).unwrap(),
+                    original,
+                    "{name}"
+                );
+            }
+            assert!(result.is_err(), "{problem}");
+        }
+    }
+
+    #[test]
+    fn cleanup_requires_valid_rules_and_private_profiles_and_backups() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let rc = home.join(".zshrc");
+        let original = "# voidnix sample\nsource sample";
+        fs::write(&rc, original).unwrap();
+        let backup = home.join(".zshrc.voidnix-bak");
+        fs::write(&backup, "old").unwrap();
+        for bad in [
+            vec![],
+            vec![command("sample", "source sample\nexport KEEP=1")],
+            vec![command("", "source sample")],
+        ] {
+            assert!(clear_injections(home, &bad).is_err());
+        }
+        for file in [".zprofile", ".zprofile.voidnix-bak"] {
+            let path = home.join(file);
+            symlink(home.join("missing"), &path).unwrap();
+            assert!(clear_injections(home, &[sample()]).is_err());
+            assert!(path.is_symlink());
+            fs::remove_file(&path).unwrap();
+            fs::hard_link(&backup, &path).unwrap();
+            assert!(clear_injections(home, &[sample()]).is_err());
+            fs::remove_file(&path).unwrap();
+        }
+        assert_eq!(fs::read_to_string(&rc).unwrap(), original);
+        assert_eq!(fs::read_to_string(&backup).unwrap(), "old");
+    }
+
+    #[test]
+    fn cleanup_removes_only_registered_commands_and_backups_once() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let rc = home.join(".zshrc");
+        fs::write(&rc, "export A=1\r\n\r\n# voidnix sample\r\nsource sample").unwrap();
+        let backups = [
+            home.join(".zshrc.voidnix-bak"),
+            home.join(".zprofile.voidnix-bak"),
+        ];
+        for path in &backups {
+            fs::write(path, "old").unwrap();
+        }
+        let clean = || clear_injections(home, &[sample()]).unwrap();
+        assert_eq!(clean().len(), 2);
+        assert_eq!(fs::read_to_string(&rc).unwrap(), "export A=1\r\n");
+        assert!(!home.join(".zprofile").exists());
+        assert!(backups.iter().all(|path| !path.exists()));
+        assert!(clean().is_empty());
+    }
+
+    #[test]
+    fn concurrent_edits_prevent_writes_and_backup_deletion() {
+        let root = tempfile::tempdir().unwrap();
+        let rc = root.path().join(".zshrc");
+        let backup = rc.with_extension("voidnix-bak");
+        let original = "# voidnix sample\nsource sample";
+        for changed in [&rc, &backup] {
+            fs::write(&rc, original).unwrap();
+            fs::write(&backup, "old").unwrap();
+            let profile = ProfileEdit::open(&rc, &sample()).unwrap();
+            let deletion = ProfileEdit::backup(&rc, None).unwrap();
+            fs::write(changed, "edited").unwrap();
+            assert!(commit(&[profile.0, deletion]).is_err());
+            assert_eq!(
+                fs::read_to_string(&rc).unwrap(),
+                if *changed == rc { "edited" } else { original }
+            );
+            assert_eq!(
+                fs::read_to_string(&backup).unwrap(),
+                if *changed == backup { "edited" } else { "old" }
+            );
+        }
+        let profile = ProfileEdit::open(&rc, &sample()).unwrap();
+        fs::write(&rc, "export KEEP=1").unwrap();
+        assert!(profile.set(&[]).is_err());
+        assert_eq!(fs::read_to_string(&rc).unwrap(), "export KEEP=1");
+        assert_eq!(fs::read_to_string(&backup).unwrap(), "edited");
+    }
+
+    #[test]
+    fn failed_second_replacement_restores_the_first() {
+        let root = tempfile::tempdir().unwrap();
+        let rc = root.path().join(".zshrc");
+        let original = "# voidnix sample\nsource sample";
+        fs::write(&rc, original).unwrap();
+        let profile = ProfileEdit::open(&rc, &sample()).unwrap();
+        // 文件名合法，但加临时文件后缀会超过单个文件名上限。
+        let long = root.path().join("a".repeat(255));
+        fs::write(&long, original).unwrap();
+        let second = ProfileEdit::open(&long, &sample()).unwrap();
+        assert!(commit(&[profile.0, second.0]).is_err());
+        assert_eq!(fs::read_to_string(&rc).unwrap(), original);
+        assert_eq!(fs::read_to_string(&long).unwrap(), original);
     }
 
     #[test]

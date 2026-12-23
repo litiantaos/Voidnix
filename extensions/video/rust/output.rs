@@ -23,13 +23,15 @@ impl Output {
             .into_temp_path();
         Ok(Self { path, stage })
     }
-    pub fn commit(self) -> Result<String, String> {
-        let n = std::fs::metadata(&self.stage)
-            .map_err(|e| e.to_string())?
-            .len();
-        if n == 0 {
+    pub fn validate(path: &Path) -> Result<(), String> {
+        let metadata = path.symlink_metadata().map_err(|e| e.to_string())?;
+        if !metadata.is_file() || metadata.len() == 0 {
             return Err("输出文件为空".into());
         }
+        Ok(())
+    }
+    pub fn commit(self) -> Result<String, String> {
+        Self::validate(&self.stage)?;
         self.stage
             .persist_noclobber(&self.path)
             .map_err(|e| format!("保存失败：{e}"))?;

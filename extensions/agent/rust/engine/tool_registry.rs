@@ -3,14 +3,13 @@
 use async_trait::async_trait;
 use serde::Serialize;
 use std::collections::HashMap;
-use std::sync::Arc;
 
 /// 工具执行结果。
 #[derive(Debug, Clone, Serialize)]
 pub struct ToolResult {
-    /// 业务是否成功（仅驱动前端成功/失败态；loop 仍把 output 原文回灌 LLM）
+    /// 供界面标记工具的成功或失败状态。
     pub ok: bool,
-    /// 已净化 secret 的输出；ok=false 时可以是短错误描述，也可以是完整工具输出（如非 0 退出的 stdout/stderr）
+    /// 失败时也保留工具输出，由主循环统一脱敏后交给界面和模型。
     pub output: String,
 }
 
@@ -52,7 +51,7 @@ pub trait AgentTool: Send + Sync {
 /// 工具注册中心。
 #[derive(Default)]
 pub struct ToolRegistry {
-    tools: HashMap<&'static str, Arc<dyn AgentTool>>,
+    tools: HashMap<&'static str, Box<dyn AgentTool>>,
 }
 
 impl ToolRegistry {
@@ -62,7 +61,7 @@ impl ToolRegistry {
 
     pub fn register<T: AgentTool + 'static>(mut self, tool: T) -> Self {
         let name = tool.name();
-        self.tools.insert(name, Arc::new(tool));
+        self.tools.insert(name, Box::new(tool));
         self
     }
 
@@ -72,8 +71,8 @@ impl ToolRegistry {
     }
 
     /// 按 name 查找工具。
-    pub fn find(&self, name: &str) -> Option<Arc<dyn AgentTool>> {
-        self.tools.get(name).cloned()
+    pub fn find(&self, name: &str) -> Option<&dyn AgentTool> {
+        self.tools.get(name).map(Box::as_ref)
     }
 }
 

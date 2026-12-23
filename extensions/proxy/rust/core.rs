@@ -1,6 +1,5 @@
 use super::host::{self, Host};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::LazyLock;
 use tokio_util::sync::CancellationToken;
@@ -71,18 +70,97 @@ pub struct UpdateInfo {
     pub latest: String,
 }
 
-/// 启动 mihomo 所需的运行参数（启动时缓存以支持热重启）。
-#[derive(Clone)]
+const PRODUCTION_PORTS: (u16, u16) = (7890, 9090);
+const PREVIEW_PORTS: (u16, u16) = (7892, 9092);
+const RULE: &str = "rule";
+
+#[derive(uniffi::Record)]
+pub struct ProxyDefaults {
+    pub mixed_port: u16,
+    pub controller_port: u16,
+    pub mode: String,
+}
+
+fn default_mode() -> String {
+    RULE.into()
+}
+
+pub(super) fn user_mode(mode: &str) -> bool {
+    matches!(mode, RULE | "global")
+}
+
+#[uniffi::export]
+pub fn proxy_defaults(production: bool) -> ProxyDefaults {
+    let (mixed_port, controller_port) = if production {
+        PRODUCTION_PORTS
+    } else {
+        PREVIEW_PORTS
+    };
+    ProxyDefaults {
+        mixed_port,
+        controller_port,
+        mode: default_mode(),
+    }
+}
+
+/// 只解码启动所需的已提交字段。运行中的 TUN 状态不从偏好读取。
+#[derive(Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RunParams {
     pub mixed_port: u16,
     pub controller_port: u16,
     pub secret: String,
+    #[serde(default = "default_mode")]
     pub mode: String,
     /// 当前激活订阅 id：build_run_config 仅合并 `subs/<id>.yaml`。空 = 无激活订阅。
+    #[serde(default, rename = "activeSubscriptionId")]
     pub active_sub_id: String,
     /// 是否含 tun 段：active config（用户开启）= true，idle config（关闭直通）= false。
     /// 统一 TUN 模式后不再暴露为用户开关，仅作 active/idle 内部标记。
+    #[serde(skip)]
     pub tun: bool,
+}
+
+impl RunParams {
+    pub(super) fn into_idle(mut self) -> Self {
+        self.mode = "direct".into();
+        self.tun = false;
+        self
+    }
+
+    pub(super) fn read(app: &Host) -> Result<Self, &'static str> {
+        #[derive(serde::Deserialize)]
+        struct Committed {
+            #[serde(default, rename = "tunConfirmed")]
+            confirmed: bool,
+            #[serde(flatten)]
+            params: RunParams,
+        }
+        const INVALID: &str = "代理配置无效，请重新保存";
+        let text = crate::runtime::storage::read_optional(&app.directory.join("config.json"))
+            .map_err(|_| INVALID)?
+            .ok_or(INVALID)?;
+        let saved: Committed = serde_json::from_str(&text).map_err(|_| INVALID)?;
+        if !saved.confirmed {
+            return Err("请先确认启用 TUN");
+        }
+        let mut params = saved.params;
+        let isolated = !host::production(app);
+        let reserved = [PRODUCTION_PORTS.0, PRODUCTION_PORTS.1, 7891, 9091];
+        if params.mixed_port == params.controller_port
+            || [params.mixed_port, params.controller_port]
+                .iter()
+                .any(|port| *port == 0 || (isolated && reserved.contains(port)))
+            || params.secret.trim().is_empty()
+            || !user_mode(&params.mode)
+            || (!params.active_sub_id.is_empty()
+                && !super::subscription::valid_sub_id(&params.active_sub_id))
+        {
+            return Err(INVALID);
+        }
+        params.tun = true;
+        Ok(params)
+    }
 }
 
 /// mihomo binary 写盘路径（app_data_dir/extensions/proxy/mihomo）。
@@ -204,7 +282,13 @@ fn core_version(app: &Host, bin: &Path) -> Option<String> {
         }
     }
     // fallback：跑 mihomo -v，正则提取版本号
-    let out = Command::new(bin).arg("-v").output().ok()?;
+    if !bin.is_absolute() {
+        return None;
+    }
+    let out = crate::platform::process::command(bin)
+        .arg("-v")
+        .output()
+        .ok()?;
     let s = String::from_utf8_lossy(&out.stdout);
     let m = VERSION_RE.find(&s)?;
     let v = m.as_str().to_string();
@@ -393,4 +477,29 @@ pub(crate) fn remove_runtime_files(app: &Host) -> Result<(), String> {
         let _ = std::fs::remove_file(dir.join(name));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn version_probe_runs_in_isolation_and_caches_the_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = host::Session::new(dir.path().into());
+        let bin = bin_path(&app).unwrap();
+        std::fs::write(
+            &bin,
+            r#"#!/bin/sh
+test "$1" = -v && test -z "${CARGO_MANIFEST_DIR+x}${HTTPS_PROXY+x}${ELECTRON_RUN_AS_NODE+x}" &&
+echo 'Mihomo Meta v1.2.3'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(core_version(&app, &bin).as_deref(), Some("v1.2.3"));
+        std::fs::remove_file(&bin).unwrap();
+        assert_eq!(core_version(&app, &bin).as_deref(), Some("v1.2.3"));
+    }
 }

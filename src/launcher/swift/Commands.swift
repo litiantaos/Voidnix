@@ -67,7 +67,7 @@ package struct MenuSection: Sendable {
     global.pressed = { [weak self, weak panel] id, key in
       guard let self, let panel else { return }
       if let recorder = panel.firstResponder as? ShortcutField {
-        recorder.accept(key)
+        recorder.accept?(key)
       } else {
         self.commands.first { $0.id == id }?.perform(in: panel)
       }
@@ -75,6 +75,14 @@ package struct MenuSection: Sendable {
     if automatic {
       for command in commands where command.enabled() { enable(command.id, true) }
     }
+  }
+
+  package func reload(_ values: [String: String]) {
+    // 外部文件可以一次互换两个快捷键，先释放所有受影响的旧键。
+    let changed = pending.filter { overrides[$0] != values[$0] }
+    for id in changed { enable(id, false) }
+    overrides = values
+    for id in changed { enable(id, true) }
   }
 
   private func key(_ command: Shortcut) -> KeyStroke? {

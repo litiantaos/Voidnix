@@ -2,19 +2,18 @@ import AppKit
 import Assembly
 import Bindings
 import ExtClipboard
-import ExtNotes
 import ExtSettings
 import Launcher
 
 /// 服务与扩展的显式依赖只在这里连接，验证时传入临时根目录和独立剪贴板。
 @MainActor final class Workspace {
   let installed: Installed
+  private let services: [any NativeExtension]
   private(set) var engine: Engine
   let panel: Panel
   private var catalog: [Tool]
   var tools: [Tool] { catalog.filter { !$0.hidden }.sorted { $0.order < $1.order } }
   var clipboard: ClipboardService { installed.clipboard }
-  var notes: NotesBook { installed.notes }
   var files: FileIndex { installed.search.index }
   var clips: ClipboardStore { clipboard.db }
   var math: Bindings.Calculator { installed.calculator.history }
@@ -23,47 +22,62 @@ import Launcher
   let shortcuts: [Shortcut]
   private var stopped = false
   var menuSections: [MenuSection] { tools.compactMap(\.menu).sorted { $0.order < $1.order } }
-  var finishing: Bool { installed.all.contains { $0.finishing } }
 
-  init(root: URL, board: NSPasteboard, live: Bool) throws {
-    let installed = try Installed(
-      root: root.appendingPathComponent("extensions", isDirectory: true))
+  init(
+    root: URL, board: NSPasteboard, live: Bool,
+    retry: (String, Error) throws -> Bool
+  ) async throws {
+    let loader = ExtensionLoader(root: root.appendingPathComponent("extensions", isDirectory: true))
+    let preferences = try await loader.require(ExtSettings.Feature.self, "settings")
+    Language.english = preferences.english
+    let installed = try await Installed(loader: loader, settings: preferences, retry: retry)
+    try Task.checkCancellation()
     self.installed = installed
-    Language.english = installed.settings.english
-    installed.finderExt.installed = { [index = installed.search.index] paths in
+    if let command = installed.zshAutosuggestions?.startupCommand {
+      installed.settings.startupCommands = [command]
+    }
+    installed.finderExt?.installed = { [index = installed.search.index] paths in
       index.applicationNames(paths: paths)
     }
-    installed.agent.models = installed.aiProviders
-    installed.translate.models = installed.aiProviders
-    installed.aiProviders.changed = { [weak gateway = installed.aiGateway] providers in
-      gateway?.sync(providers)
+    installed.agent?.models = installed.aiProviders
+    installed.translate?.models = installed.aiProviders
+    // 提供商读取失败不代表清空模型。暂停网关，避免改写用户的接管配置。
+    if let source = installed.aiProviders {
+      source.changed = { [weak gateway = installed.aiGateway] in gateway?.sync($0) }
+      installed.aiGateway?.sync(source.providers)
     }
-    installed.aiGateway.sync(installed.aiProviders.providers)
-    catalog = installed.all.map(\.tool)
+    services = installed.all.filter { installed.aiProviders != nil || $0.tool.id != "ai-gateway" }
+    catalog = services.map(\.tool)
     engine = Self.makeEngine(installed, catalog)
-    panel = Panel(tools: catalog, provider: Self.provider(engine))
+    let desktop = Desktop(directory: root, live: live)
+    panel = Panel(
+      tools: catalog,
+      onShow: { [weak search = installed.search, weak updates = installed.settings.updates] panel in
+        guard desktop.live else { return }
+        search?.refresh(panel)
+        if desktop.production { updates?.poll() }
+      }, provider: Self.provider(engine))
     panel.pasteboard = board
     shortcuts =
       [Shortcut("home", "Alt+Space")]
       + catalog.sorted { $0.order < $1.order }.compactMap(\.shortcut)
     precondition(Set(tools.map(\.order)).count == tools.count, "工具顺序重复")
     panel.onDismiss = { [weak self] in self?.engine.clearCache() }
-    let desktop = Desktop(directory: root, live: live)
     panel.keys.configure(
       shortcuts, panel: panel, values: installed.settings.shortcuts, automatic: desktop.production
     ) { [weak settings = installed.settings] in settings?.shortcuts = $0 }
-    for service in installed.all { service.connect(panel, desktop: desktop) }
-    installed.systemStatus.setMenuVisible(live && installed.settings.menuVisible)
+    for service in services { service.connect(panel, desktop: desktop) }
+    installed.systemStatus?.setMenuVisible(live && installed.settings.menuVisible)
     installed.settings.change = { [weak self] in
       guard let self else { return }
       if settings.english != Language.english {
         Language.english = settings.english
-        catalog = installed.all.map(\.tool)
+        catalog = services.map(\.tool)
         engine = Self.makeEngine(self.installed, catalog)
         panel.updateTools(catalog, provider: Self.provider(engine))
       }
       if !live { panel.appearance = NSAppearance(named: settings.theme == 2 ? .darkAqua : .aqua) }
-      self.installed.systemStatus.setMenuVisible(live && settings.menuVisible)
+      self.installed.systemStatus?.setMenuVisible(live && settings.menuVisible)
       onPreferences?()
     }
   }
@@ -76,12 +90,15 @@ import Launcher
   private static func provider(_ engine: Engine) -> Provider {
     { input, ticket, english in engine.query(input: input, ticket: ticket, english: english) }
   }
-  func finish() {
-    guard !stopped else { return }
+  func finish() -> Task<Void, Never>? {
+    guard !stopped else { return nil }
     stopped = true
     panel.keys.stop()
     panel.dismiss()
-    for service in installed.all.reversed() { service.finish() }
+    let pending = services.reversed().compactMap { $0.finish() }
+    return Task {
+      for task in pending { await task.value }
+    }
   }
 }
 

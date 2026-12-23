@@ -67,7 +67,44 @@ impl OutputFormat {
     }
 }
 
-/// 转码参数（前端传入）。
+impl VideoMode {
+    // 顺序就是菜单顺序。旧偏好里不兼容的格式回到第一项。
+    pub fn formats(self) -> &'static [OutputFormat] {
+        use OutputFormat::*;
+        match self {
+            Self::Compress => &[Mp4, Mov, Mkv],
+            Self::Convert => &[Mp4, Mov, Mkv, Webm, Gif],
+            Self::ExtractAudio => &[M4a, Mp3],
+        }
+    }
+
+    pub fn action_label(self) -> &'static str {
+        match self {
+            Self::ExtractAudio => "audio",
+            Self::Compress => "compressed",
+            Self::Convert => "converted",
+        }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct VideoFormat {
+    pub id: String,
+    pub value: OutputFormat,
+}
+
+#[uniffi::export]
+pub fn video_formats(mode: VideoMode) -> Vec<VideoFormat> {
+    mode.formats()
+        .iter()
+        .map(|&value| VideoFormat {
+            id: value.as_str().into(),
+            value,
+        })
+        .collect()
+}
+
+/// 转码参数。
 #[derive(uniffi::Record, Debug, Clone)]
 pub struct EncodeParams {
     pub mode: VideoMode,
@@ -116,17 +153,13 @@ pub fn build_ffmpeg_args(
     match params.mode {
         VideoMode::ExtractAudio => {
             args.push("-vn".into());
-            match params.format {
-                OutputFormat::Mp3 => {
-                    args.extend(["-c:a".into(), "libmp3lame".into()]);
-                    args.extend(audio_bitrate(params.quality, false));
-                }
-                _ => {
-                    // m4a 默认
-                    args.extend(["-c:a".into(), "aac".into()]);
-                    args.extend(audio_bitrate(params.quality, false));
-                }
-            }
+            let codec = if params.format == OutputFormat::Mp3 {
+                "libmp3lame"
+            } else {
+                "aac"
+            };
+            args.extend(["-c:a".into(), codec.into()]);
+            args.extend(audio_bitrate(params.quality, false));
         }
         _ if params.format.is_gif() => {
             // 两遍 palette 简化为单滤镜链（palettegen+paletteuse）
@@ -253,52 +286,18 @@ fn vp9_quality(q: Quality) -> Vec<String> {
     ]
 }
 
-fn audio_bitrate(q: Quality, compress: bool) -> Vec<String> {
-    let br = if compress {
-        match q {
-            Quality::High => "128k",
-            Quality::Balanced => "96k",
-            Quality::Small => "64k",
-        }
-    } else {
-        match q {
-            Quality::High => "192k",
-            Quality::Balanced => "128k",
-            Quality::Small => "96k",
-        }
-    };
-    vec!["-b:a".into(), br.into()]
-}
-
-/// 输出文件 stem 后缀（动作标签）。
-pub fn action_label(mode: VideoMode, _format: OutputFormat) -> &'static str {
-    match mode {
-        VideoMode::ExtractAudio => "audio",
-        VideoMode::Compress => "compressed",
-        VideoMode::Convert => "converted",
+#[uniffi::export]
+pub fn video_audio_kbps(quality: Quality, compress: bool) -> u16 {
+    match (quality, compress) {
+        (Quality::High, false) => 192,
+        (Quality::High, true) | (Quality::Balanced, false) => 128,
+        (Quality::Balanced, true) | (Quality::Small, false) => 96,
+        (Quality::Small, true) => 64,
     }
 }
 
-/// 根据模式解析最终扩展名。
-pub fn resolve_format(mode: VideoMode, format: OutputFormat) -> OutputFormat {
-    match mode {
-        VideoMode::ExtractAudio => {
-            if format.is_audio_only() {
-                format
-            } else {
-                OutputFormat::M4a
-            }
-        }
-        VideoMode::Compress => {
-            // 压缩默认容器 mp4
-            if format.is_audio_only() || format.is_gif() {
-                OutputFormat::Mp4
-            } else {
-                format
-            }
-        }
-        VideoMode::Convert => format,
-    }
+fn audio_bitrate(q: Quality, compress: bool) -> [String; 2] {
+    ["-b:a".into(), format!("{}k", video_audio_kbps(q, compress))]
 }
 
 #[cfg(test)]
@@ -406,25 +405,61 @@ mod tests {
 
     #[test]
     fn action_labels() {
-        assert_eq!(
-            action_label(VideoMode::Compress, OutputFormat::Mp4),
-            "compressed"
-        );
-        assert_eq!(
-            action_label(VideoMode::ExtractAudio, OutputFormat::M4a),
-            "audio"
-        );
-        assert_eq!(
-            action_label(VideoMode::Convert, OutputFormat::Gif),
-            "converted"
-        );
+        assert_eq!(VideoMode::Compress.action_label(), "compressed");
+        assert_eq!(VideoMode::ExtractAudio.action_label(), "audio");
+        assert_eq!(VideoMode::Convert.action_label(), "converted");
     }
 
     #[test]
     fn resolve_format_extract_defaults_m4a() {
-        assert_eq!(
-            resolve_format(VideoMode::ExtractAudio, OutputFormat::Mp4),
-            OutputFormat::M4a
-        );
+        let formats = VideoMode::ExtractAudio.formats();
+        assert!(!formats.contains(&OutputFormat::Mp4));
+        assert_eq!(formats[0], OutputFormat::M4a);
+    }
+
+    #[test]
+    fn audio_rates_match_extract_and_compression_presets() {
+        for (quality, standard, compressed) in [
+            (Quality::High, "192k", "128k"),
+            (Quality::Balanced, "128k", "96k"),
+            (Quality::Small, "96k", "64k"),
+        ] {
+            assert_eq!(audio_bitrate(quality, false), ["-b:a", standard]);
+            assert_eq!(audio_bitrate(quality, true), ["-b:a", compressed]);
+        }
+    }
+
+    #[test]
+    fn every_menu_format_uses_the_matching_codec_and_hardware_policy() {
+        use OutputFormat::*;
+        for mode in [
+            VideoMode::Compress,
+            VideoMode::Convert,
+            VideoMode::ExtractAudio,
+        ] {
+            for VideoFormat { id, value } in video_formats(mode) {
+                let mut settings = params(mode, value);
+                for prefer in [true, false] {
+                    settings.prefer_hardware = prefer;
+                    let output = format!("out.{id}");
+                    let (args, hardware) = build_ffmpeg_args("in.mp4", &output, &settings, false);
+                    let codec = match value {
+                        M4a => "aac",
+                        Mp3 => "libmp3lame",
+                        Webm => "libvpx-vp9",
+                        Gif => "palettegen",
+                        Mp4 | Mov | Mkv if prefer => "h264_videotoolbox",
+                        Mp4 | Mov | Mkv => "libx264",
+                    };
+                    assert_eq!(args.last(), Some(&output));
+                    assert_eq!(hardware, codec == "h264_videotoolbox");
+                    assert!(args.iter().any(|arg| arg.contains(codec)), "{mode:?} {id}");
+                    assert_eq!(
+                        args.iter().any(|arg| arg == "-vn"),
+                        mode == VideoMode::ExtractAudio
+                    );
+                }
+            }
+        }
     }
 }

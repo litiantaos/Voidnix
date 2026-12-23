@@ -16,22 +16,15 @@ pub struct DeepseekBalanceResult {
 }
 
 /// 从 Chat Completions 兼容 endpoint 推出 balance URL：`{scheme}://{host[:port]}/user/balance`。
-fn deepseek_balance_url(endpoint: &str) -> String {
-    let ep = endpoint.trim().trim_end_matches('/');
-    if ep.is_empty() {
-        return "https://api.deepseek.com/user/balance".into();
-    }
-    // 去掉 path，只留 origin（无 url crate 依赖）
-    let without_query = ep.split(['?', '#']).next().unwrap_or(ep);
-    if let Some(scheme_sep) = without_query.find("://") {
-        let rest = &without_query[scheme_sep + 3..];
-        let hostport = rest.split('/').next().unwrap_or(rest);
-        if !hostport.is_empty() {
-            let scheme = &without_query[..scheme_sep];
-            return format!("{scheme}://{hostport}/user/balance");
-        }
-    }
-    "https://api.deepseek.com/user/balance".into()
+fn deepseek_balance_url(endpoint: &str) -> Result<reqwest::Url, String> {
+    let mut url = crate::http::validate_url(if endpoint.trim().is_empty() {
+        "https://api.deepseek.com"
+    } else {
+        endpoint
+    })?;
+    url.set_path("/user/balance");
+    url.set_query(None);
+    Ok(url)
 }
 
 pub async fn query(api_key: String, endpoint: String) -> Result<DeepseekBalanceResult, String> {
@@ -39,9 +32,7 @@ pub async fn query(api_key: String, endpoint: String) -> Result<DeepseekBalanceR
     if key.is_empty() {
         return Err("API Key 为空".into());
     }
-    let url = deepseek_balance_url(&endpoint);
-    // 首跳 SSRF 门禁（与 http_get / LLM 路径一致；endpoint 用户可控）
-    crate::http::validate_url(&url)?;
+    let url = deepseek_balance_url(&endpoint)?;
     let mut headers = reqwest::header::HeaderMap::new();
     if let Ok(v) = reqwest::header::HeaderValue::from_str(&format!("Bearer {key}")) {
         headers.insert(reqwest::header::AUTHORIZATION, v);
@@ -51,7 +42,7 @@ pub async fn query(api_key: String, endpoint: String) -> Result<DeepseekBalanceR
         reqwest::header::HeaderValue::from_static("application/json"),
     );
 
-    let (status, text) = super::fetch_text(crate::http::client(), &url, headers).await?;
+    let (status, text) = super::fetch_text(crate::http::client(), url, headers).await?;
     let body: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| format!("解析响应失败: {e}"))?;
 
@@ -135,17 +126,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn invalid_balance_origin_never_falls_back_to_another_host() {
+        for raw in [
+            "invalid",
+            "https://localhost:8080",
+            "https://user@example.com",
+        ] {
+            assert!(deepseek_balance_url(raw).is_err());
+        }
+    }
+
+    #[test]
     fn balance_url_derives_origin() {
         assert_eq!(
-            deepseek_balance_url("https://api.deepseek.com/v1"),
+            deepseek_balance_url("https://api.deepseek.com/v1")
+                .unwrap()
+                .as_str(),
             "https://api.deepseek.com/user/balance"
         );
         assert_eq!(
-            deepseek_balance_url("https://proxy.example.com:8443/chat/v1?q=1"),
+            deepseek_balance_url("https://proxy.example.com:8443/chat/v1?q=1")
+                .unwrap()
+                .as_str(),
             "https://proxy.example.com:8443/user/balance"
         );
         assert_eq!(
-            deepseek_balance_url("  "),
+            deepseek_balance_url("  ").unwrap().as_str(),
             "https://api.deepseek.com/user/balance"
         );
     }

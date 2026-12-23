@@ -3,11 +3,17 @@ import Bindings
 import Launcher
 
 @MainActor package final class Feature: NativeExtension {
+  // .ts 也可能是 TypeScript 源码，访达不主动推荐视频处理。
+  static let fileTypes = FileTypes([
+    "mp4", "m4v", "mov", "avi", "mkv", "wmv", "flv", "webm", "ts", "mts", "m2ts", "3gp", "mpg",
+    "mpeg",
+  ]) { _, ext in ext != "ts" }
   let options: Document<VideoOptions>
   let service: VideoService
   weak var panel: Panel?
   weak var page: VideoPage?
   var editor: ClipWindow?
+  private var closingEditor: Task<Void, Never>?
   private(set) var inputs = [URL]()
   private(set) var metadata = [URL: VideoMeta]()
   private(set) var status: VideoCoreStatus?
@@ -29,8 +35,8 @@ import Launcher
   var busy: Bool { phase != .idle && phase != .installing }
   var ready: Bool { status?.available == true && phase != .installing }
 
-  package init(directory: URL) throws {
-    options = try Document(directory.appendingPathComponent("config.json"), initial: VideoOptions())
+  package init(directory: URL) async throws {
+    options = try await Document(preferences: directory, initial: VideoOptions())
     var config = options.value
     config.normalize()
     if config != options.value { options.value = config }
@@ -38,7 +44,10 @@ import Launcher
   }
   package func connect(_ panel: Panel, desktop: Desktop) {
     self.panel = panel
-    options.failure = { [weak panel] reason in panel?.message(reason, error: true) }
+    panel.watch(options) { [weak self] in
+      self?.options.value.normalize()
+      self?.page?.refresh()
+    }
   }
   package var tool: Tool {
     Tool(
@@ -49,6 +58,7 @@ import Launcher
         "convert",
       ],
       height: .fit,
+      fileTypes: Self.fileTypes,
       receive: { [self] panel, screen, transfer in
         guard case .files(let files) = transfer, !files.isEmpty else { return .reject }
         if screen == "clip" {
@@ -159,17 +169,27 @@ import Launcher
         panel?.message(message, error: error, seconds: error ? 4 : 2)
       }
     self.editor = editor
-    editor.closed = { [weak self] in self?.editor = nil }
+    editor.closed = { [weak self] job in
+      self?.editor = nil
+      guard let job else { return }
+      self?.closingEditor = Task { [previous = self?.closingEditor] in
+        await job.shutdown()
+        await previous?.value
+      }
+    }
     panel?.dismiss()
     editor.load(files)
   }
-  package func finish() {
+  package func finish() -> Task<Void, Never>? {
     opening?.cancel()
     checking?.cancel()
     probing?.cancel()
     runner?.cancel()
-    task?.shutdown()
-    options.finish()
     editor?.finish()
+    guard let task else { return closingEditor }
+    return Task { [closingEditor] in
+      await task.shutdown()
+      await closingEditor?.value
+    }
   }
 }

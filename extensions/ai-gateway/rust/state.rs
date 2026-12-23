@@ -1,39 +1,103 @@
-//! 网关排障日志不记录 Key 和请求正文。
+//! 排障日志只接受固定事件和数值，绝不接收请求、响应或配置中的文本。
 use super::server::Gateway;
 use super::usage::now_ms;
+use crate::runtime::{lock_or_recover, storage::append_private};
+use std::fmt;
+
+pub(super) const LOG_NAME: &str = "gateway.log";
+const LOG_LIMIT: u64 = 512 * 1024;
+
+pub(super) enum Event {
+    MissingModel,
+    UnknownModel,
+    MissingEndpoint,
+    ModelConflict,
+    Network,
+    Upstream {
+        status: u16,
+        quota: bool,
+    },
+    Retry {
+        status: u16,
+        round: u32,
+        wait_secs: u64,
+    },
+    Forward(u16),
+    TooLong,
+    Replay(u16),
+    Exhausted,
+    IncompleteStream,
+}
+
+impl fmt::Display for Event {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingModel => f.write_str("route missing_model"),
+            Self::UnknownModel => f.write_str("route unknown_model"),
+            Self::MissingEndpoint => f.write_str("route missing_endpoint"),
+            Self::ModelConflict => f.write_str("route model_conflict"),
+            Self::Network => f.write_str("net"),
+            Self::Upstream { status, quota } => write!(f, "upstream {status} quota={quota}"),
+            Self::Retry {
+                status,
+                round,
+                wait_secs,
+            } => {
+                write!(f, "retry {status} round={round} wait={wait_secs}s")
+            }
+            Self::Forward(status) => write!(f, "errpass {status}"),
+            Self::TooLong => f.write_str("toolong"),
+            Self::Replay(status) => write!(f, "replay {status}"),
+            Self::Exhausted => f.write_str("exhaust"),
+            Self::IncompleteStream => f.write_str("tail incomplete"),
+        }
+    }
+}
 
 impl Gateway {
-    /// 排障日志:数据目录 gateway.log,行式追加(epoch 毫秒 + 类别 + 详情,`date -r 秒`
-    /// 可转)。只记异常路径(路由失败/上游错误/网络错误/Key 耗尽),成功请求零记录;
-    /// 不含 Key 明文与请求体;超 512KB 整文件重置(自旋转);新建即 0600(数据目录密级
-    /// 统一)。Gateway 方法而非自由函数:调用方(proxy/guard)手握实例,测试装配的
-    /// bare 实例同样可写日志,不绕道全局静态
-    pub(super) fn log_gateway(&self, kind: &str, detail: &str) {
-        let Some(dir) = self.log_dir.read().unwrap().clone() else {
-            return;
-        };
-        let _guard = self.log_lock.lock().unwrap();
-        let path = dir.join("gateway.log");
-        let line = format!("[{}] {kind} {detail}\n", now_ms());
-        let created = !path.exists();
-        use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-        {
-            if f.metadata().map(|m| m.len()).unwrap_or(0) > 512 * 1024 {
-                let _ = std::fs::write(&path, &line);
-            } else {
-                let _ = f.write_all(line.as_bytes());
-            }
+    /// 同一网关串行追加。日志不可用时仍正常转发请求。
+    pub(super) fn log_gateway(&self, event: Event) {
+        if let Some(dir) = lock_or_recover(&self.log_dir).as_ref() {
+            let line = format!("[{}] {event}\n", now_ms());
+            let _ = append_private(&dir.join(LOG_NAME), line.as_bytes(), LOG_LIMIT);
         }
-        if created {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::MetadataExt;
+
+    #[test]
+    fn concurrent_entries_rotate_only_above_limit_on_the_same_private_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let gateway = Gateway::bare();
+        *lock_or_recover(&gateway.log_dir) = Some(dir.path().to_owned());
+        let path = dir.path().join(LOG_NAME);
+        gateway.log_gateway(Event::MissingModel);
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        let meta = file.metadata().unwrap();
+        assert_eq!(meta.mode() & 0o777, 0o600);
+        file.set_len(LOG_LIMIT).unwrap();
+        gateway.log_gateway(Event::Network);
+        assert!(file.metadata().unwrap().len() > LOG_LIMIT);
+
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..16 {
+                        gateway.log_gateway(Event::Replay(429));
+                    }
+                });
             }
-        }
+        });
+        assert_eq!(path.metadata().unwrap().ino(), meta.ino());
+        let log = fs::read_to_string(path).unwrap();
+        assert_eq!(log.lines().count(), 64);
+        assert!(log
+            .lines()
+            .all(|s| s.starts_with('[') && s.ends_with("] replay 429")));
     }
 }

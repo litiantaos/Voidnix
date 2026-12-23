@@ -1,137 +1,96 @@
-//! Agent loop runner —— 后台 task 主循环。
-//!
-//! 数据流：
-//! ```
-//! loop {
-//!   stream_chat_request(messages, tools) → outcome
-//!   match outcome {
-//!     Text(s)     → emit Completed, break
-//!     ToolCalls(c) 预算内   → for each call {
-//!                              execute tool; scrub output; emit ToolResult
-//!                              append tool message to history
-//!                            }
-//!                            continue
-//!     ToolCalls(c) 预算耗尽 → 丢弃这批调用；emit ToolTurnsExhausted
-//!                            → 不带工具再请求一轮（收尾回答）
-//!                            → emit Completed, break
-//!   }
-//! }
-//! ```
+//! 每次 AgentJob 通过事件通道返回文本和工具进度。
+//! 工具结果脱敏后加入下一轮上下文。轮次耗尽时只再请求一次无工具的收尾回答。
 
 use std::sync::Arc;
 
 use tokio::select;
 use tokio::sync::mpsc;
-use tokio_util::sync::CancellationToken;
 
-use crate::extensions::agent::engine::cancellation::SessionRegistry;
-use crate::extensions::agent::engine::tool_registry::ToolRegistry;
-use crate::extensions::agent::engine::AgentEvent;
-use crate::runtime::llm::parser::FinalizedToolCall;
-use crate::runtime::llm::{self, LlmMessage, LlmToolCall, StreamConfig};
-
-use super::secret_scrub::scrub_secret;
+use super::{
+    cancellation::Session,
+    secret_scrub::scrub_secret,
+    tool_registry::{ToolRegistry, ToolResult},
+    AgentEvent,
+};
+use crate::ai::{self, FinalizedToolCall, LlmMessage, LlmToolCall, StreamConfig};
 
 /// Agent loop 的输入配置。
 pub struct LoopInput {
-    pub endpoint: String,
+    pub endpoint: reqwest::Url,
     pub api_key: String,
     pub model: String,
     pub messages: Vec<LlmMessage>,
-    /// system prompt（前端 config 直传，空串则不注入 system 消息）。
+    /// 会话未提供 system 消息时使用的提示词。
     pub system_prompt: String,
     /// 单次 agent run 的最多工具调用轮次（防失控）。收尾回答轮不计；
     /// 预算耗尽后不再执行新的工具调用，改为不带工具收尾作答。
     pub max_turns: usize,
-    pub tools_schema: Vec<serde_json::Value>,
-    pub tool_registry: Arc<ToolRegistry>,
+    pub tool_registry: ToolRegistry,
     pub channel: mpsc::Sender<AgentEvent>,
-    pub cancel: CancellationToken,
-    /// 会话 id（审批决策通道挂到 SessionRegistry 的键）。
-    pub session_id: String,
-    /// 会话注册中心（审批回填；cheap clone）。
-    pub sessions: SessionRegistry,
+    pub session: Arc<Session>,
     /// 需审批工具（run_command）执行前等用户放行（设置「免审批」= false）。
     pub require_approval: bool,
 }
 
-/// 主循环。所有错误通过 `AgentEvent::Error` 推给前端后退出。
+/// 接收端关闭时停止处理，结束时释放会话持有的任务和待审批请求。
 pub async fn run_loop(mut input: LoopInput) {
-    if let Err(e) = run_loop_inner(&mut input).await {
-        let _ = input.channel.send(AgentEvent::Error { message: e }).await;
+    let channel = input.channel.clone();
+    select! {
+        biased;
+        _ = channel.closed() => {}
+        result = run_loop_inner(&mut input) => {
+            if let Err(message) = result {
+                let _ = channel.send(AgentEvent::Error { message }).await;
+            }
+        }
     }
+    input.session.finish();
 }
 
 async fn run_loop_inner(input: &mut LoopInput) -> Result<(), String> {
     let mut messages = std::mem::take(&mut input.messages);
 
-    // 注入 system prompt（前端 config 直传，空串跳过）
-    // 仅当用户消息里没有自己的 system 消息时注入（避免重复）
-    let has_system = messages
-        .first()
-        .map(|m| m.role == "system")
-        .unwrap_or(false);
-    if !has_system {
-        let sys = input.system_prompt.trim();
-        if !sys.is_empty() {
-            messages.insert(0, LlmMessage::system(sys.to_string()));
-        }
+    let sys = input.system_prompt.trim();
+    if !sys.is_empty() && !messages.first().is_some_and(|m| m.role == "system") {
+        messages.insert(0, LlmMessage::system(sys));
     }
 
-    // 安全校验：endpoint/model/key 在单次 run 内不变，循环外一次校验
-    let safe_endpoint = llm::validate_ai_request(&input.endpoint, &input.model, &input.api_key)?;
-    // tools_schema 循环内不变，循环外克隆一次
-    let tools_schema = input.tools_schema.clone();
+    let tools = input.tool_registry.collect_tools_schema();
     // 已执行的工具轮数（只有「响应含 tool_calls 且已执行」才计数，收尾回答轮不计）
     let mut tool_rounds = 0usize;
 
     loop {
         // 每轮开头检查 cancel
-        if input.cancel.is_cancelled() {
+        if input.session.token.is_cancelled() {
             return Ok(());
         }
 
         let trimmed = super::trim::trim_conversation(&messages);
-        let outcome = stream_round(input, &safe_endpoint, &trimmed, Some(&tools_schema)).await?;
+        let outcome = stream_round(input, &trimmed, Some(&tools)).await?;
 
         // 取消检查（stream 期间可能被 cancel）
-        if input.cancel.is_cancelled() {
+        if input.session.token.is_cancelled() {
             return Ok(());
         }
 
         // 无 tool_calls：本轮结束
         if outcome.tool_calls.is_empty() {
-            // 把 assistant 文本消息塞进历史（保持完整上下文）
-            if !outcome.full_text.is_empty() {
-                messages.push(LlmMessage::assistant(outcome.full_text.clone()));
-            }
             let _ = input.channel.send(AgentEvent::Completed).await;
             return Ok(());
         }
 
         // 预算耗尽：丢弃这批新的 tool_calls（不执行、不落历史），改为无工具收尾轮
         if tool_rounds >= input.max_turns {
-            return wrap_up_exhausted(input, &messages, &safe_endpoint).await;
+            return wrap_up_exhausted(input, &messages).await;
         }
         tool_rounds += 1;
 
-        // 有 tool_calls：先把 assistant 消息（含 tool_calls）塞进历史
-        let tool_calls_llm: Vec<LlmToolCall> =
-            outcome.tool_calls.iter().map(LlmToolCall::from).collect();
-        messages.push(LlmMessage {
-            role: "assistant".into(),
-            content: if outcome.full_text.is_empty() {
-                None
-            } else {
-                Some(outcome.full_text)
-            },
-            tool_calls: Some(tool_calls_llm),
-            tool_call_id: None,
-        });
+        let calls = outcome.tool_calls.iter().map(LlmToolCall::from).collect();
+        messages.push(LlmMessage::assistant_with_tools(outcome.full_text, calls));
 
         // 逐个处理 tool_call
-        for call in &outcome.tool_calls {
-            if input.cancel.is_cancelled() {
+        for call in outcome.tool_calls {
+            if input.session.token.is_cancelled() {
                 return Ok(());
             }
             process_tool_call(input, &mut messages, call).await;
@@ -139,18 +98,17 @@ async fn run_loop_inner(input: &mut LoopInput) -> Result<(), String> {
     }
 }
 
-/// 发一轮流式请求（text / reasoning 增量直接推前端）。
+/// 文本和推理增量通过同一事件通道交给 AgentJob。
 /// `tools = None` 即「无工具轮」——模型只能产出文本，用于预算耗尽后的收尾。
 async fn stream_round(
     input: &LoopInput,
-    endpoint: &str,
     messages: &[LlmMessage],
     tools: Option<&[serde_json::Value]>,
-) -> Result<llm::StreamOutcome, String> {
+) -> Result<ai::StreamOutcome, String> {
     let channel = &input.channel;
-    llm::stream_chat_request(
+    ai::stream_chat_request(
         StreamConfig {
-            endpoint,
+            endpoint: &input.endpoint,
             api_key: &input.api_key,
             model: &input.model,
             messages,
@@ -172,12 +130,8 @@ async fn stream_round(
 
 /// 工具轮次预算耗尽后的收尾轮：不再下发工具，让模型基于已有工具结果直接作答。
 /// 正常以 `Completed` 收尾（不按错误终止）；收尾指令仅本次请求可见，不落会话历史。
-async fn wrap_up_exhausted(
-    input: &LoopInput,
-    messages: &[LlmMessage],
-    endpoint: &str,
-) -> Result<(), String> {
-    if input.cancel.is_cancelled() {
+async fn wrap_up_exhausted(input: &LoopInput, messages: &[LlmMessage]) -> Result<(), String> {
+    if input.session.token.is_cancelled() {
         return Ok(());
     }
 
@@ -194,9 +148,9 @@ async fn wrap_up_exhausted(
     final_messages.push(LlmMessage::user(exhausted_prompt(input.max_turns)));
     let trimmed = super::trim::trim_conversation(&final_messages);
 
-    let outcome = stream_round(input, endpoint, &trimmed, None).await?;
+    let outcome = stream_round(input, &trimmed, None).await?;
 
-    if input.cancel.is_cancelled() {
+    if input.session.token.is_cancelled() {
         return Ok(());
     }
 
@@ -223,18 +177,14 @@ fn exhausted_prompt(rounds: usize) -> String {
 
 /// 处理单个 tool_call：执行 → 回灌结果。
 async fn process_tool_call(
-    input: &mut LoopInput,
+    input: &LoopInput,
     messages: &mut Vec<LlmMessage>,
-    call: &FinalizedToolCall,
+    call: FinalizedToolCall,
 ) {
-    // H14：args 经 scrub_secret 后再 emit 给前端，避免 LLM 在 ToolCallArgs
-    // 中复述用户 secret（UI v-html 渲染）。call.arguments 是 LLM 构造的 JSON，
-    // secret 不应出现于此；若出现则可能是 prompt injection 复述，打码更安全。
-    let scrubbed_args = scrub_secret(&call.arguments.to_string()).into_owned();
-    let scrubbed_args_value: serde_json::Value =
-        serde_json::from_str(&scrubbed_args).unwrap_or(serde_json::Value::Null);
+    // 模型可能在参数中复述密钥。展示与审批使用脱敏后的 JSON，执行工具保留原值。
+    let args = serde_json::from_str(&scrub_secret(&call.arguments.to_string()))
+        .unwrap_or(serde_json::Value::Null);
 
-    // emit 工具调用开始事件
     let _ = input
         .channel
         .send(AgentEvent::ToolCallStart {
@@ -246,96 +196,71 @@ async fn process_tool_call(
         .channel
         .send(AgentEvent::ToolCallArgs {
             id: call.id.clone(),
-            args: scrubbed_args_value.clone(),
+            args,
         })
         .await;
 
-    // 查找工具
-    let Some(tool) = input.tool_registry.find(&call.name) else {
-        let msg = format!("未知工具：{}", call.name);
-        let _ = input
-            .channel
-            .send(AgentEvent::ToolResult {
-                id: call.id.clone(),
-                ok: false,
-                output: msg.clone(),
-            })
-            .await;
-        messages.push(LlmMessage::tool_result(&call.id, msg));
+    let id = call.id.clone();
+    let Some(result) = invoke_tool(input, call).await else {
         return;
     };
-
-    // 审批门：需审批工具在执行点前等用户放行（防 prompt 注入执行恶意命令）。
-    // 决策经 SessionRegistry 上的 oneshot 回填；abort / 会话移除时 sender drop
-    // → rx err 表示审批已失效，不能把通道关闭当成用户明确拒绝。
-    if input.require_approval && tool.requires_approval() {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        input
-            .sessions
-            .register_approval(&input.session_id, &call.id, tx);
-        let _ = input
-            .channel
-            .send(AgentEvent::ApprovalRequest {
-                id: call.id.clone(),
-            })
-            .await;
-        // 取消终止整个会话，只有明确选择拒绝才回送工具失败。
-        let approved = select! {
-            biased;
-            _ = input.cancel.cancelled() => return,
-            // cancel 可能发生在同一次 poll 的两个分支之间；此时 rx 先观察到关闭。
-            r = rx => match r {Ok(approved)=>approved, Err(_)=>return},
-        };
-        if !approved {
-            let msg = "用户拒绝了本次命令执行。不要原样重试该命令，请改用其他方式或向用户说明。"
-                .to_string();
-            let _ = input
-                .channel
-                .send(AgentEvent::ToolResult {
-                    id: call.id.clone(),
-                    ok: false,
-                    output: msg.clone(),
-                })
-                .await;
-            messages.push(LlmMessage::tool_result(&call.id, msg));
-            return;
-        }
-    }
-
-    // 执行工具（取消感知：abort 时 drop future，run_command 的 kill_on_drop 终结子进程）
-    let result = select! {
-        biased;
-        _ = input.cancel.cancelled() => return,
-        r = tool.call(call.arguments.clone()) => r,
-    };
-
-    // 净化输出（防 secret 泄露给 LLM）
-    let scrubbed = scrub_secret(&result.output).into_owned();
-
+    // 界面和下一轮模型请求使用同一份脱敏结果，包括未知工具与用户拒绝。
+    let output = scrub_secret(&result.output).into_owned();
     let _ = input
         .channel
         .send(AgentEvent::ToolResult {
-            id: call.id.clone(),
+            id: id.clone(),
             ok: result.ok,
-            output: scrubbed.clone(),
+            output: output.clone(),
         })
         .await;
+    messages.push(LlmMessage::tool_result(id, output));
+}
 
-    // 回灌给 LLM
-    messages.push(LlmMessage::tool_result(&call.id, scrubbed));
+/// 只有实际执行或明确失败才回传结果。取消和审批通道关闭都结束等待。
+async fn invoke_tool(input: &LoopInput, call: FinalizedToolCall) -> Option<ToolResult> {
+    let Some(tool) = input.tool_registry.find(&call.name) else {
+        return Some(ToolResult::err(format!("未知工具：{}", call.name)));
+    };
+
+    if input.require_approval && tool.requires_approval() {
+        let rx = input.session.approval(&call.id);
+        input
+            .channel
+            .send(AgentEvent::ApprovalRequest { id: call.id })
+            .await
+            .ok()?;
+        let approved = select! {
+            biased;
+            _ = input.session.token.cancelled() => return None,
+            result = rx => result.ok()?,
+        };
+        if !approved {
+            return Some(ToolResult::err(
+                "用户拒绝了本次命令执行。不要原样重试该命令，请改用其他方式或向用户说明。",
+            ));
+        }
+    }
+
+    select! {
+        biased;
+        _ = input.session.token.cancelled() => None,
+        result = tool.call(call.arguments) => Some(result),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::extensions::agent::engine::tool_registry::{AgentTool, ToolRegistry, ToolResult};
+    use crate::extensions::agent::engine::tool_registry::AgentTool;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
-    use tokio_util::sync::CancellationToken;
 
-    /// 假工具：只计数，用于断言预算内实际执行次数。
+    const SAMPLE_HEADER: &str = "Bearer sample_for_redaction_tests";
+
+    /// 使用合成参数检查执行次数与原始入参。
     struct FakeTool {
         calls: Arc<AtomicUsize>,
     }
@@ -344,6 +269,10 @@ mod tests {
     impl AgentTool for FakeTool {
         fn name(&self) -> &'static str {
             "fake_tool"
+        }
+
+        fn requires_approval(&self) -> bool {
+            true
         }
 
         fn schema(&self) -> serde_json::Value {
@@ -357,7 +286,10 @@ mod tests {
             })
         }
 
-        async fn call(&self, _args: serde_json::Value) -> ToolResult {
+        async fn call(&self, args: serde_json::Value) -> ToolResult {
+            if args.get("cmd").is_some() {
+                assert_eq!(args["args"], serde_json::json!(["sample", SAMPLE_HEADER]));
+            }
             self.calls.fetch_add(1, Ordering::SeqCst);
             ToolResult::ok("fake result")
         }
@@ -481,36 +413,123 @@ mod tests {
         }
     }
 
-    async fn run_loop_with(script: Vec<Script>, max_turns: usize) -> Harness {
-        let (endpoint, requests) = spawn_server(script).await;
-        let calls = Arc::new(AtomicUsize::new(0));
+    fn fake_input(
+        endpoint: String,
+        max_turns: usize,
+        calls: &Arc<AtomicUsize>,
+    ) -> (LoopInput, mpsc::Receiver<AgentEvent>) {
         let registry = ToolRegistry::new().register(FakeTool {
             calls: calls.clone(),
         });
-        let tools_schema = registry.collect_tools_schema();
-
-        let (channel, mut events) = mpsc::channel(128);
-
-        tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            run_loop(LoopInput {
-                endpoint,
+        let (channel, events) = mpsc::channel(128);
+        (
+            LoopInput {
+                endpoint: ai::validate_ai_request(&endpoint, "m", "k").unwrap(),
                 api_key: "k".into(),
                 model: "m".into(),
                 messages: vec![LlmMessage::user("do it")],
                 system_prompt: "sys".into(),
                 max_turns,
-                tools_schema,
-                tool_registry: Arc::new(registry),
+                tool_registry: registry,
                 channel,
-                cancel: CancellationToken::new(),
-                session_id: "s1".into(),
-                sessions: SessionRegistry::default(),
+                session: Arc::new(Session::new()),
                 require_approval: false,
-            }),
+            },
+            events,
         )
-        .await
-        .expect("loop timed out");
+    }
+
+    #[tokio::test]
+    async fn unknown_tool_reports_one_failure_matching_the_history() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (mut input, mut events) = fake_input("http://localhost/v1".into(), 1, &calls);
+        input.require_approval = true;
+        let mut messages = vec![];
+        let call = FinalizedToolCall {
+            id: "unknown".into(),
+            name: "missing".into(),
+            arguments: serde_json::json!({}),
+        };
+        process_tool_call(&input, &mut messages, call).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].tool_call_id.as_deref(), Some("unknown"));
+        assert_eq!(messages[0].content.as_deref(), Some("未知工具：missing"));
+        assert!(matches!(
+            events.try_recv(),
+            Ok(AgentEvent::ToolCallStart { .. })
+        ));
+        assert!(matches!(
+            events.try_recv(),
+            Ok(AgentEvent::ToolCallArgs { .. })
+        ));
+        assert!(
+            matches!(events.try_recv(), Ok(AgentEvent::ToolResult { id, ok: false, output })
+            if id == "unknown" && Some(output.as_str()) == messages[0].content.as_deref())
+        );
+        assert!(events.is_empty());
+    }
+
+    #[tokio::test]
+    async fn approval_applies_to_both_read_and_write_commands() {
+        for enabled in [true, false] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let (mut input, mut events) = fake_input("http://localhost/v1".into(), 1, &calls);
+            input.require_approval = enabled;
+            let session = input.session.clone();
+            let task = tokio::spawn(async move {
+                let mut messages = vec![];
+                for cmd in ["ls", "touch"] {
+                    let call = FinalizedToolCall {
+                        id: cmd.into(),
+                        name: "fake_tool".into(),
+                        arguments: serde_json::json!({"cmd": cmd, "args":["sample", SAMPLE_HEADER]}),
+                    };
+                    process_tool_call(&input, &mut messages, call).await;
+                }
+            });
+            let mut displayed = vec![];
+            let mut approvals = vec![];
+            let mut results = vec![];
+            while let Some(event) =
+                tokio::time::timeout(std::time::Duration::from_secs(3), events.recv())
+                    .await
+                    .unwrap()
+            {
+                match event {
+                    AgentEvent::ToolCallArgs { id, args } => {
+                        assert_eq!(args["args"], serde_json::json!(["sample", "[REDACTED]"]));
+                        displayed.push(id);
+                    }
+                    AgentEvent::ApprovalRequest { id } => {
+                        assert!(enabled);
+                        assert!(session.respond(&id, id == "ls"));
+                        approvals.push(id);
+                    }
+                    AgentEvent::ToolResult { ok, .. } => results.push(ok),
+                    _ => {}
+                }
+            }
+            task.await.unwrap();
+            assert_eq!(displayed, ["ls", "touch"]);
+            if enabled {
+                assert_eq!(approvals, ["ls", "touch"]);
+            } else {
+                assert!(approvals.is_empty());
+            }
+            assert_eq!(results, [true, !enabled]);
+            assert_eq!(calls.load(Ordering::SeqCst), if enabled { 1 } else { 2 });
+        }
+    }
+
+    async fn run_loop_with(script: Vec<Script>, max_turns: usize) -> Harness {
+        let (endpoint, requests) = spawn_server(script).await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (input, mut events) = fake_input(endpoint, max_turns, &calls);
+
+        tokio::time::timeout(std::time::Duration::from_secs(10), run_loop(input))
+            .await
+            .expect("loop timed out");
 
         let mut captured_events = Vec::new();
         while let Some(event) = events.recv().await {

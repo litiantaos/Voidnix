@@ -25,16 +25,20 @@
         rows.count, document.value.active?.title ?? "", values.count == 3 && Set(values).count == 1
       )
     }
-    package func fixtureSubscriptions(_ enable: Bool) {
+    package func fixtureSubscriptions(_ directory: URL?) throws {
       guard !live, let page else { return }
       let options = Options()
-      if enable {
+      if let directory {
+        let target = Subscription(name: "临时", proxyCount: 1)
         let sub = Subscription(
           name: "本地测试", url: "https://nodes.test.invalid", expiresAt: "2024-01-15T12:30:45.000Z",
           proxyCount: 320, lastError: "模拟网络连接失败")
-        document.value.subscriptions = [
-          sub, Subscription(name: "临时", proxyCount: 1), Subscription(),
-        ]
+        let cache = try directory.appendingPathComponent("subs").privateDirectory()
+        for item in [sub, target] {
+          try "proxies: [{name: test, type: ss}]".write(
+            to: cache.appendingPathComponent(item.id + ".yaml"), atomically: true, encoding: .utf8)
+        }
+        document.value.subscriptions = [sub, target, Subscription()]
         document.value.activeSubscriptionId = sub.id
         document.value.menubarVisible = true
         state.enabled = true
@@ -58,6 +62,8 @@
         core = CoreStatus(
           downloaded: true, version: "v1.19.27", downloading: false, daemonInstalled: false)
         page.render()
+      case "idle":
+        state.running = true
       case "traffic":
         core = CoreStatus(
           downloaded: true, version: "v1.19.27", downloading: false, daemonInstalled: true)

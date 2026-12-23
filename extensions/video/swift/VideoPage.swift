@@ -1,52 +1,28 @@
 import AppKit
 import Bindings
 import Launcher
-import UniformTypeIdentifiers
 
-struct VideoOptions: Codable, Sendable, Equatable {
-  var defaultMode = "compress"
-  var defaultQuality = "balanced"
-  var defaultFormat = "mp4"
-  var defaultScale = "original"
-  var outputDir = ""
-  var preferHardware = true
-  var formats: [String] {
-    switch defaultMode {
-    case "extract-audio": ["m4a", "mp3"]
-    case "convert": ["mp4", "mov", "mkv", "webm", "gif"]
-    default: ["mp4", "mov", "mkv"]
+extension VideoOptions.Mode {
+  fileprivate var title: String {
+    switch value {
+    case .compress: localized("压缩体积", "Compress Size")
+    case .convert: localized("转换格式", "Convert Format")
+    case .extractAudio: localized("提取音频", "Extract Audio")
     }
   }
-  mutating func normalize() {
-    if !["compress", "convert", "extract-audio"].contains(defaultMode) { defaultMode = "compress" }
-    if !formats.contains(defaultFormat) { defaultFormat = formats[0] }
-    if !["high", "balanced", "small"].contains(defaultQuality) { defaultQuality = "balanced" }
-    if !["original", "1080", "720", "480"].contains(defaultScale) { defaultScale = "original" }
-  }
-  var params: EncodeParams {
-    let format: OutputFormat =
-      switch defaultFormat {
-      case "mp3": .mp3
-      case "m4a": .m4a
-      case "mov": .mov
-      case "mkv": .mkv
-      case "webm": .webm
-      case "gif": .gif
-      default: .mp4
+}
+
+extension Quality {
+  fileprivate func title(audio: Bool) -> String {
+    let label =
+      switch self {
+      case .high: localized("高", "High")
+      case .balanced: localized("标准", "Standard")
+      case .small: localized("小体积", "Small")
       }
-    let scale: Bindings.Scale =
-      switch defaultScale {
-      case "1080": .p1080
-      case "720": .p720
-      case "480": .p480
-      default: .original
-      }
-    return EncodeParams(
-      mode: defaultMode == "compress"
-        ? .compress : defaultMode == "convert" ? .convert : .extractAudio,
-      format: format,
-      quality: defaultQuality == "high" ? .high : defaultQuality == "small" ? .small : .balanced,
-      scale: defaultMode == "extract-audio" ? .original : scale, preferHardware: preferHardware)
+    guard audio else { return label }
+    let rate = videoAudioKbps(quality: self, compress: false)
+    return label + localized("（\(rate)k）", " (\(rate)k)")
   }
 }
 
@@ -89,10 +65,6 @@ extension VideoMeta {
     return feature.inputs.prefix(2).map(\.lastPathComponent).joined(separator: " / ")
       + (n > 2 ? " +\(n-2)" : "")
   }
-  private static let extensions = [
-    "mp4", "m4v", "mov", "avi", "mkv", "wmv", "flv", "webm", "ts", "mts", "m2ts", "3gp", "mpg",
-    "mpeg",
-  ]
 
   init(panel: Panel, feature: Feature) {
     self.panel = panel
@@ -113,7 +85,7 @@ extension VideoMeta {
   }
   private func add(_ urls: [URL]) -> Bool {
     guard feature.ready else { return false }
-    return feature.append(urls.filter { Self.extensions.contains($0.pathExtension.lowercased()) })
+    return feature.append(urls.filter(Feature.fileTypes.contains))
   }
   private func choose(_ edit: Bool = false) {
     guard feature.ready else {
@@ -125,8 +97,7 @@ extension VideoMeta {
       return
     }
     guard edit || !feature.busy else { return }
-    panel.chooseFiles(types: Self.extensions.compactMap { UTType(filenameExtension: $0) }) {
-      [weak self] urls in
+    panel.chooseFiles(types: Feature.fileTypes) { [weak self] urls in
       guard let self else { return }
       if edit {
         feature.openEditor(urls)
@@ -231,11 +202,6 @@ extension VideoMeta {
     let o = options
     let general = localized("通用", "General")
     let params = localized("参数", "Parameters")
-    let modes = [
-      ("compress", localized("压缩体积", "Compress Size")),
-      ("convert", localized("转换格式", "Convert Format")),
-      ("extract-audio", localized("提取音频", "Extract Audio")),
-    ]
     func setting(
       _ id: String, _ title: String, _ path: WritableKeyPath<VideoOptions, String>,
       _ values: [(String, String)],
@@ -252,37 +218,31 @@ extension VideoMeta {
       return Item(title, id: id, group: group ?? params, control: button)
     }
 
+    let mode = o.mode
     var items = [
-      setting("mode", localized("模式", "Mode"), \.defaultMode, modes, group: general),
-      source(modes.first(where: { $0.0 == o.defaultMode })?.1 ?? modes[0].1, general),
+      setting(
+        "mode", localized("模式", "Mode"), \.defaultMode,
+        VideoOptions.modes.map { ($0.id, $0.title) }, group: general),
+      source(mode.title, general),
     ]
-    let audio = o.defaultMode == "extract-audio"
+    let audio = mode.value == .extractAudio
     let quality = setting(
       "quality",
-      o.defaultFormat == "gif" ? localized("帧率", "Frame rate") : localized("质量", "Quality"),
-      \.defaultQuality,
-      [
-        ("high", audio ? localized("高（192k）", "High (192k)") : localized("高", "High")),
-        (
-          "balanced", audio ? localized("标准（128k）", "Standard (128k)") : localized("标准", "Standard")
-        ),
-        ("small", audio ? localized("小体积（96k）", "Small (96k)") : localized("小体积", "Small")),
-      ])
+      o.format.value == .gif ? localized("帧率", "Frame rate") : localized("质量", "Quality"),
+      \.defaultQuality, VideoOptions.qualities.map { ($0.id, $0.value.title(audio: audio)) })
     let resolution = setting(
-      "scale",
-      localized("分辨率", "Resolution"), \.defaultScale,
-      [
-        ("original", localized("原始", "Original")), ("1080", "1080p"), ("720", "720p"),
-        ("480", "480p"),
-      ])
+      "scale", localized("分辨率", "Resolution"), \.defaultScale,
+      VideoOptions.scales.map {
+        ($0.id, $0.value == .original ? localized("原始", "Original") : $0.id + "p")
+      })
     let format = setting(
-      "format",
-      localized("格式", "Format"), \.defaultFormat, o.formats.map { ($0, $0.uppercased()) })
-    items +=
-      audio
-      ? [format, quality]
-      : o.defaultMode == "compress"
-        ? [quality, resolution, format] : [format, quality, resolution]
+      "format", localized("格式", "Format"), \.defaultFormat,
+      mode.formats.map { ($0.id, $0.id.uppercased()) })
+    switch mode.value {
+    case .extractAudio: items += [format, quality]
+    case .compress: items += [quality, resolution, format]
+    case .convert: items += [format, quality, resolution]
+    }
     items.append(
       panel.outputRow(o.outputDir, group: localized("输出", "Output"), locked: feature.busy) {
         [weak self] path in

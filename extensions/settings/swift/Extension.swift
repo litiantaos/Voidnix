@@ -24,30 +24,41 @@ private struct Preferences: Codable, Sendable {
   package var english: Bool { state.value.english }
   package var onboarded: Bool { state.value.onboarded }
   package var change: (() -> Void)?
-  private(set) var switching = false
+  package var startupCommands: [StartupCommand] = []
+  fileprivate var cleaning: Task<Void, Never>?
+  package var finishing: Bool { cleaning != nil }
+  private var loginChange: Task<Void, Never>?
   package let updates = Updates()
-  package init(directory: URL) throws {
-    state = try Document(
-      directory.appendingPathComponent("preferences.json"), initial: Preferences())
+  package init(directory: URL) async throws {
+    state = try await Document(
+      preferences: directory, filename: "preferences.json", initial: Preferences())
   }
   package func connect(_ panel: Panel, desktop: Desktop) {
     self.desktop = desktop
-    state.failure = { [weak panel] in panel?.message($0, error: true) }
+    panel.watch(state) { [weak self, weak panel] in
+      guard let self else { return }
+      panel?.keys.reload(shortcuts)
+      refresh()
+    }
     updates.changed = { [weak self, weak panel] in
       self?.page?.render()
       if let panel { self?.updates.badge(panel) }
       panel?.menuChanged?()
     }
   }
-  package func finish() {
-    state.finish()
-    updates.stop()
+  package func finish() -> Task<Void, Never>? {
+    let stopped = updates.stop()
+    return Task { [cleaning, loginChange] in
+      await loginChange?.value
+      await cleaning?.value
+      await stopped.value
+    }
   }
   package var tool: Tool {
     Tool(
       id: "settings", order: 998, name: localized("设置", "Settings"),
       description: localized("快捷键、外观等偏好设置", "Shortcuts, appearance, and more"),
-      icon: "settings-3-line", aliases: ["settings", "config", "快捷键", "设置", "配置"],
+      icon: Screen.settingsIcon(), aliases: ["settings", "config", "快捷键", "设置", "配置"],
       page: { [self] panel, _ in
         let screen = Settings(panel, self)
         page = screen
@@ -73,11 +84,10 @@ private struct Preferences: Codable, Sendable {
     page?.render()
   }
   func toggleStartup(_ panel: Panel, _ enabled: Bool) {
-    guard !switching else { return }
-    switching = true
-    Task {
+    guard loginChange == nil else { return }
+    loginChange = Task {
       defer {
-        switching = false
+        loginChange = nil
         page?.render()
       }
       do { try await panel.systemInteraction { try await desktop.startAtLogin(enabled) } } catch {
@@ -172,7 +182,7 @@ private struct Preferences: Codable, Sendable {
       Item(
         localized("清理系统残留", "Clean up leftovers"),
         localized(
-          "清掉终端配置里的 Voidnix 片段与旧密钥", "Remove Voidnix bits from shell configs and old key files"),
+          "移除 Voidnix 终端加载项及对应备份", "Remove Voidnix shell startup entries and their backups"),
         id: "clear-injections", group: advanced, icon: "eraser-line"
       ) { [weak self] in self?.clear() },
       Item(localized("退出应用", "Quit"), id: "quit-app", group: advanced, icon: "logout-box-line") {
@@ -196,6 +206,7 @@ private struct Preferences: Codable, Sendable {
     }
   }
   private func clear() {
+    guard !feature.finishing else { return }
     let title = localized("清理系统残留", "Clean up leftovers")
     let detail = localized(
       "将移除 ~/.zshrc 和 ~/.zprofile 中由 Voidnix 管理的加载命令及对应备份。其它配置将保留。",
@@ -207,10 +218,15 @@ private struct Preferences: Codable, Sendable {
     panel.dialog(title, detail + hint, size: .medium, confirmTitle: localized("清理", "Clean Up")) {
       [weak self] _ in
       guard let self else { return }
-      Task { [panel, feature] in
+      feature.cleaning = Task { [panel, feature, generation = panel.generation] in
+        defer { feature.cleaning = nil }
         do {
-          let cleared = try await clearInjections(home: feature.desktop.home.path)
-          guard panel.activePage === self, !panel.modal else { return }
+          let cleared = try await clearInjections(
+            home: feature.desktop.home.path, commands: feature.startupCommands,
+            english: feature.english)
+          guard panel.generation == generation, panel.activePage === self, !panel.modal else {
+            return
+          }
           let message =
             cleared.isEmpty
             ? localized("未发现可清理的残留", "Nothing to clean up")
@@ -219,6 +235,9 @@ private struct Preferences: Codable, Sendable {
             _ in
           }
         } catch {
+          guard panel.generation == generation, panel.activePage === self, !panel.modal else {
+            return
+          }
           panel.message(
             localized("清理失败", "Cleanup failed") + " · " + error.localizedDescription, error: true)
         }

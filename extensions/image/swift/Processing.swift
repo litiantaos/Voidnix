@@ -48,6 +48,7 @@ extension Feature {
           results[file] = result
           page?.updateMedia()
         } catch {
+          if Task.isCancelled { return }
           failed += 1
           reason = error.localizedDescription
         }
@@ -78,24 +79,16 @@ extension Feature {
       photo: photo, token: config.briaToken, maxEdge: config.briaMaxEdge, cache: cache.path)
     transfer = work
     defer { transfer = nil }
-    while let event = await work.next() {
-      switch event.state {
-      case .running:
-        detail = event.detail
-        page?.updateMedia()
-      case .completed:
-        guard let path = event.outputs.first else { throw CocoaError(.fileReadCorruptFile) }
-        let url = URL(fileURLWithPath: path)
-        guard await Metadata.probe(url) != nil else {
-          discard(url)
-          throw CocoaError(.fileReadCorruptFile)
-        }
-        return url
-      case .failed: throw ImageError(reason: event.detail)
-      case .cancelled: throw CancellationError()
-      }
+    let result = await work.wait { event in
+      detail = event.detail
+      page?.updateMedia()
     }
-    throw CancellationError()
+    let url = try result.outputURL
+    guard await Metadata.probe(url) != nil else {
+      discard(url)
+      throw CocoaError(.fileReadCorruptFile)
+    }
+    return url
   }
 
   func export(copy: Bool) {
@@ -112,6 +105,8 @@ extension Feature {
       sources = images.filter { results[$0] != nil }
     }
     guard !sources.isEmpty else { return }
+    // 批次由输入决定，部分失败时即使只剩一张结果也不能覆盖已有文件。
+    let batch = !stitch && images.count > 1
     let version = copy ? panel?.pasteboard.changeCount : nil
     let generate = stitch && combined == nil
     phase = generate ? .joining : .exporting
@@ -165,7 +160,7 @@ extension Feature {
             }
           } else {
             let target = url.exported(in: config.outputDir, stitch: stitch)
-            try await imageExport(source: file.path, destination: target.path)
+            try await imageExport(source: file.path, destination: target.path, batch: batch)
           }
           saved += 1
         } catch { reason = error.localizedDescription }

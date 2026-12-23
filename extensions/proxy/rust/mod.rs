@@ -28,11 +28,25 @@ pub enum ProxyOperation {
     Uninstall,
 }
 
-#[derive(uniffi::Record)]
+#[derive(Clone, uniffi::Record)]
 pub struct ProxySubscriptionResult {
     pub count: u64,
     pub expire: Option<i64>,
     pub skipped: u64,
+}
+
+#[uniffi::export(callback_interface)]
+#[async_trait::async_trait]
+pub trait ProxySubscriptionEdit: Send + Sync {
+    async fn current(&self) -> bool;
+    async fn save(&self, result: ProxySubscriptionResult) -> Option<String>;
+}
+
+/// Swift 仍是偏好的唯一写者。返回错误信息表示本次选择未保存。
+#[uniffi::export(callback_interface)]
+#[async_trait::async_trait]
+pub trait ProxySelection: Send + Sync {
+    async fn save_selection(&self, id: String) -> Option<String>;
 }
 
 #[derive(uniffi::Object)]
@@ -66,9 +80,6 @@ impl ProxyService {
         }
         let h = self.host.clone();
         if h.closing.load(Ordering::Acquire) || h.live.swap(true, Ordering::AcqRel) {
-            return Ok(());
-        }
-        if !h.directory.join("config.json").exists() {
             return Ok(());
         }
         run(async move {
@@ -138,7 +149,7 @@ impl ProxyService {
         let h = self.host.clone();
         run(async move {
             let _guard = h.gate.lock().await;
-            if !matches!(mode.as_str(), "rule" | "global") {
+            if !core::user_mode(&mode) {
                 return Err("未知代理模式".into());
             }
             if !h.state.enabled.load(Ordering::Relaxed) {
@@ -160,32 +171,20 @@ impl ProxyService {
         id: String,
         url: String,
     ) -> ServiceResult<ProxySubscriptionResult> {
-        let h = self.host.clone();
-        run(async move {
-            h.check()?;
-            let fetched = subscription::fetch(&url).await?;
-            let _guard = h.gate.lock().await;
-            h.check()?;
-            subscription::save(&h, &id, &fetched.text)?;
-            let active = lock_or_recover(&h.state.run_params)
-                .as_ref()
-                .is_some_and(|p| p.active_sub_id == id);
-            if active {
-                life::reload_running_config(&h, &h.state).await?;
-            }
-            Ok(ProxySubscriptionResult {
-                count: fetched.count as u64,
-                expire: fetched.expire,
-                skipped: fetched.skipped as u64,
-            })
-        })
-        .await
+        update(self.host.clone(), id, url, None).await
     }
-    /// 先切换，再删除旧订阅。热重载失败时恢复上一个已知可用的选择。
+    pub async fn edit_subscription(
+        &self,
+        id: String,
+        url: String,
+        edit: Box<dyn ProxySubscriptionEdit>,
+    ) -> ServiceResult<ProxySubscriptionResult> {
+        update(self.host.clone(), id, url, Some(edit)).await
+    }
     pub async fn choose_subscription(
         &self,
         id: String,
-        remove: Option<String>,
+        selection: Box<dyn ProxySelection>,
     ) -> ServiceResult<()> {
         let h = self.host.clone();
         run(async move {
@@ -193,24 +192,27 @@ impl ProxyService {
             if h.closing.load(Ordering::Acquire) {
                 return Err("应用正在退出".into());
             }
-            if remove.as_ref() == Some(&id) {
-                return Err("不能删除正在使用的订阅".into());
+            life::choose_subscription(&h, id, selection.as_ref()).await
+        })
+        .await
+    }
+
+    /// 返回值只报告保存成功后的缓存清理问题，调用方仍需刷新已提交的选择。
+    pub async fn remove_subscription(
+        &self,
+        id: String,
+        active: String,
+        candidates: Vec<String>,
+        draft: Option<String>,
+        selection: Box<dyn ProxySelection>,
+    ) -> ServiceResult<Option<String>> {
+        let h = self.host.clone();
+        run(async move {
+            let _guard = h.gate.lock().await;
+            if h.closing.load(Ordering::Acquire) {
+                return Err("应用正在退出".into());
             }
-            let old = lock_or_recover(&h.state.run_params).clone();
-            if old.as_ref().is_some_and(|p| p.active_sub_id != id) {
-                h.check()?;
-                if let Some(p) = lock_or_recover(&h.state.run_params).as_mut() {
-                    p.active_sub_id = id;
-                }
-                if let Err(err) = life::reload_running_config(&h, &h.state).await {
-                    *lock_or_recover(&h.state.run_params) = old;
-                    return Err(err);
-                }
-            }
-            if let Some(key) = remove {
-                subscription::remove(&h, &key)?;
-            }
-            Ok(())
+            life::remove_subscription(&h, id, active, candidates, draft, selection.as_ref()).await
         })
         .await
     }
@@ -225,15 +227,60 @@ impl Drop for ProxyService {
     }
 }
 
+async fn update(
+    h: Host,
+    id: String,
+    url: String,
+    edit: Option<Box<dyn ProxySubscriptionEdit>>,
+) -> ServiceResult<ProxySubscriptionResult> {
+    run(async move {
+        let check = || {
+            if cfg!(feature = "fixtures") && edit.is_some() && !h.closing.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            h.check()
+        };
+        check()?;
+        let cache = subscription::cache(&h, &id)?;
+        let fetched = if cfg!(feature = "fixtures") && edit.is_some() {
+            if url != "https://nodes.test.invalid/replacement" {
+                return Err("测试订阅不可用".into());
+            }
+            let text = "proxies: [{name: replacement, type: ss}]".to_owned();
+            subscription::FetchedSub {
+                count: subscription::count_proxies(&text)?,
+                text,
+                expire: None,
+                skipped: 0,
+            }
+        } else {
+            subscription::fetch(&url).await?
+        };
+        let result = ProxySubscriptionResult {
+            count: fetched.count as u64,
+            expire: fetched.expire,
+            skipped: fetched.skipped as u64,
+        };
+        let _guard = h.gate.lock().await;
+        check()?;
+        if let Some(writer) = &edit {
+            if !writer.current().await {
+                return Err("已取消编辑订阅".into());
+            }
+        }
+        let save = edit.as_deref().map(|writer| (writer, &result));
+        life::update_subscription(&h, &id, cache, fetched.text, save).await?;
+        Ok(result)
+    })
+    .await
+}
+
 async fn perform(h: &Host, operation: ProxyOperation) -> Result<(), String> {
     let state = &h.state;
     use ProxyOperation::*;
     match operation {
         Enable => {
-            if !life::tun_confirmed(h) {
-                return Err("请先确认启用 TUN".into());
-            }
-            let params = life::read_run_params(h).ok_or("代理配置无效，请重新保存")?;
+            let params = core::RunParams::read(h)?;
             if !life::root_mihomo_running(h) {
                 // 端口已有监听者时，不向陌生进程提交控制器凭据。
                 for port in [params.controller_port, params.mixed_port] {

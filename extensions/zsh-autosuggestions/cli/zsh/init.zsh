@@ -25,8 +25,6 @@ setopt EXTENDED_HISTORY
 ZSH_AS_BIN="$ZSH_AS_DIR/bin/zsh-autosuggestions"
 ZSH_AS_CACHE="$ZSH_AS_DIR/index.zsh"
 ZSH_AS_SIGNALS="$ZSH_AS_DIR/signals.log"
-: ${ZSH_AS_HALF_LIFE_DAYS:=7}
-: ${ZSH_AS_FAIL_PENALTY:=0.8}
 : ${ZSH_AS_CYCLE_N:=5}
 : ${ZSH_AS_HIGHLIGHT_STYLE:=fg=8}
 : ${ZSH_AS_BUFFER_MAX_SIZE:=}
@@ -147,6 +145,14 @@ _zsh_autosuggestions_histfile() {
   [[ -r "$HOME/.zsh_history" ]] && REPLY="$HOME/.zsh_history"
 }
 
+# 冷启动和后台更新共用参数。只传覆盖值，默认值由 CLI 决定。
+_zsh_autosuggestions_rebuild() {
+  local -a args=(rebuild --out "$ZSH_AS_CACHE" --history "$1" --signals "$ZSH_AS_SIGNALS")
+  [[ -n "${ZSH_AS_HALF_LIFE_DAYS:-}" ]] && args+=(--half-life-days "$ZSH_AS_HALF_LIFE_DAYS")
+  [[ -n "${ZSH_AS_FAIL_PENALTY:-}" ]] && args+=(--fail-penalty "$ZSH_AS_FAIL_PENALTY")
+  "$ZSH_AS_BIN" "${args[@]}" >/dev/null 2>&1
+}
+
 # 加载缓存；失败（不存在 / 版本或名称漂移）则 rebuild 消除冷启动空窗 / 修复漂移。
 # 大 history（>5MB）走异步避免阻塞 shell 启动（precmd 检测 mtime 重载）；小 history 同步（<150ms）并立即重载。
 # 后续增量更新由 precmd 异步触发。
@@ -157,18 +163,10 @@ _zsh_autosuggestions_histfile() {
   [[ -n "$hf" && -r "$hf" && -x "$ZSH_AS_BIN" ]] || return
   local -i hf_size=0
   hf_size=$(zstat +size "$hf" 2>/dev/null || echo 0)
-  local cmd=(
-    "$ZSH_AS_BIN" rebuild
-    --out "$ZSH_AS_CACHE"
-    --history "$hf"
-    --signals "$ZSH_AS_SIGNALS"
-    --half-life-days "$ZSH_AS_HALF_LIFE_DAYS"
-    --fail-penalty "$ZSH_AS_FAIL_PENALTY"
-  )
   if (( hf_size > 5000000 )); then
-    "${cmd[@]}" >/dev/null 2>&1 &!
+    _zsh_autosuggestions_rebuild "$hf" &!
   else
-    "${cmd[@]}" >/dev/null 2>&1
+    _zsh_autosuggestions_rebuild "$hf"
     _zsh_autosuggestions_load_cache
   fi
 }
@@ -599,15 +597,7 @@ _zsh_autosuggestions_precmd() {
      (( EPOCHSECONDS - _ZSH_AUTOSUGGESTIONS_LAST_REBUILD_AT > 5 )) && \
      { [[ ! -r "$ZSH_AS_CACHE" ]] || [[ "$hf" -nt "$ZSH_AS_CACHE" ]] || [[ "$ZSH_AS_SIGNALS" -nt "$ZSH_AS_CACHE" ]] }; then
     _ZSH_AUTOSUGGESTIONS_LAST_REBUILD_AT=$EPOCHSECONDS
-    (
-      "$ZSH_AS_BIN" rebuild \
-        --out "$ZSH_AS_CACHE" \
-        --history "$hf" \
-        --signals "$ZSH_AS_SIGNALS" \
-        --half-life-days "$ZSH_AS_HALF_LIFE_DAYS" \
-        --fail-penalty "$ZSH_AS_FAIL_PENALTY" \
-        >/dev/null 2>&1
-    ) &!
+    _zsh_autosuggestions_rebuild "$hf" &!
   fi
 
   # reload cache：rebuild 是 atomic rename，检测 mtime 变化时重新 source

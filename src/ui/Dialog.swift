@@ -82,95 +82,46 @@ extension Overlay {
   }
 }
 
-extension Panel {
-  /// 界面在同一张卡片上更新时沿用已有焦点、关闭动作和遮罩。
-  package func sheet(
-    _ content: NSView, focus: NSView? = nil, key: ((NSEvent) -> Bool)? = nil,
-    submit: @escaping () -> Void, onCancel: (() -> Void)? = nil
-  ) {
-    guard let root = contentView else { return }
-    let existing = overlay.flatMap { content.superview === $0 ? $0 : nil }
-    let modal = existing ?? Overlay(frame: root.bounds)
-    let previous = modal.card
-    let size = content.frame.size
-    let box = root.bounds.centered(width: size.width, height: size.height)
-    modal.card = box
-    let margin = DialogCard.margin
-    let background = box.insetBy(dx: -margin, dy: -margin)
-    if let card = modal.subviews.first as? DialogCard {
-      if isVisible && Style.motion && previous.size != box.size {
-        content.wantsLayer = true
-        content.layer?.masksToBounds = true
-        content.frame = previous
-        NSAnimationContext.runAnimationGroup { ctx in
-          ctx.duration = Style.normal
-          ctx.timingFunction = Style.easeOut
-          card.animator().frame = background
-          content.animator().frame = box
-        }
-      } else {
-        card.frame = background
-        content.frame = box
-      }
+/// 固定标题与按钮，正文按实际字形排版决定高度。超过窗口上限后只滚动正文。
+@MainActor struct DialogBody {
+  let scroll: NSScrollView
+  let height: CGFloat
+  init(_ detail: String, width: CGFloat, markdown: Bool, copyCode: @escaping (String) -> Bool) {
+    let text =
+      markdown
+      ? MarkdownView(usingTextLayoutManager: false) : NSTextView(usingTextLayoutManager: false)
+    text.drawsBackground = false
+    text.isEditable = false
+    text.isVerticallyResizable = true
+    text.isHorizontallyResizable = false
+    text.textContainer?.lineFragmentPadding = 0
+    text.textContainer?.widthTracksTextView = true
+    text.textContainerInset = NSSize(width: Style.inset, height: Style.inset)
+    let scroll = NSScrollView.plain(text)
+    scroll.frame = NSRect(
+      x: 0, y: 0, width: width - 2 * (DialogLayout.inset - Style.inset), height: 1)
+    text.frame = scroll.bounds
+    if let preview = text as? MarkdownView {
+      preview.copyCode = copyCode
+      preview.display(detail)
     } else {
-      modal.addSubview(DialogCard(frame: background))
-      modal.addSubview(content)
-      content.frame = box
+      let style = NSMutableParagraphStyle()
+      style.minimumLineHeight = 19.5
+      style.maximumLineHeight = 19.5
+      text.textStorage?.setAttributedString(
+        NSAttributedString(
+          string: detail,
+          attributes: [
+            .paragraphStyle: style, .font: Style.font(12), .foregroundColor: Style.secondary,
+          ]))
     }
-    modal.initialFocus = focus
-    modal.contentKey = key
-    modal.submitForm = submit
-    modal.cancel = onCancel
-    if existing == nil { mount(modal) }
-  }
-  package func dialog(
-    _ title: String, _ detail: String, edit: String? = nil,
-    size: DialogSize = .small, markdown: Bool = false,
-    confirmTitle: String? = nil, cancelTitle: String? = nil, showCancel: Bool = true,
-    onCancel: (() -> Void)? = nil,
-    save: @escaping (String) -> Void
-  ) {
-    let modal = Overlay(frame: contentView!.bounds)
-    let w = (edit == nil ? size : .medium).width
-    let body = edit == nil ? DialogBody(detail, width: w, markdown: markdown, panel: self) : nil
-    let cap = floor(modal.bounds.height * (size == .large ? 0.9 : 0.8))
-    let h = min(cap, body.map { $0.height + DialogLayout.chrome } ?? 384)
-    let layout = modal.layoutDialog(title, width: w, height: h)
-    if let body {
-      body.scroll.frame = layout.body.insetBy(dx: -Style.inset, dy: -Style.inset)
-      modal.addSubview(body.scroll)
+    if let layout = text.layoutManager, let container = text.textContainer {
+      layout.ensureLayout(for: container)
+      height = ceil(layout.usedRect(for: container).height)
+    } else {
+      height = 20
     }
-    if let edit {
-      let field = TextArea(width: layout.body.width, placeholder: "", rows: 1)
-      field.frame = layout.body
-      field.value = edit
-      modal.addSubview(field)
-      modal.editor = field.editor
-    }
-    modal.select = save
-    modal.cancel = onCancel
-    let cancel = Button.action(cancelTitle ?? localized("取消", "Cancel")) { [weak self] in
-      self?.closeOverlay()
-    }
-    let confirm = Button.action(
-      confirmTitle ?? (edit == nil ? localized("确定", "Confirm") : localized("保存", "Save")),
-      primary: true
-    ) { [weak modal] in modal?.commit() }
-    layout.buttons(in: modal, confirm: confirm, cancel: showCancel ? cancel : nil)
-    if edit == nil {
-      modal.contentKey = { [weak modal, weak cancel] event in
-        switch event.keyCode {
-        case 123, 124, 48:
-          if showCancel {
-            cancel?.active = event.keyCode == 48 ? cancel?.active != true : event.keyCode == 123
-          }
-        case 36, 76:
-          if cancel?.active == true { modal?.close() } else { modal?.commit() }
-        default: break
-        }
-        return true
-      }
-    }
-    mount(modal)
+    text.frame.size.height = height + 2 * Style.inset
+    self.scroll = scroll
   }
 }

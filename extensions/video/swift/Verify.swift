@@ -17,15 +17,67 @@
     package var format: String { options.value.defaultFormat }
     package var executing: Bool { task != nil }
     package func row(_ id: String) { page?.list.reveal(id) }
-    package func verifyParameters(_ check: (Bool, String) -> Void) {
+    package func verifyParameters(_ check: (Bool, String) -> Void) throws {
+      let original = VideoOptions()
+      check(
+        original.params
+          == EncodeParams(
+            mode: .compress, format: .mp4, quality: .balanced, scale: .original,
+            preferHardware: true), "默认压缩 MP4，标准质量，原始大小，优先硬件")
+      let modes: [(String, VideoMode, [String], [OutputFormat])] = [
+        ("compress", .compress, ["mp4", "mov", "mkv"], [.mp4, .mov, .mkv]),
+        (
+          "convert", .convert, ["mp4", "mov", "mkv", "webm", "gif"],
+          [.mp4, .mov, .mkv, .webm, .gif]
+        ),
+        ("extract-audio", .extractAudio, ["m4a", "mp3"], [.m4a, .mp3]),
+      ]
+      check(VideoOptions.modes.map(\.id) == modes.map(\.0), "三种模式保留菜单顺序")
+      for (id, mode, names, values) in modes {
+        var saved = original
+        saved.defaultMode = id
+        check(saved.mode.formats.map(\.id) == names, "\(id) 格式菜单顺序")
+        for (name, value) in zip(names, values) {
+          saved.defaultFormat = name
+          saved.normalize()
+          check(
+            saved.params.mode == mode && saved.params.format == value, "\(id) \(name) 传递准确的模式与格式")
+        }
+      }
+      let legacy = Data(
+        #"{"defaultMode":"convert","defaultQuality":"high","defaultFormat":"webm","defaultScale":"1080","outputDir":"out","preferHardware":false}"#
+          .utf8)
+      var saved = try JSONDecoder().decode(VideoOptions.self, from: legacy)
+      saved.normalize()
+      let encoded = try JSONEncoder().encode(saved)
+      let fields = try JSONSerialization.jsonObject(with: encoded) as? NSDictionary
+      let prior = try JSONSerialization.jsonObject(with: legacy) as? NSDictionary
+      check(
+        fields == prior
+          && saved.params
+            == EncodeParams(
+              mode: .convert, format: .webm, quality: .high, scale: .p1080, preferHardware: false),
+        "旧配置字段和硬件偏好原样往返")
+      saved.defaultMode = "compress"
+      saved.normalize()
+      check(saved.defaultFormat == "mp4" && saved.params.scale == .p1080, "从 WebM 切到压缩只纠正容器")
+      var invalid = VideoOptions(
+        defaultMode: "?", defaultQuality: "?", defaultFormat: "?", defaultScale: "?")
+      invalid.normalize()
+      check(invalid == original, "未知值分别恢复默认预设")
       var config = VideoOptions(
         defaultMode: "extract-audio", defaultQuality: "small", defaultFormat: "gif",
         defaultScale: "480")
       config.normalize()
       check(
         config.defaultFormat == "m4a" && config.params.scale == .original
-          && config.defaultScale == "480",
+          && config.defaultScale == "480" && config.params.quality == .small,
         "音频格式回正，忽略分辨率且保留视频配置")
+      config.defaultMode = "convert"
+      config.normalize()
+      check(config.params.scale == .p480 && config.defaultFormat == "mp4", "从音频切回视频恢复 480p")
+      config.defaultScale = "720"
+      check(config.params.scale == .p720, "按原值识别 720p")
       var meta = VideoMeta(
         path: "", durationSecs: 3660.6, width: 0, height: 42, videoCodec: "", audioCodec: "",
         sizeBytes: 0, container: "")

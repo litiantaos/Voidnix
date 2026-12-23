@@ -67,7 +67,7 @@ import Launcher
     }
   }
 
-  private func build() {
+  func build() {
     if subview {
       entries = applications.map { app in
         Item(app.name, id: app.path, icon: app.path) { [weak self] in self?.run(.open(app.path)) }
@@ -108,8 +108,8 @@ import Launcher
 
   private func actions() -> [Item] {
     let paths = selection?.paths ?? []
-    let videos = paths.filter { Self.video.contains(($0 as NSString).pathExtension.lowercased()) }
-    let images = paths.filter { Self.image.contains(($0 as NSString).pathExtension.lowercased()) }
+    let videos = paths.filter(panel.fileTypes(for: "video").recommends)
+    let images = paths.filter(panel.fileTypes(for: "image").recommends)
     let count = localized("\(paths.count) 个项目", "\(paths.count) Items")
     func describe(_ files: [String], _ plural: String) -> String {
       if files.isEmpty { return "" }
@@ -135,23 +135,23 @@ import Launcher
     add("open", localized("用 App 打开", "Open with App"), "apps-2-line", describe(paths, count)) {
       $0.panel.showScreen("openWith")
     }
-    if selection == nil || !videos.isEmpty {
+    if panel.hasTool("video"), selection == nil || !videos.isEmpty {
       add(
         "video", localized("视频处理", "Video Processing"), "video-line",
         describe(videos, localized("\(videos.count) 个视频", "\(videos.count) Videos"))
       ) { $0.send("video", videos) }
     }
-    if selection == nil || !images.isEmpty {
+    if panel.hasTool("image"), selection == nil || !images.isEmpty {
       add(
         "image", localized("图片处理", "Image Processing"), "image-edit-line",
         describe(images, localized("\(images.count) 张图片", "\(images.count) Images"))
       ) { $0.send("image", images) }
     }
-    if selection == nil || !paths.isEmpty {
+    if panel.hasTool("archive"), selection == nil || !paths.isEmpty {
       let title =
         paths.isEmpty
         ? localized("压缩 / 解压", "Archive")
-        : paths.allSatisfy(Self.isArchive)
+        : paths.allSatisfy(panel.fileTypes(for: "archive").recommends)
           ? localized("解压", "Extract") : localized("压缩", "Compress")
       add("archive", title, "file-zip-line", describe(paths, count)) { $0.send("archive", paths) }
     }
@@ -238,19 +238,5 @@ import Launcher
   func deactivate() {
     probe?.cancel()
     probe = nil
-  }
-  private static let video: Set<String> = [
-    "mp4", "mov", "mkv", "webm", "avi", "m4v", "wmv", "flv", "mts", "m2ts", "3gp", "mpeg", "mpg",
-  ]
-  private static let image: Set<String> = [
-    "png", "jpg", "jpeg", "heic", "heif", "webp", "tiff", "tif", "bmp", "gif",
-  ]
-  nonisolated private static func isArchive(_ path: String) -> Bool {
-    let name = path.lowercased() as NSString
-    switch name.pathExtension {
-    case "zip", "jar", "epub", "7z", "rar", "tar", "tgz", "tbz2", "txz", "tzst", "iso": return true
-    case "gz", "bz2", "xz", "zst": return name.deletingPathExtension.hasSuffix(".tar")
-    default: return false
-    }
   }
 }

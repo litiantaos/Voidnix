@@ -18,6 +18,7 @@ private struct Preferences: Codable, Sendable {
   private var timer: Timer?
   private var system = false
   private var closing = false
+  private var operation: Task<Void, Never>?
   private var action: WakeAction?
   private var pending: WakeAction?
   package var finishing: Bool { action != nil }
@@ -26,9 +27,9 @@ private struct Preferences: Codable, Sendable {
   package var dim: Bool { state.value.screenPolicy == "dim" }
   package var menuVisible: Bool { state.value.menubarToggleVisible }
 
-  package init(directory: URL) throws {
+  package init(directory: URL) async throws {
     self.directory = directory
-    state = try Document(directory.appendingPathComponent("config.json"), initial: Preferences())
+    state = try await Document(preferences: directory, initial: Preferences())
   }
 
   package var tool: Tool {
@@ -55,16 +56,23 @@ private struct Preferences: Codable, Sendable {
     self.panel = panel
     system = desktop.production
     service = AwakeService(directory: directory.path, system: system)
-    state.failure = { [weak panel] in panel?.message($0, error: true) }
+    panel.watch(state) { [weak self] in
+      self?.page?.render()
+      self?.panel?.menuChanged?()
+    }
     gesture.reveal = { [weak self] in self?.request(.reveal) }
     if desktop.live { request(.recover) }
   }
 
-  package func finish() {
+  package func finish() -> Task<Void, Never>? {
     closing = true
     stopWatching()
     if action != nil || enabled { request(.stop) }
-    state.finish()
+    guard finishing else { return nil }
+    return Task {
+      // 进行中的操作可能在结束时接续一次 stop。
+      while let operation { await operation.value }
+    }
   }
 
   fileprivate func showMenu(_ value: Bool) {
@@ -88,8 +96,9 @@ private struct Preferences: Codable, Sendable {
       return
     }
     action = intent
-    Task {
+    operation = Task {
       defer {
+        operation = nil
         action = nil
         if let next = pending {
           pending = nil

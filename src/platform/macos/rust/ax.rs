@@ -1,187 +1,270 @@
-//! AX 窗口原语（macOS，零业务语义）：AX 窗口 ↔ CGWindowID 映射、聚焦窗口定位、
-//! raise / 取消最小化。window-manager 窗口切换器与 `focus::focus_window` 消费。
-//!
-//! 所有调用都是到目标 app 的 AX IPC，带 per-element 0.5s 超时；调用方在非主线程执行。
-//! 注意：被台前调度收起 / 其它 Space 的 app 其 `AXWindows` 为空——枚举与标题不能依赖
-//! AX（见 `skylight::WindowFacts`），本模块只负责当前可见 app 的窗口动作。
-
+//! macOS 辅助功能的所有权、属性访问与单元素超时。IPC 在工作线程调用。
 #![cfg(target_os = "macos")]
 
-use core_foundation::array::{CFArray, CFArrayRef};
-use core_foundation::base::{CFType, TCFType};
+use super::framework::{function, Framework};
+use core_foundation::array::CFArray;
+use core_foundation::base::{Boolean, CFType, CFTypeID, CFTypeRef, TCFType};
 use core_foundation::boolean::CFBoolean;
+use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringRef};
+use core_graphics::base::CGFloat;
 use std::ffi::c_void;
+use std::time::Duration;
 
-type AXUIElementRef = *mut c_void;
 type AXError = i32;
 const AX_SUCCESS: AXError = 0;
+const INVALID_ARGUMENT: AXError = -25201;
+pub(super) const NO_VALUE: AXError = -25212;
+pub(crate) const WINDOW_TIMEOUT: Duration = Duration::from_millis(500);
+pub(crate) const ENHANCED_UI: &str = "AXEnhancedUserInterface";
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
-    fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
-    // 与 selection.rs / window-manager platform.rs 的既有声明逐字一致
-    //（clashing_extern_declarations 对类型而非 ABI 敏感）
+    fn AXIsProcessTrusted() -> Boolean;
+    fn AXUIElementGetTypeID() -> CFTypeID;
+    fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
+    fn AXUIElementSetMessagingTimeout(element: CFTypeRef, seconds: f32) -> AXError;
     fn AXUIElementCopyAttributeValue(
-        element: AXUIElementRef,
-        attribute: *mut c_void,
-        value: *mut *mut c_void,
+        element: CFTypeRef,
+        key: CFStringRef,
+        out: *mut CFTypeRef,
     ) -> AXError;
     fn AXUIElementSetAttributeValue(
-        element: AXUIElementRef,
-        attribute: *mut c_void,
-        value: *mut c_void,
+        element: CFTypeRef,
+        key: CFStringRef,
+        value: CFTypeRef,
     ) -> AXError;
-    fn AXUIElementPerformAction(element: AXUIElementRef, action: CFStringRef) -> AXError;
-    /// 超时仅作用于单个元素，需要在每个应用元素上单独设置。
-    fn AXUIElementSetMessagingTimeout(element: AXUIElementRef, timeout_in_seconds: f32) -> AXError;
-    /// 私有（HIServices）：AX 窗口元素对应的 CGWindowID。AltTab / yabai / Hammerspoon
-    /// 同款——公开 API 无此映射，按位置/尺寸匹配不可靠。
-    fn _AXUIElementGetWindow(element: AXUIElementRef, wid: *mut u32) -> AXError;
-    fn CFRelease(cf: *mut c_void);
-    fn CFRetain(cf: *mut c_void) -> *mut c_void;
+    fn AXUIElementIsAttributeSettable(
+        element: CFTypeRef,
+        key: CFStringRef,
+        out: *mut Boolean,
+    ) -> AXError;
+    fn AXUIElementPerformAction(element: CFTypeRef, action: CFStringRef) -> AXError;
+    fn AXValueGetTypeID() -> CFTypeID;
+    fn AXValueCreate(kind: u32, value: *const c_void) -> CFTypeRef;
+    fn AXValueGetValue(value: CFTypeRef, kind: u32, out: *mut c_void) -> Boolean;
 }
 
-/// 单次 AX IPC 阻塞上限（秒）：避免无响应 app 按系统默认（6s）拖慢聚焦序列。
-const AX_TIMEOUT_SECS: f32 = 0.5;
-/// `close_window` AX 失败后的 WindowServer 复核轮询间隔 / 次数：app 关窗是异步
-/// 行为（含动画期），窗口在拆除中仍会短暂留在 WindowServer 列表，须复查收敛。
-const CLOSE_POLL_MS: u64 = 150;
-const CLOSE_POLL_ATTEMPTS: usize = 5;
+pub(crate) fn trusted() -> bool {
+    // SAFETY: 只查询当前进程的授权，不弹出权限请求。
+    unsafe { AXIsProcessTrusted() != 0 }
+}
 
-/// AX 元素 RAII 句柄（Create / Copy 规则 +1 持有，Drop release）。
-/// AXUIElementRef 为不可变句柄，跨线程使用安全。
-pub struct AxElement(AXUIElementRef);
-unsafe impl Send for AxElement {}
+/// 接管 Create / Copy 返回的一个引用，所有退出路径由 CFType 释放。
+unsafe fn owned(raw: CFTypeRef) -> Option<CFType> {
+    (!raw.is_null()).then(|| unsafe { CFType::wrap_under_create_rule(raw) })
+}
 
-impl Drop for AxElement {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: self.0 由 Create/Copy 规则获得（调用方保证 +1 持有），release 配平
-            unsafe { CFRelease(self.0) };
+/// AXValue.h 的两个几何类型均由两个连续的 CGFloat 构成。
+#[derive(Clone, Copy)]
+#[repr(u32)]
+pub(crate) enum Geometry {
+    Position = 1,
+    Size = 2,
+}
+
+impl Geometry {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Position => "AXPosition",
+            Self::Size => "AXSize",
         }
     }
+
+    fn encode(self, a: CGFloat, b: CGFloat) -> Option<CFType> {
+        let values = [a, b];
+        // SAFETY: AXValueCreate 在返回前复制 CGPoint 或 CGSize 的两个分量。
+        unsafe { owned(AXValueCreate(self as u32, values.as_ptr().cast())) }
+    }
+
+    fn decode(self, value: &CFType) -> Option<(CGFloat, CGFloat)> {
+        // SAFETY: 先确认是 AXValue，类型不匹配时 AXValueGetValue 返回 false。
+        if value.type_of() != unsafe { AXValueGetTypeID() } {
+            return None;
+        }
+        let mut pair: [CGFloat; 2] = [0.0; 2];
+        let ok =
+            unsafe { AXValueGetValue(value.as_CFTypeRef(), self as u32, pair.as_mut_ptr().cast()) };
+        (ok != 0).then_some((pair[0], pair[1]))
+    }
+}
+
+pub(crate) struct AxElement {
+    value: CFType,
+    timeout: Duration,
 }
 
 impl AxElement {
-    fn from_create(raw: AXUIElementRef) -> Option<Self> {
-        if raw.is_null() {
-            None
-        } else {
-            Some(Self(raw))
-        }
-    }
-
-    fn from_get(raw: AXUIElementRef) -> Option<Self> {
-        if raw.is_null() {
+    fn new(value: CFType, timeout: Duration) -> Option<Self> {
+        // SAFETY: 属性的实际类型由目标应用决定。超时只对本元素生效，子元素必须单独设置。
+        if value.type_of() != unsafe { AXUIElementGetTypeID() } {
             return None;
         }
-        // SAFETY: Get 规则返回的元素需 retain 一次由句柄持有，Drop 时 release 配平
-        unsafe { CFRetain(raw) };
-        Some(Self(raw))
+        unsafe { AXUIElementSetMessagingTimeout(value.as_CFTypeRef(), timeout.as_secs_f32()) };
+        Some(Self { value, timeout })
     }
 
-    /// app 级元素（`AXUIElementCreateApplication`），带 per-element IPC 超时。
-    pub fn application(pid: i32) -> Option<Self> {
-        // SAFETY: AX C API，任意 pid 均可（不存在的 pid 返回的元素读取时报错），Create 规则
-        let el = Self::from_create(unsafe { AXUIElementCreateApplication(pid) })?;
-        // SAFETY: el.0 非空（from_create 保证）
-        unsafe { AXUIElementSetMessagingTimeout(el.0, AX_TIMEOUT_SECS) };
-        Some(el)
+    pub(crate) fn application(pid: i32, timeout: Duration) -> Option<Self> {
+        if pid <= 0 {
+            return None;
+        }
+        // SAFETY: Create 规则。失效的 pid 会在首次读取时报错。
+        Self::new(
+            unsafe { owned(AXUIElementCreateApplication(pid)) }?,
+            timeout,
+        )
     }
 
-    /// 读单个属性（Copy 规则 +1，所有权转交 CFType 由 Drop 释放）。
-    pub fn attribute(&self, name: &str) -> Option<CFType> {
-        let key = CFString::new(name);
-        let mut value: *mut c_void = std::ptr::null_mut();
-        // SAFETY: self.0 非空（构造保证）；key 合法 CFString；value 出参由 API 写入
+    fn attribute(&self, name: &'static str) -> Result<CFType, AXError> {
+        let key = CFString::from_static_string(name);
+        let mut raw = std::ptr::null();
+        // SAFETY: 元素与键在调用期间有效，成功时按 Copy 规则接管返回值。
         let err = unsafe {
             AXUIElementCopyAttributeValue(
-                self.0,
-                key.as_concrete_TypeRef() as *mut c_void,
-                &mut value,
+                self.value.as_CFTypeRef(),
+                key.as_concrete_TypeRef(),
+                &mut raw,
             )
         };
-        if err != AX_SUCCESS || value.is_null() {
-            return None;
+        if err != AX_SUCCESS {
+            return Err(err);
         }
-        // SAFETY: Copy 规则 +1 返回，wrap_under_create_rule 接管所有权
-        Some(unsafe { CFType::wrap_under_create_rule(value) })
+        unsafe { owned(raw) }.ok_or(INVALID_ARGUMENT)
     }
 
-    /// 读子元素数组（`AXWindows` / `AXChildren` 等），每项单独 retain。
-    pub fn element_list(&self, name: &str) -> Vec<Self> {
-        let Some(value) = self.attribute(name) else {
-            return Vec::new();
-        };
-        // CFArray<CFType> 未实现 ConcreteCFType，按裸指针数组借出再逐项 retain
-        // SAFETY: Get 规则借用 value 内的数组，作用域内不释放 value
-        let array: CFArray<*const c_void> =
-            unsafe { CFArray::wrap_under_get_rule(value.as_concrete_TypeRef() as CFArrayRef) };
-        let mut out = Vec::with_capacity(array.len() as usize);
-        for i in 0..array.len() {
-            if let Some(item) = array.get(i) {
-                out.push(Self::from_get(*item as AXUIElementRef));
+    pub(crate) fn element(&self, name: &'static str) -> Result<Self, AXError> {
+        Self::new(self.attribute(name)?, self.timeout).ok_or(INVALID_ARGUMENT)
+    }
+
+    /// 数组在迭代期间存活，按需保留取出的元素。区分空数组、缺失属性及无效成员。
+    pub(crate) fn elements(
+        &self,
+        name: &'static str,
+    ) -> Option<impl Iterator<Item = Option<Self>>> {
+        let array = self.attribute(name).ok()?.downcast_into::<CFArray>()?;
+        Some(Self::members(array, self.timeout))
+    }
+
+    fn members(array: CFArray, timeout: Duration) -> impl Iterator<Item = Option<Self>> {
+        (0..array.len()).map(move |index| {
+            let raw = *array.get(index)?;
+            if raw.is_null() {
+                return None;
             }
-        }
-        out.into_iter().flatten().collect()
+            // SAFETY: AX 数组持有 CF 对象，Get 规则借用的元素离开数组前独立 retain。
+            Self::new(unsafe { CFType::wrap_under_get_rule(raw) }, timeout)
+        })
     }
 
-    /// 元素对应 CGWindowID（`_AXUIElementGetWindow`）。
-    pub fn window_id(&self) -> Option<u32> {
-        let mut wid: u32 = 0;
-        // SAFETY: self.0 非空；wid 出参由 API 写入
-        let err = unsafe { _AXUIElementGetWindow(self.0, &mut wid) };
+    pub(crate) fn string(&self, name: &'static str) -> Option<String> {
+        Some(
+            self.attribute(name)
+                .ok()?
+                .downcast_into::<CFString>()?
+                .to_string(),
+        )
+    }
+
+    pub(super) fn boolean(&self, name: &'static str) -> Option<bool> {
+        self.attribute(name)
+            .ok()?
+            .downcast_into::<CFBoolean>()
+            .map(bool::from)
+    }
+
+    pub(crate) fn enhanced_ui(&self) -> Option<bool> {
+        let value = self.attribute(ENHANCED_UI).ok()?;
+        value
+            .downcast::<CFBoolean>()
+            .map(bool::from)
+            .or_else(|| value.downcast_into::<CFNumber>()?.to_i64().map(|n| n != 0))
+    }
+
+    fn set_attribute(&self, name: &'static str, value: &CFType) {
+        let key = CFString::from_static_string(name);
+        // SAFETY: 调用期间持有全部引用。目标应用可能不支持写入这些可选属性。
+        unsafe {
+            AXUIElementSetAttributeValue(
+                self.value.as_CFTypeRef(),
+                key.as_concrete_TypeRef(),
+                value.as_CFTypeRef(),
+            )
+        };
+    }
+
+    pub(crate) fn set_bool(&self, name: &'static str, value: bool) {
+        self.set_attribute(name, &CFBoolean::from(value).as_CFType());
+    }
+
+    pub(crate) fn geometry(&self, field: Geometry) -> Option<(CGFloat, CGFloat)> {
+        field.decode(&self.attribute(field.name()).ok()?)
+    }
+
+    pub(crate) fn set_geometry(&self, field: Geometry, a: CGFloat, b: CGFloat) {
+        if let Some(value) = field.encode(a, b) {
+            self.set_attribute(field.name(), &value);
+        }
+    }
+
+    pub(crate) fn settable(&self, field: Geometry) -> Option<bool> {
+        let key = CFString::from_static_string(field.name());
+        let mut settable = 0;
+        // SAFETY: 有效的元素和属性名，出参是 CoreFoundation Boolean。
+        let err = unsafe {
+            AXUIElementIsAttributeSettable(
+                self.value.as_CFTypeRef(),
+                key.as_concrete_TypeRef(),
+                &mut settable,
+            )
+        };
+        (err == AX_SUCCESS).then_some(settable != 0)
+    }
+
+    fn window_id(&self) -> Option<u32> {
+        // AX 窗口到 CGWindowID 的映射依赖 HIServices 私有接口。
+        static SERVICES: Framework = Framework::new(
+            c"/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices",
+        );
+        let get = function!(SERVICES, c"_AXUIElementGetWindow", (CFTypeRef, *mut u32) -> AXError)?;
+        let mut wid = 0;
+        // SAFETY: 元素已校验，出参为 CGWindowID。
+        let err = unsafe { get(self.value.as_CFTypeRef(), &mut wid) };
         (err == AX_SUCCESS).then_some(wid)
     }
 
-    fn set_attribute(&self, name: &str, value: &CFType) -> Result<(), AXError> {
-        let key = CFString::new(name);
-        // SAFETY: self.0 非空；key/value 合法 CF 对象
+    fn perform_action(&self, name: &'static str) -> Result<(), AXError> {
+        let key = CFString::from_static_string(name);
+        // SAFETY: 元素和动作名在调用期间存活。
         let err = unsafe {
-            AXUIElementSetAttributeValue(
-                self.0,
-                key.as_concrete_TypeRef() as *mut c_void,
-                value.as_concrete_TypeRef() as *mut c_void,
-            )
+            AXUIElementPerformAction(self.value.as_CFTypeRef(), key.as_concrete_TypeRef())
         };
         (err == AX_SUCCESS).then_some(()).ok_or(err)
     }
 
-    fn perform_action(&self, name: &str) -> Result<(), AXError> {
-        let key = CFString::new(name);
-        // SAFETY: self.0 非空；key 合法
-        let err = unsafe { AXUIElementPerformAction(self.0, key.as_concrete_TypeRef()) };
-        (err == AX_SUCCESS).then_some(()).ok_or(err)
-    }
-
-    /// 取消最小化（已非最小化时为 no-op，app 直接忽略）。
     pub fn unminimize(&self) {
-        let _ = self.set_attribute("AXMinimized", &CFBoolean::false_value().as_CFType());
+        self.set_bool("AXMinimized", false);
     }
 
-    /// 在 app 自身窗口栈内置顶（`kAXRaiseAction`）。
     pub fn raise(&self) {
         let _ = self.perform_action("AXRaise");
     }
 
-    /// 通过标准关闭按钮关闭窗口（`AXCloseButton` + `AXPress`）。
-    /// 不直接对窗口发 `AXClose`（非标准动作），也不注入 Cmd+W——两者都可能关错窗口。
     fn close(&self) -> Result<(), AXError> {
-        let close = self.attribute("AXCloseButton").ok_or(-1)?;
-        let raw = close.as_concrete_TypeRef() as AXUIElementRef;
-        let button = Self::from_get(raw).ok_or(-1)?;
-        button.perform_action("AXPress")
+        self.element("AXCloseButton")?.perform_action("AXPress")
     }
 }
 
-/// 按 CGWindowID 定位 app 内的 AX 窗口元素（切换器聚焦用）。
-pub fn window_element(pid: i32, wid: u32) -> Option<AxElement> {
-    let app = AxElement::application(pid)?;
-    app.element_list("AXWindows")
-        .into_iter()
+pub(crate) fn window_element(pid: i32, wid: u32) -> Option<AxElement> {
+    AxElement::application(pid, WINDOW_TIMEOUT)?
+        .elements("AXWindows")?
+        .flatten()
         .find(|w| w.window_id() == Some(wid))
 }
+
+/// `close_window` AX 失败后的 WindowServer 复核轮询间隔 / 次数：app 关窗是异步
+/// 行为（含动画期），窗口在拆除中仍会短暂留在 WindowServer 列表，须复查收敛。
+const CLOSE_POLL_MS: u64 = 150;
+const CLOSE_POLL_ATTEMPTS: usize = 5;
 
 /// 关闭指定窗口（AXCloseButton 的 AXPress）。**AX 失败 ≠ 窗口未关闭**：目标窗口
 /// 正在拆除时 AXPress 常在动作送达后回报错误，窗口也可能已被其它途径关闭——失败后
@@ -197,30 +280,69 @@ pub fn close_window(pid: i32, wid: u32) -> Result<(), String> {
     };
     // 首个 tick 立即查（覆盖「已消失 / AX 盲区」），其后复查覆盖 AXPress 已送达
     // 但 app 异步关窗在途的窗口期
+    let mut present = None;
     for attempt in 0..CLOSE_POLL_ATTEMPTS {
         if attempt > 0 {
             std::thread::sleep(std::time::Duration::from_millis(CLOSE_POLL_MS));
         }
-        if crate::platform::skylight::query_windows(&[wid]).is_empty() {
+        // 无法查询不等于窗口消失。只有一次有效快照确认缺席时才移除卡片。
+        present = super::skylight::query_windows(&[wid])
+            .map(|rows| rows.contains_key(&wid))
+            .or_else(|| super::window_list::contains_window(wid));
+        if present == Some(false) {
             return Ok(());
         }
     }
-    Err(format!(
-        "close window failed: {ax_detail} (window still present)"
-    ))
+    let state = if present.is_some() {
+        "window still present"
+    } else {
+        "window status unavailable"
+    };
+    Err(format!("close window failed: {ax_detail} ({state})"))
 }
 
-/// app 当前聚焦窗口的 CGWindowID（`AXFocusedWindow`）。
 pub fn focused_window_id(pid: i32) -> Option<u32> {
-    let app = AxElement::application(pid)?;
-    let focused = app.attribute("AXFocusedWindow")?;
-    let raw = focused.as_concrete_TypeRef() as AXUIElementRef;
-    AxElement::from_get(raw)?.window_id()
+    AxElement::application(pid, WINDOW_TIMEOUT)?
+        .element("AXFocusedWindow")
+        .ok()?
+        .window_id()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geometry_round_trips_only_matching_types() {
+        let position = Geometry::Position.encode(-1512.5, 82.25).unwrap();
+        let size = Geometry::Size.encode(800.0, 600.5).unwrap();
+        assert_eq!(Geometry::Position.decode(&position), Some((-1512.5, 82.25)));
+        assert_eq!(Geometry::Size.decode(&size), Some((800.0, 600.5)));
+        assert!(Geometry::Position.decode(&size).is_none());
+        assert!(Geometry::Size.decode(&position).is_none());
+        assert!(Geometry::Position
+            .decode(&CFBoolean::from(true).as_CFType())
+            .is_none());
+    }
+
+    #[test]
+    fn borrowed_elements_outlive_the_array_and_reject_unrelated_types() {
+        let timeout = Duration::from_millis(50);
+        let app = AxElement::application(i32::MAX, timeout).unwrap();
+        let array = CFArray::from_CFTypes(&[app.value, CFBoolean::from(false).as_CFType()]);
+        let mut members = AxElement::members(array.into_untyped(), timeout);
+        let first = members.next().unwrap().unwrap();
+        assert!(members.next().unwrap().is_none());
+        assert!(members.next().is_none());
+        drop(members);
+        assert_eq!(first.timeout, timeout);
+        assert!(first.attribute("AXFocusedWindow").is_err());
+        assert!(
+            AxElement::members(CFArray::<CFType>::from_CFTypes(&[]).into_untyped(), timeout)
+                .next()
+                .is_none()
+        );
+    }
 
     // 不存在的 pid：元素创建成功但读取报错，不 panic 且返回 None
     #[test]
@@ -243,7 +365,7 @@ mod tests {
     #[test]
     fn window_id_on_app_element_is_none() {
         // app 级元素不是窗口：_AXUIElementGetWindow 报错 → None
-        let app = AxElement::application(std::process::id() as i32).unwrap();
+        let app = AxElement::application(std::process::id() as i32, WINDOW_TIMEOUT).unwrap();
         assert!(app.window_id().is_none());
     }
 }

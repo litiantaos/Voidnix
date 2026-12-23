@@ -8,8 +8,8 @@ import Launcher
     set { conversation.models = newValue }
   }
   let conversation: Conversation
-  package init(directory: URL) throws {
-    conversation = try Conversation(directory: directory)
+  package init(directory: URL) async throws {
+    conversation = try await Conversation(directory: directory)
   }
   package var tool: Tool {
     Tool(
@@ -17,12 +17,12 @@ import Launcher
       description: localized("能聊天、查资料、执行命令", "Chats, searches, and runs commands"),
       icon: "chat-ai-line",
       aliases: ["agent", "ai", "chat", "对话", "聊天", "助手", "assistant", "搜索"],
-      height: .fixed(840), screens: [.settings],
+      height: .fixed(840), screens: [.settings()],
       shortcut: Shortcut("agent", "Alt+A"),
       page: { [conversation] panel, _ in AgentPage(panel: panel, session: conversation) })
   }
   package func connect(_ panel: Panel, desktop: Desktop) { conversation.panel = panel }
-  package func finish() { conversation.finish() }
+  package func finish() -> Task<Void, Never>? { conversation.cancel() }
 }
 
 #if VERIFY

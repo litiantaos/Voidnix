@@ -1,7 +1,8 @@
 //! 按面板生命周期分配完整采样器。下拉菜单只持有 CPU、内存和温度所需的资源。
+use super::MenuSample;
 use crate::runtime::lock_or_recover;
 use std::collections::HashSet;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 use sysinfo::{
     Components, DiskKind, Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System,
@@ -31,16 +32,20 @@ impl StatusMeter {
             comps.iter().map(|c| (c.label(), c.temperature())).collect();
         pick_cpu_temp(&sensors)
     }
-    pub(super) fn line(&self, temp: Option<f32>) -> String {
+    fn refresh(&self) -> MutexGuard<'_, System> {
         let mut sys = lock_or_recover(&self.sys);
         sys.refresh_cpu_usage();
         sys.refresh_memory();
-        format_status_line(
-            sys.global_cpu_usage(),
-            sys.used_memory(),
-            sys.total_memory(),
-            temp,
-        )
+        sys
+    }
+    pub(super) fn sample(&self, temperature: Option<f32>) -> MenuSample {
+        let sys = self.refresh();
+        MenuSample {
+            cpu_usage: sys.global_cpu_usage(),
+            used_memory: sys.used_memory(),
+            total_memory: sys.total_memory(),
+            temperature,
+        }
     }
 }
 
@@ -228,9 +233,7 @@ impl SystemProbe {
     }
 
     pub(super) fn current(&self) -> SystemSnapshot {
-        let mut sys = lock_or_recover(&self.meter.sys);
-        sys.refresh_cpu_usage();
-        sys.refresh_memory();
+        let mut sys = self.meter.refresh();
         sys.refresh_processes_specifics(ProcessesToUpdate::All, true, process_refresh_kind());
 
         let cpu_usage = sys.global_cpu_usage();
@@ -345,7 +348,7 @@ fn process_refresh_kind() -> ProcessRefreshKind {
 
 /// `sysctl -n hw.model` → 机型代码（如 "MacBookPro18,4"），前端映射为友好名。
 fn sysctl_hw_model() -> Option<String> {
-    std::process::Command::new("/usr/sbin/sysctl")
+    crate::platform::process::command("/usr/sbin/sysctl")
         .args(["-n", "hw.model"])
         .output()
         .ok()
@@ -356,7 +359,7 @@ fn sysctl_hw_model() -> Option<String> {
 
 /// `system_profiler SPDisplaysDataType -json` → GPU 型号 + 核数。取首个 GPU。
 fn read_gpu() -> (String, Option<u32>) {
-    let out = std::process::Command::new("/usr/sbin/system_profiler")
+    let out = crate::platform::process::command("/usr/sbin/system_profiler")
         .args(["SPDisplaysDataType", "-json"])
         .output();
     let Ok(out) = out else {
@@ -386,7 +389,7 @@ fn read_gpu() -> (String, Option<u32>) {
 
 /// `ioreg -rc AppleSmartBattery` 解析电池信息。无电池（台式机）返回 None。
 fn read_battery() -> Option<BatteryInfo> {
-    let output = std::process::Command::new("/usr/sbin/ioreg")
+    let output = crate::platform::process::command("/usr/sbin/ioreg")
         .args(["-rc", "AppleSmartBattery"])
         .output()
         .ok()?;
@@ -596,44 +599,9 @@ fn pick_cpu_temp(sensors: &[(&str, Option<f32>)]) -> Option<f32> {
         .or_else(|| max_valid(sensors, |l| l.starts_with("pmu tdie")))
 }
 
-/// 下拉菜单状态行（单个可点击项）：「CPU 12% · 内存 44% · 49°C」。
-/// 百分比两项带标识表意（纯数值表意不明），温度靠 °C 单位自表意省标签。
-/// 温度缺失时省略温度段。
-fn format_status_line(cpu: f32, mem_used: u64, mem_total: u64, temp: Option<f32>) -> String {
-    let mut parts = vec![format!("CPU {cpu:.0}%")];
-    if mem_total > 0 {
-        parts.push(format!(
-            "内存 {:.0}%",
-            mem_used as f64 / mem_total as f64 * 100.0
-        ));
-    }
-    if let Some(t) = temp {
-        parts.push(format!("{t:.0}°C"));
-    }
-    parts.join(" · ")
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{format_status_line, pick_cpu_temp};
-
-    #[test]
-    fn status_line_full_metrics() {
-        let s = format_status_line(12.4, 7_000_000_000, 16_000_000_000, Some(48.6));
-        assert_eq!(s, "CPU 12% · 内存 44% · 49°C");
-    }
-
-    #[test]
-    fn status_line_without_temp() {
-        let s = format_status_line(8.0, 8_000_000_000, 16_000_000_000, None);
-        assert_eq!(s, "CPU 8% · 内存 50%");
-    }
-
-    #[test]
-    fn status_line_zero_mem_total_skips_mem() {
-        let s = format_status_line(3.0, 0, 0, None);
-        assert_eq!(s, "CPU 3%");
-    }
+    use super::pick_cpu_temp;
 
     #[test]
     fn picks_max_among_cpu_labels_on_intel() {

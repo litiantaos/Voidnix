@@ -2,20 +2,16 @@ import AppKit
 import Bindings
 import Launcher
 
-private struct Options: Codable, Sendable { var enabled = false }
-
 @MainActor package final class Feature: NativeExtension {
   private let directory: URL
-  private let state: Document<Options>
   private weak var page: Suggestions?
   private var home: URL!
-  package private(set) var finishing = false
-  package var enabled: Bool { state.value.enabled }
+  private var deployment: Task<Void, Never>?
+  package var finishing: Bool { deployment != nil }
+  package private(set) var enabled = false
+  package var startupCommand: StartupCommand { terminalStartupCommand(directory: directory.path) }
 
-  package init(directory: URL) throws {
-    self.directory = directory
-    state = try Document(directory.appendingPathComponent("config.json"), initial: Options())
-  }
+  package init(directory: URL) { self.directory = directory }
 
   package var tool: Tool {
     Tool(
@@ -35,25 +31,19 @@ private struct Options: Codable, Sendable { var enabled = false }
     home = desktop.home
     if desktop.live { apply(nil, panel) }
   }
-  package func finish() { state.finish() }
+  package func finish() -> Task<Void, Never>? { deployment }
 
   /// 开关只在部署完成后改变。进入页面时也核对一次，反映用户手改或在设置中清理的结果。
   fileprivate func apply(_ value: Bool?, _ panel: Panel) {
     guard !finishing else { return }
-    finishing = true
-    page?.render()
-    Task {
+    deployment = Task {
       defer {
-        finishing = false
+        deployment = nil
         page?.render()
       }
       do {
-        let active = try await terminalSuggestions(
+        enabled = try await terminalSuggestions(
           home: home.path, directory: directory.path, enabled: value)
-        if active != enabled {
-          state.value.enabled = active
-          try await state.commit()
-        }
         if let value {
           if home == FileManager.default.homeDirectoryForCurrentUser {
             panel.message(
@@ -75,6 +65,7 @@ private struct Options: Codable, Sendable { var enabled = false }
         }
       }
     }
+    page?.render()
   }
 }
 

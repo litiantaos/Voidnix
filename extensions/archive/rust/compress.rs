@@ -3,6 +3,7 @@
 //! 归档结构：单文件 → 根级以原文件名直存；目录/多输入 → 保留各自顶层名字。
 //! RAR 创建不可支持——编码器专有（WinRAR），开源生态仅能解压（libarchive/unrar 只读）。
 
+use crate::runtime::storage::persist_unique;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
@@ -104,34 +105,12 @@ pub fn compress_blocking(
     if token.is_cancelled() {
         return Err("已取消".into());
     }
-    let output = publish(temp, output)?;
+    let output = persist_unique(temp, output)?;
     Ok(CompressResult {
         output_path: output.to_string_lossy().into_owned(),
         file_count: collected.file_count,
         skipped_junk: collected.skipped_junk,
     })
-}
-
-/// 只发布已完整关闭的文件。并发创建和悬空链接都按重名处理。
-fn publish(mut temp: tempfile::NamedTempFile, path: &Path) -> Result<PathBuf, String> {
-    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let ext = path
-        .extension()
-        .map(|e| format!(".{}", e.to_string_lossy()))
-        .unwrap_or_default();
-    for n in 1_u64.. {
-        let candidate = if n == 1 {
-            path.to_owned()
-        } else {
-            path.with_file_name(format!("{stem} {n}{ext}"))
-        };
-        match temp.persist_noclobber(&candidate) {
-            Ok(_) => return Ok(candidate),
-            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => temp = e.file,
-            Err(e) => return Err(e.error.to_string()),
-        }
-    }
-    unreachable!()
 }
 
 pub(crate) fn collect(

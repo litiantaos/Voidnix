@@ -4,12 +4,11 @@ import Launcher
 
 package typealias Feature = MathTool
 @MainActor package struct MathTool: NativeExtension {
-  package init(directory: URL) throws {
+  @concurrent nonisolated package init(directory: URL) async throws {
     history = try Bindings.Calculator(
       path: directory.privateDirectory().appendingPathComponent("history.db").path)
   }
   package let history: Bindings.Calculator
-  package init(history: Bindings.Calculator) { self.history = history }
   package var tool: Tool {
     Tool(
       id: "calculator", order: 90, name: localized("计算器", "Calculator"),
@@ -19,16 +18,12 @@ package typealias Feature = MathTool
       searchField: .prompt(localized("输入算式", "Type an expression")),
       search: { [history] text, _, _ in
         SearchBatch(hits: try history.rows(input: text), pending: nil)
-      })
-  }
-  package func connect(_ panel: Panel, desktop: Desktop) {
-    panel.action["calculator"] = { [weak panel, history] row in
-      guard let panel, panel.copyAnswer(row.value) else { return }
-      if row.kind == .instant {
+      },
+      action: { [history] panel, row in
+        guard panel.copyAnswer(row.value), row.kind == .instant else { return }
         DispatchQueue.global(qos: .userInitiated).async {
           do { try history.record(expr: row.detail, value: row.value) } catch { NSLog("计算历史保存失败") }
         }
-      }
-    }
+      })
   }
 }

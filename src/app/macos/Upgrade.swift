@@ -207,10 +207,21 @@ struct Upgrade: Sendable {
 #if UPDATER
   @main enum Updater {
     static func main() {
+      #if VERIFY
+        let run = WorkerRun()
+      #endif
+      var status = EXIT_SUCCESS
       do { try Upgrade.run() } catch {
         NSLog("更新未完成 %@", error.localizedDescription)
-        exit(1)
+        status = EXIT_FAILURE
       }
+      #if VERIFY
+        let summary = run.summary(
+          ProcessInfo.processInfo.processName, pid: getpid(), status: status)
+        let line = String(format: "%@ peak=%.2fMiB\n", summary, peakMemory())
+        try? FileHandle.standardError.write(contentsOf: Data(line.utf8))
+      #endif
+      if status != EXIT_SUCCESS { exit(status) }
     }
   }
 #endif

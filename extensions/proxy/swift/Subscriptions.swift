@@ -2,7 +2,90 @@ import AppKit
 import Bindings
 import Launcher
 
+extension ProxySubscriptionResult {
+  fileprivate func updated(_ item: Subscription) -> Subscription {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    var next = item
+    next.updatedAt = formatter.string(from: Date())
+    next.expiresAt =
+      expire.map { formatter.string(from: Date(timeIntervalSince1970: TimeInterval($0))) } ?? ""
+    next.proxyCount = Int(count)
+    next.lastError = nil
+    return next
+  }
+
+  @MainActor fileprivate var message: String {
+    let suffix =
+      skipped > 0
+      ? localized("，已跳过 \(skipped) 个不支持的节点", ", skipped \(skipped) unsupported") : ""
+    return localized("已更新 \(count) 个节点", "Updated \(count) nodes") + suffix
+  }
+}
+
+@MainActor final class AddressEdit: ProxySubscriptionEdit {
+  weak var feature: Feature?
+  let original, proposed: Subscription
+  private var committing = false
+
+  init(_ feature: Feature, _ original: Subscription, _ proposed: Subscription) {
+    self.feature = feature
+    self.original = original
+    self.proposed = proposed
+  }
+  // 下载可随时放弃。开始试载后仍等待提交或回退结束。
+  func cancel() {
+    if !committing, feature?.addressEdit === self { feature?.addressEdit = nil }
+    feature = nil
+  }
+  func current() async -> Bool {
+    guard let feature, !feature.finished, feature.addressEdit === self,
+      feature.document.value.subscriptions.contains(where: {
+        $0.id == original.id && $0.url == original.url
+      })
+    else { return false }
+    committing = true
+    return true
+  }
+  func save(result: ProxySubscriptionResult) async -> String? {
+    do {
+      try await commit(result)
+      return nil
+    } catch { return error.localizedDescription }
+  }
+  func commit(_ result: ProxySubscriptionResult?) async throws {
+    guard await current(), let feature else { throw CocoaError(.userCancelled) }
+    var next = result?.updated(proposed) ?? original
+    next.name = proposed.name
+    if original.url != proposed.url && result == nil {
+      next = Subscription(id: original.id, name: proposed.name)
+    }
+    try await feature.document.commit { options in
+      guard let index = options.subscriptions.firstIndex(where: { $0.id == next.id }) else {
+        return
+      }
+      options.subscriptions[index] = next
+    }
+  }
+}
+
 extension Feature {
+  package func saveSelection(id: String) async -> String? {
+    guard let change = subscriptionChange, !finished,
+      document.value.activeSubscriptionId == change.current, id != change.removing,
+      document.value.subscriptions.contains(where: { $0.id == id })
+    else { return CocoaError(.userCancelled).localizedDescription }
+    do {
+      try await document.commit { options in
+        if let old = change.removing { options.subscriptions.removeAll { $0.id == old } }
+        options.activeSubscriptionId = id
+      }
+      return nil
+    } catch {
+      return error.localizedDescription
+    }
+  }
+
   func schedule(immediate: Bool = true) {
     scheduled?.cancel()
     scheduled = nil
@@ -46,24 +129,9 @@ extension Feature {
           $0.id == item.id && $0.url == item.url
         })
       else { return }
-      let formatter = ISO8601DateFormatter()
-      formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-      var changed = document.value.subscriptions[i]
-      changed.updatedAt = formatter.string(from: Date())
-      changed.expiresAt =
-        result.expire.map { formatter.string(from: Date(timeIntervalSince1970: TimeInterval($0))) }
-        ?? ""
-      changed.proxyCount = Int(result.count)
-      changed.lastError = nil
+      let changed = result.updated(document.value.subscriptions[i])
       document.value.subscriptions[i] = changed
-      if !automatic {
-        let suffix =
-          result.skipped > 0
-          ? localized("，已跳过 \(result.skipped) 个不支持的节点", ", skipped \(result.skipped) unsupported")
-          : ""
-        panel?.message(
-          localized("已更新 \(result.count) 个节点", "Updated \(result.count) nodes") + suffix)
-      }
+      if !automatic { panel?.message(result.message) }
       if activate && changed.proxyCount > 0 {
         choose(changed)
       } else if document.value.activeSubscriptionId == changed.id {
@@ -88,9 +156,16 @@ extension Feature {
     let source = item ?? Subscription()
     let title =
       item == nil ? localized("添加订阅", "Add Subscription") : localized("编辑订阅", "Edit Subscription")
-    let delete: (() -> Void)? =
+    var request: AddressEdit?
+    let remove: (@MainActor () async -> String?)? =
       document.value.subscriptions.count > 1
-      ? item.map { item in { [weak self] in self?.confirmRemove(item) } } : nil
+      ? item.map { item in
+        { @MainActor [weak self] in
+          self?.panel?.closeOverlay()
+          self?.confirmRemove(item)
+          return nil
+        }
+      } : nil
     panel.form(
       title,
       fields: [
@@ -108,30 +183,53 @@ extension Feature {
         Field(
           localized("订阅链接", "Subscription URL"), source.url,
           placeholder: localized("订阅 URL 或 Clash YAML URL", "Subscription URL or Clash YAML URL")),
-      ], delete: delete,
+      ], remove: remove, onCancel: { request?.cancel() },
       submit: { [weak self] values in
-        guard let self else { return nil }
+        guard let self, !finished else { return nil }
         if pending.contains(source.id) || switching {
           return localized("正在更新订阅", "Updating subscription")
         }
-        let creating = item == nil
-        var result = self.document.value.subscriptions.first { $0.id == source.id } ?? source
-        result.url = values[1].trimmingCharacters(in: .whitespacesAndNewlines)
-        result.name = values[0].trimmingCharacters(in: .whitespacesAndNewlines)
-        if creating {
-          self.document.value.subscriptions.append(result)
-        } else if let i = self.document.value.subscriptions.firstIndex(where: { $0.id == result.id }
-        ) {
-          self.document.value.subscriptions[i] = result
-        } else {
+        var next = source
+        next.url = values[1].trimmingCharacters(in: .whitespacesAndNewlines)
+        next.name = values[0].trimmingCharacters(in: .whitespacesAndNewlines)
+        if item == nil {
+          document.value.subscriptions.append(next)
+          page?.render()
+          schedule(immediate: false)
+          if !next.url.isEmpty {
+            Task { [weak self] in await self?.update(next, activate: true) }
+          }
           return nil
         }
-        page?.render()
-        schedule(immediate: false)
-        if !result.url.isEmpty {
-          Task { [weak self] in await self?.update(result, activate: creating) }
+        guard let saved = document.value.subscriptions.first(where: { $0.id == source.id }),
+          saved.url == source.url
+        else { return localized("订阅已更改，请重新打开", "Subscription changed. Reopen it to edit.") }
+        let changed = next.url != saved.url
+        if changed && next.url.isEmpty && saved.proxyCount > 0 {
+          return localized("已有节点的订阅不能清空链接", "A subscription with nodes needs a URL.")
         }
-        return nil
+        if !changed && next.name == saved.name { return nil }
+        let edit = AddressEdit(self, saved, next)
+        request = edit
+        addressEdit = edit
+        defer { if self.addressEdit === edit { self.addressEdit = nil } }
+        do {
+          if changed && !next.url.isEmpty {
+            let result = try await service.editSubscription(id: next.id, url: next.url, edit: edit)
+            if !finished && edit.feature != nil { self.panel?.message(result.message) }
+          } else {
+            try await edit.commit(nil)
+          }
+          guard !finished else { return nil }
+          if changed { schedule(immediate: false) }
+          if changed && document.value.activeSubscriptionId == next.id {
+            page?.restart()
+          } else {
+            page?.render()
+          }
+          refreshMenu()
+          return nil
+        } catch { return error.localizedDescription }
       })
   }
   func choose(_ source: Subscription) {
@@ -148,30 +246,44 @@ extension Feature {
       localized("确定删除「\(item.title)」？", "Delete “\(item.title)”?"),
       confirmTitle: localized("删除", "Delete")
     ) { [weak self] _ in
-      guard let self, !self.pending.contains(item.id) else { return }
-      let options = self.document.value
-      guard let next = options.subscriptions.first(where: { $0.id != item.id }) else { return }
-      self.activate(
-        options.activeSubscriptionId == item.id ? next.id : options.activeSubscriptionId,
-        removing: item.id)
+      guard let self, !pending.contains(item.id) else { return }
+      activate(document.value.activeSubscriptionId, removing: item.id)
     }
   }
   private func activate(_ id: String, removing old: String? = nil) {
-    guard !finishing, !finished, document.value.subscriptions.contains(where: { $0.id == id })
+    let options = document.value
+    guard !finishing, !finished, options.subscriptions.contains(where: { $0.id == id })
     else { return }
-    switching = true
+    subscriptionChange = (options.activeSubscriptionId, old)
     Task { [self] in
-      defer { switching = false }
+      defer { subscriptionChange = nil }
       do {
-        try await service.chooseSubscription(id: id, remove: old)
-        if let old { document.value.subscriptions.removeAll { $0.id == old } }
-        document.value.activeSubscriptionId = id
-        if !finished {
-          page?.restart()
-          refreshMenu()
-          if old != nil { schedule(immediate: false) }
+        var warning: String?
+        if let old {
+          let remaining = options.subscriptions.filter { $0.id != old }
+          guard !remaining.isEmpty, remaining.count == options.subscriptions.count - 1 else {
+            return
+          }
+          let candidates = remaining.filter { $0.proxyCount > 0 }.map(\.id)
+          warning = try await service.removeSubscription(
+            id: old, active: id, candidates: candidates,
+            draft: candidates.isEmpty ? remaining.first?.id : nil, selection: self)
+        } else {
+          try await service.chooseSubscription(id: id, selection: self)
         }
-        try await document.commit()
+        guard !finished else { return }
+        if old == nil || old == id {
+          page?.restart()
+        } else {
+          page?.render()
+        }
+        refreshMenu()
+        if old != nil { schedule(immediate: false) }
+        if let warning {
+          panel?.message(
+            localized("订阅已删除，清理缓存失败", "Subscription deleted, but cache cleanup failed")
+              + " · " + warning, error: true, seconds: 4)
+        }
       } catch { report(error) }
     }
   }

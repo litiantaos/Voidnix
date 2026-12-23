@@ -65,6 +65,11 @@ private struct RecordingError: LocalizedError {
   var failed: ((String) -> Void)?
   var saved: ((URL, End, Bool) -> Void)?
   var busy: Bool { phase != .idle }
+  private var stopped: CheckedContinuation<Void, Never>?
+  func waitUntilIdle() async {
+    guard busy else { return }
+    await withCheckedContinuation { stopped = $0 }
+  }
   #if VERIFY
     var sample: ((URL) async throws -> Void)?
     var delay: Duration = .milliseconds(10)
@@ -183,5 +188,7 @@ private struct RecordingError: LocalizedError {
     started = nil
     Self.owner = nil
     phase = .idle
+    stopped?.resume()
+    stopped = nil
   }
 }
